@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 聊天回复沉淀
+
+公开资产创建新增可选 `chatSource`，旧请求保持可用。Apifox 原条目 539018651 已更新并回读。内部批量查询仅供 Agent 使用。[接口与错误码](acceptance/chat-history-management.md#聊天回复沉淀)
+
 ## 外部世界公共检索 P6
 
 仅为既有内部 `POST /internal/v1/world/search` 和 `POST /internal/v1/world/citations/read` 接入可选的双向 TLS 监听。请求与成功响应结构不变。客户端证书不受信时握手失败，证书受信但未授权时返回 403。平台范围与模型权限来自服务端授权。花火客户端公开 API 无变化。[调用示例与错误处理](acceptance/external-world-p6.md)

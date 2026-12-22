@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -38,6 +38,21 @@ const agent = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk);
   const user = String(req.headers['x-huahuo-user-id']);
+  const url = new URL(req.url!, 'http://fixture');
+  if (url.pathname.endsWith('/messages')) {
+    const threadId = decodeURIComponent(url.pathname.split('/')[4]!);
+    if (!threads.has(user+'/'+threadId)) { res.writeHead(403).end(); return; }
+    const [requested] = JSON.parse(url.searchParams.get('include') ?? '[]');
+    if (!req.headers['x-huahuo-session-id'] || !req.headers['x-huahuo-auth-method'] ||
+        url.searchParams.get('agentId')!=='huox' || requested?.threadId!==threadId ||
+        requested.id==='offline') { res.writeHead(503).end(); return; }
+    res.end(JSON.stringify({messages:[{
+      id:requested.id,role:requested.id==='question'?'user':'assistant',
+      threadId:requested.id==='other-thread'?'another':threadId,
+      resourceId:requested.id==='foreign'?randomUUID():user,
+    }]}));
+    return;
+  }
   const threadPath = /^\/api\/memory\/threads\/([a-f0-9-]+)\?agentId=huox$/u.exec(req.url ?? '');
   if (threadPath) {
     const id = threadPath[1]!, key = user+'/'+id;
@@ -163,6 +178,79 @@ async function sweep(id:string) {
   await cleanDeletedChats(pool,agentOrigin);
 }
 describe('chat', () => {
+  const createAsset='/api/v1/content-assets', lookup='/internal/v1/chat/message-assets/query';
+  const reply={title:'选题',sourceKind:'ai_chat',parts:{raw:'正文'}};
+  it('deduplicates chat saves across request keys and reads live deletion and restore state',async()=>{
+    const a=await account(), b=await account(), threadId='native-'+randomUUID(), messageId='reply:🌸:1';
+    threads.set(a.user+'/'+threadId,'选题');
+    const payload={...reply,assetKind:'creative',chatSource:{threadId,messageId}};
+    const query={threadId,messageIds:[messageId,'missing',messageId]};
+    const missing={status:'not_saved',contentAssetId:null};
+    const read=async()=>{
+      const result=await a.post(lookup,query);
+      expect(result.statusCode,result.body).toBe(200);
+      const data=result.json().data;
+      expect(data.threadId).toBe(threadId);
+      expect(data.items).toHaveLength(2);
+      expect(data.items[1]).toEqual({messageId:'missing',assetSave:missing});
+      expect(data.items[0].messageId).toBe(messageId);
+      return data.items[0].assetSave;
+    };
+    // The old request remains valid but has no durable message association.
+    expect((await a.post(createAsset,reply)).statusCode).toBe(200);
+    expect(await read()).toEqual(missing);
+    const key=randomUUID();
+    const results=await Promise.all([key,randomUUID(),key,randomUUID()].map(k=>a.post(createAsset,payload,k)));
+    for(const result of results)expect(result.statusCode,result.body).toBe(200);
+    const {contentAssetId,etag}=results[0]!.json().data;
+    expect(new Set(results.map(r=>r.json().data.contentAssetId))).toEqual(new Set([contentAssetId]));
+    const sourceId='chat_msg:'+createHash('sha256').update(JSON.stringify([threadId,messageId])).digest('hex');
+    expect((await root.query('SELECT content_asset_id FROM content_assets WHERE user_id=$1 AND source_id=$2',
+      [a.user,sourceId])).rows).toEqual([{content_asset_id:contentAssetId}]);
+    expect(await read()).toEqual({status:'saved',contentAssetId});
+    expect((await b.post(lookup,query)).json().data.items[0].assetSave).toEqual(missing);
+    expect((await a.post(lookup,{...query,threadId:'other'})).json().data.items[0].assetSave).toEqual(missing);
+    expect((await a.post(createAsset,{...payload,title:'不同'},key)).statusCode).toBe(409);
+    expect((await a.post(createAsset,{...payload,title:'不同'})).json().data.title).toBe(reply.title);
+    const path=createAsset+'/'+contentAssetId;
+    const change=(restore:boolean,version:string)=>api.inject({
+      method:restore?'POST':'DELETE',url:path+(restore?'/restore':''),
+      headers:{...a.headers,'if-match':version,'x-idempotency-key':randomUUID()},payload:{},
+    });
+    const removed=await change(false,etag);
+    expect(removed.statusCode,removed.body).toBe(200);
+    expect(await read()).toEqual({status:'deleted',contentAssetId});
+    for(const k of [key,randomUUID()])
+      expect((await a.post(createAsset,payload,k)).json().error.code).toBe('CHAT_ASSET_DELETED');
+    const {rows:[deleted]}=await root.query('SELECT etag FROM content_assets WHERE content_asset_id=$1',[contentAssetId]);
+    const restored=await change(true,deleted.etag);
+    expect(restored.statusCode,restored.body).toBe(200);
+    expect(await read()).toEqual({status:'saved',contentAssetId});
+    expect((await a.post(createAsset,payload)).json().data.contentAssetId).toBe(contentAssetId);
+  });
+  it('validates the assistant source, scopes reads and rolls back failed chat asset writes',async()=>{
+    const a=await account(), b=await account(), threadId='thread-'+randomUUID(), messageId='ans-1';
+    threads.set(a.user+'/'+threadId,'选题');
+    const chatSource={threadId,messageId}, payload={...reply,chatSource}, query={threadId,messageIds:[messageId]};
+    expect((await api.inject({method:'POST',url:lookup,payload:query})).statusCode).toBe(401);
+    for (const invalid of [{...query,userId:a.user},{threadId,messageIds:[]},{threadId,messageIds:[123]},
+      {threadId,messageIds:Array(101).fill('x')},{threadId,messageIds:['a'.repeat(256)]}])
+      expect((await a.post(lookup,invalid)).statusCode).toBe(400);
+    expect((await a.post(lookup,{threadId,messageIds:Array.from({length:100},(_,i)=>String(i))})).json().data.items).toHaveLength(100);
+    for (const invalid of [{...payload,sourceKind:'free_create'},{...payload,assetKind:'image'},
+      {...payload,sourceId:'external'},{...reply,sourceId:'chat_msg:spoof'},
+      {...payload,chatSource:{threadId,messageId:42}},{...payload,chatSource:{threadId,messageId:' '}}])
+      expect((await a.post(createAsset,invalid)).statusCode).toBe(400);
+    expect((await b.post(createAsset,payload)).statusCode).toBe(404);
+    for(const id of ['question','other-thread','foreign','offline']){
+      const response=await a.post(createAsset,{...reply,chatSource:{threadId,messageId:id}});
+      expect(response.statusCode,response.body).toBe(id==='offline'?503:404);
+    }
+    const invalidFolder=await a.post(createAsset,{...payload,folderId:randomUUID()});
+    expect(invalidFolder.statusCode,invalidFolder.body).toBe(404);
+    expect((await a.post(lookup,query)).json().data.items[0].assetSave.status).toBe('not_saved');
+    expect((await a.post(createAsset,payload)).statusCode).toBe(200);
+  });
   it('keeps legacy HuoX writes compatible with new conversation summaries', async () => {
     const a = await account(), conversationId = randomUUID();
     const legacy = poolFor({...migrateConfig, databaseUrl: process.env.TEST_DATABASE_API_URL!});

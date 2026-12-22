@@ -1,3 +1,7 @@
+## 聊天回复沉淀
+
+Mastra 原生历史处理器已验证指定回复读取，不调用模型。完整 HuoX 历史中间件与 App 待联调。[Agent 接入](acceptance/chat-history-management.md#agent-接入)
+
 ## 外部世界公共检索 P6
 
 138 篇既有实采作品只在本机重建索引和回放，未重新采集，关闭模型。集成用例中的采集、FunASR、Jev 使用受控响应。新增模型批次、已知 Token、未知用量指标，取消请求时仍统计已发起的批次。无新增付费调用。[实采与受控测试边界](acceptance/external-world-p6.md)

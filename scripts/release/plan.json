@@ -1,24 +1,22 @@
 {
   "version": 1,
-  "id": "20261222-durable-investigation",
-  "baseRevision": "b30e3d832a0620a0e4796d6a7131c2fe2aaf8bb2",
+  "id": "20261222-chat-message-assets",
+  "baseRevision": "6aa5aa570c2857d407f7e931ffd5349121fba1a0",
   "services": [
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261222-chat-message-assets/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "沿用测试专用只读账号及已授权字段。对话状态存放于现有队列 Redis 的独立键空间。"
+      "reason": "复用 content_assets.source_id 记录新沉淀的回复标识。无结构变更、存量改写或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/modules/diagnostics/config.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -33,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "测试 Admin 新增可恢复的诊断任务、图片上下文和只读工具，使用已发布的 Harness 模型接口与私有代码索引。",
-    "steps": "完成前序测试版本验收，先发布兼容的 Harness 诊断进程，单独滚动 Admin 并验证会话、私有索引、只读业务库和 Loki。",
-    "recovery": "可独立回滚 Admin。进行中的诊断在兼容版本恢复后从 Redis 继续。"
+    "impact": "API 支持聊天回复沉淀与批量状态查询。复用现有资产来源和事务锁，任务与其他角色的共享契约无变化。",
+    "steps": "先核对前一版回执和数据库账本，滚动 API 后验收入口。待新 API 全部就绪再由 App 启用 chatSource，Agent 读取失败时继续降级为 unknown。",
+    "recovery": "如需恢复，先暂停客户端发送 chatSource，再通过发布流程恢复上一兼容 API。保留既有资产和来源，不回滚数据库。"
   },
   "smoke": "authenticated"
 }
