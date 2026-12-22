@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261222-graph-pinch-focus",
-  "baseRevision": "ba26d3c7f0b7e6c41e4a18796a91b259df467edc",
+  "id": "20261222-graph-related-drawer",
+  "baseRevision": "03fdf9aece356ed20e23342d40691c8a0dd7a140",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "Graph H5 adaptive motion rendering and focus timing only; no stored data or API changes."
+      "reason": "Graph H5 opens the existing paged asset associations in a drawer; storage and API contracts are unchanged."
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Graph H5 distinguishes sparse input from real rendering pressure, progressively reduces internal pixel density, keeps a soft-lit round-point fallback, and shortens focus and local enlargement flights. H5 only.",
-    "steps": "Verify the actual successful test baseline and role images, run rendering and gesture regressions and old/new viewport checks, pass build and Server CI, roll H5 only, and verify the public graph bundle and readiness.",
+    "impact": "Open related assets over the selected globe, read the actual total and pages, and open originals directly. The former detail graph implementation remains available in source.",
+    "steps": "Check the test baseline, run H5 drawer and navigation tests, pass Server CI, roll the H5 deployment, and verify the public graph resources and readiness.",
     "recovery": "Check the H5 deployment receipt and actual readiness before retrying. A compatible H5 fix can be rolled without database changes."
   },
   "smoke": "health"

@@ -4,7 +4,7 @@ import { buildGraph } from './model.js';
 
 /** Mount the same graph component when the host supplies real assets directly. */
 export function mountAssetGraph(container,data={nodes:[],edges:[]},options={}) {
-  let current=data,overview,focus=null,overviewState=null,offset=0,destroyed=false;
+  let current=data,overview,focus=null,offset=0,destroyed=false;
   function showFocus(){
     const center=current.nodes.find(node=>node.assetId===focus);
     if(!center)return;
@@ -18,26 +18,25 @@ export function mountAssetGraph(container,data={nodes:[],edges:[]},options={}) {
     const byId=new Map(current.nodes.map(node=>[node.assetId,node]));
     const nodes=[...ids].map(id=>byId.get(id));
     const hasMore=offset+20<unique.length;
-    view.present({nodes,edges,relatedAssetCount:unique.length,hasMore,edgesTruncated:hasMore,nodesTruncated:hasMore},
+    view.presentDrawer({nodes,edges,relatedAssetCount:unique.length,hasMore,edgesTruncated:hasMore,nodesTruncated:hasMore},
       focus,offset ? {append:true} : null);
   }
   const view=createAssetGraphView(container,{
     ...options,
     onSearch(term){return Promise.resolve(current.nodes.filter(node=>node.title.toLowerCase().includes(term.toLowerCase())||(node.excerpt??'').toLowerCase().includes(term.toLowerCase())).slice(0,30));},
     onFocus(assetId){
-      if(focus===null)overviewState=view.snapshot();
       focus=assetId;offset=0;showFocus();
     },
     onMore(){if(focus!==null){offset+=20;showFocus();}},
     onOverview(){
-      focus=null;view.present(overview,null,overviewState);overviewState=null;
+      focus=null;offset=0;
     },
   });
   function setData(next){
     if(destroyed)return;
     const previous=overview?.topology;
     const saved=focus===null&&overview?view.snapshot():null;
-    current=next;focus=null;overviewState=null;offset=0;
+    current=next;focus=null;offset=0;view.closeDrawer();
     if(next.nodes.length>100||next.edges.length>200){
       const nodes=next.nodes.slice(0,100),ids=new Set(nodes.map(node=>node.assetId));
       const edges=next.edges.filter(edge=>ids.has(edge.sourceId)&&ids.has(edge.targetId)).slice(0,200);
@@ -49,7 +48,7 @@ export function mountAssetGraph(container,data={nodes:[],edges:[]},options={}) {
   }
   function destroy(){
     if(destroyed)return;
-    destroyed=true;current=overview=overviewState=null;view.destroy();
+    destroyed=true;current=overview=null;view.destroy();
   }
   try{setData(data);}catch(error){destroy();throw error;}
   return {setData,destroy};

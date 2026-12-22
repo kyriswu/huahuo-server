@@ -62,7 +62,7 @@ it('未展开时只查首屏，展开后串行加载，离开后忽略迟到的�
   const home={nodes:ids.map(node),edges:[],scope:'overview'};
   const late=Promise.withResolvers();
   const api={load:vi.fn().mockResolvedValueOnce(home).mockResolvedValueOnce(first).mockReturnValueOnce(late.promise)};
-  const ui={snapshot:vi.fn(),present:vi.fn(),busy:vi.fn(),listOpen:()=>true};
+  const ui={snapshot:vi.fn(),present:vi.fn(),busy:vi.fn()};
   const session=createGraphSession(api,{},ui);
   await session.refresh();
   await session.focus('a');
@@ -75,5 +75,5 @@ it('未展开时只查首屏，展开后串行加载，离开后忽略迟到的�
   expect(api.load.mock.lastCall[0].signal.aborted).toBe(true);
   late.resolve(second);
   await pending;
-  expect(ui.present.mock.lastCall[0]).toBe(home);
+  expect(ui.present.mock.calls.map(([page])=>page)).toEqual([home,first]);
 });
