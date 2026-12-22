@@ -32,6 +32,8 @@ import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import {streamState} from '../../lib/state-stream.js';
 import { registerClientLogAdmin } from '../client-logs/admin.js';
+import { registerDiagnosticRoutes } from '../diagnostics/routes.js';
+import type { DiagnosticService } from '../diagnostics/service.js';
 import { registerAsrLogAdminRoutes } from './asr-logs.js';
 import { registerDocumentParseLogAdminRoute } from './document-parse-logs.js';
 import { registerWorkloadPodAdminRoutes } from './workload-pods.js';
@@ -51,7 +53,7 @@ export function registerAdminRoutes(
  service: AdminService,
  config: AppConfig,
  tasks: TaskService,
- configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes},
+ configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes;diagnostics?:DiagnosticService},
  renderPage: (reply: FastifyReply) => FastifyReply,
 ){
  app.decorateRequest('adminScope');
@@ -70,6 +72,7 @@ export function registerAdminRoutes(
  registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool),{auth,csrf,scope});
  registerCollectionConfigRoutes(app,new CollectionConfig(tasks.pool),{auth,csrf,scope});
  registerClientLogAdmin(app,tasks.pool,config,{auth,scope});
+ registerDiagnosticRoutes(app,{auth,csrf,scope},config,configuration.diagnostics);
  registerAsrLogAdminRoutes(app,tasks.pool,auth);
  registerDocumentParseLogAdminRoute(app,tasks.pool,auth);
  registerWorkloadPodAdminRoutes(app,auth,undefined,tasks.pool);

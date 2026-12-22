@@ -1,6 +1,6 @@
-import { Alert } from 'antd';
+import { Alert, Button } from 'antd';
 import { version } from '../../package.json';
-import { useEffect, useRef, useState, type MouseEventHandler } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { AiTemplatesPage } from './ai-templates';
 import { AsrPodScheduling, AsrTranscriptionLogs } from './asr-logs';
 import { ClientLogs } from './client-logs';
@@ -14,7 +14,10 @@ import { ConfigurationPage } from './configuration';
 import { Icon } from './icons';
 import { TabStrip } from './navigation';
 import { RedemptionCodesPage } from './redemption-codes';
-import type { AdminIdentity } from './session';
+import { useAdminRead, type AdminIdentity } from './session';
+import type { ClientLogItem } from '../../src/contracts/client-logs';
+import type { DiagnosticConfigView } from '../../src/contracts/diagnostics';
+const DiagnosticsPanel = lazy(() => import('./diagnostics/panel'));
 import { UserManagement } from './users';
 import { SystemTagsPage } from './system-tags';
 import { CollectionConfigPage } from './collection-config';
@@ -214,6 +217,18 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
   const [collectionDirty, setCollectionDirty] = useState(false);
   const canManageCodes = admin.role === 'superadmin';
   const canReadLogs = canManageCodes || admin.canReadClientLogs === true;
+  const diagnostics = useAdminRead<DiagnosticConfigView>(canReadLogs ? 'diagnostics/config' : null, 0, onSessionExpired).data;
+  const canDiagnose = diagnostics?.enabled === true && canReadLogs;
+  const [diagnostic, setDiagnostic] = useState<{ open: boolean; revision: number; log?: ClientLogItem }>();
+  const launcher = useRef<HTMLButtonElement>(null);
+  function openDiagnostics(log?: ClientLogItem) {
+    setDiagnostic(current => log ? { open: true, revision: (current?.revision ?? 0) + 1, log } :
+      current ? { ...current, open: true } : { open: true, revision: 0 });
+  }
+  function closeDiagnostics() {
+    setDiagnostic(current => current && { ...current, open: false });
+    requestAnimationFrame(() => launcher.current?.focus());
+  }
   const page = canOpenPage(requestedPage, canManageCodes, canReadLogs) ? requestedPage : 'users';
   const modulePage = pageParents[page] ?? page;
   const category = categories.find(item => item.pages.some(key => key === modulePage)) ?? categories[0];
@@ -288,7 +303,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
             onChange={key => { window.location.hash = key; }} />}
 
         {error && <Alert type="error" showIcon title={error} />}
-        {page === 'client-logs' && <ClientLogs onSessionExpired={onSessionExpired} />}
+        {page === 'client-logs' && <ClientLogs onSessionExpired={onSessionExpired} onAnalyze={canDiagnose ? openDiagnostics : undefined} />}
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
         {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'system-tags' && <SystemTagsPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
@@ -315,6 +330,16 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
           </div>
         )}
       </main>
+      {canDiagnose && <>
+        {!diagnostic?.open && <Button ref={launcher} type="primary" className="diagnostics-launcher"
+          onClick={() => openDiagnostics()} icon={<Icon name="logs" />} aria-expanded={false}>排障助手</Button>}
+        {diagnostic && <Suspense fallback={<div className="diagnostics-launcher" role="status">正在打开排障助手…</div>}>
+          <DiagnosticsPanel key={diagnostic.revision} initialLog={diagnostic.log} environment={diagnostics.environment}
+            csrfToken={csrfToken} open={diagnostic.open} onClose={closeDiagnostics}
+            onChooseLog={() => { window.location.hash = 'client-logs'; closeDiagnostics(); }}
+            onSessionExpired={onSessionExpired} />
+        </Suspense>}
+      </>}
     </div>
   );
 }
