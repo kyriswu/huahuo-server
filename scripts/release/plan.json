@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261221-home-list-cache",
-  "baseRevision": "cae447e8e83ae11c94a4ab71a0ffac408b10388c",
+  "id": "20261222-milvus-800-chunks",
+  "baseRevision": "99251efa973a640772a7d9b0fe0d65abba008e62",
   "services": [
     "worker",
     "scheduler",
@@ -10,16 +10,16 @@
   ],
   "database": {
     "migrations": [
-      "0076_home_module_notifications.sql"
+      "0077_asset_hybrid_chunk_limit.sql"
     ],
-    "verifySql": "scripts/release/changes/20261221-home-list-cache/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261222-milvus-800-chunks/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "只在展示配置表注册提交通知。无需改写、扫描或回填资产行。"
+      "reason": "放宽现有 CHECK，旧行均满足新约束；不改写正文、元数据及索引。"
     },
     "compatibilityEvidence": {
-      "test": "tests/integration/app-configs.test.ts",
-      "caseName": "invalidates shared home modules after committed legacy writes and recovers after losing the listener"
+      "test": "tests/integration/knowledge-base.test.ts",
+      "caseName": "publishes an 800-character asset chunk and retrieves its last keyword"
     }
   },
   "configuration": {
@@ -40,9 +40,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 按账号和游标缓存资产列表、已保存正文、纲要、洞察、转写与标签，限制列表图片数。首页公共配置跨账号复用。Admin 发布配置后使缓存失效，Worker 复用已发布模板，Scheduler 批量检查队列。API 和任务协议沿用。",
-    "steps": "从已验收的测试 SHA 演练 0075 到 0076。沿用迁移器的锁等待和执行时限，验收配置表触发器。按 Worker、Scheduler、API、Admin 顺序滚动，验证专用账号和匿名首页配置。Git 归档内置业务 SHA，新镜像按版本建缓存，无需人工修改 ENV。",
-    "recovery": "若锁等待超时本次迁移回滚，可在配置写入结束后重试。保留成功迁移账本。可恢复先前服务镜像，旧代码仍可读写配置表，Redis 不可用时新服务回源 PostgreSQL。"
+    "impact": "新资产混合索引构建最多 800 Unicode 码点，仍按章节或段落切分，重叠最多 50 码点。旧任务与已发布的 500 码点构建使用冻结规则；查询集合、向量模型及字段均沿用。新增迁移要求四个数据库运行角色更新；Worker 执行索引和修复，API 创建新任务，Scheduler、Admin 随迁移更新，H5 无变化。",
+    "steps": "在已成功发布的测试 SHA 上演练 0077。迁移器采用事务和既有锁等待、语句时限；CHECK 验证扫描无数据写入。验证约束及外键规则，再按 Worker、Scheduler、API、Admin 顺序滚动。旧 API 投递 500 码点任务，新 Worker 使用该任务冻结规则，迁移后旧代码仍可处理小片段。",
+    "recovery": "若迁移锁等待或校验超时，事务回滚后重试。保留已应用 SQL 及现有索引；若服务切换中断，按实际角色镜像和迁移账本继续向前发布。"
   },
   "smoke": "authenticated"
 }

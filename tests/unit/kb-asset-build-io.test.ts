@@ -60,12 +60,13 @@ it.each([null, '', ' \r\n\t', '\u3000\u00a0\u2028\ufeff', '\u0085', '正文 \u30
  },
 );
 
-async function fixture(options: {content?:string; revisionChanged?:boolean; leaseLost?:boolean}={}) {
+async function fixture(options: {content?:string; revisionChanged?:boolean; leaseLost?:boolean; legacy?:boolean}={}) {
  const cfg=config();
  const body=options.content??'# A\n第一节\n\n# B\n第二节\n\n# C\n第三节\n\n# D\n已修改的第四节';
  const snapshot=snapshotForSource(cfg,'content_asset','markdown');
+ if(options.legacy)snapshot.rules.maxChars=500;
  const tokenizer=await kbTokenizer(snapshot);
- const chunks=(await splitKnowledgeContent(body,'hybrid',{tokenizer})).chunks;
+ const chunks=(await splitKnowledgeContent(body,'hybrid',{tokenizer,rules:snapshot.rules})).chunks;
  const last=chunks.at(-1);
  const build:KbBuild={
   ...asset, id:'build', source_revision:revision, task_id:'task', snapshot, config_hash:snapshot.configHash,
@@ -107,6 +108,13 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
  });
  return {run:()=>jobs.executeBuild(build.id,attempt,'content_asset'),chunks,query,embed};
 }
+
+it('resumes a plan created by the old 500-character worker',async()=>{
+ const {run,chunks,embed}=await fixture({content:'甲'.repeat(700),legacy:true});
+ expect(chunks.map(chunk=>chunk.charCount)).toEqual([500,250]);
+ await run();
+ expect(embed.mock.calls.flatMap(([inputs])=>inputs)).toEqual([chunks[1]?.embeddingText]);
+});
 
 it('fetches one full body during a resumed build and skips no-op updates of historical status',async()=>{
  const {run,chunks,query,embed}=await fixture();

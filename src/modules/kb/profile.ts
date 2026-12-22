@@ -10,12 +10,13 @@ import { createSearchIndex, type IndexFactories } from '../../lib/search-index/f
 import type { HybridIndex, KeywordIndex } from '../../lib/search-index/types.js';
 import { digest } from '../../lib/crypto.js';
 import type { IndexMode, KbSnapshot, KbSourceType } from './types.js';
+import { knowledgeChunkRules } from './split.js';
 export const connectionId=(config:AppConfig)=>'milvus-'+digest(JSON.stringify([config.milvus.address??'mock',config.milvus.tls])).slice(0,20);
 export function snapshotForSource(config:AppConfig,sourceType:KbSourceType,format:'text'|'markdown'):KbSnapshot {
  const mode:IndexMode=sourceType==='content_asset'?'hybrid':'keyword';
  const target={connectionId:connectionId(config),database:config.milvus.database,collection:sourceType==='content_asset'?config.kb.contentAssetCollection:config.kb.documentCollection};
  const snapshot:KbSnapshot={mode,providerMode:config.rag.providerMode,format,businessStore:storeIdentity(config.databaseUrl),target,
-  rules:{maxChars:mode==='hybrid'?500:2000,overlapChars:mode==='hybrid'?50:0,version:'paragraph-sections'},
+  rules:knowledgeChunkRules(mode),
   indexing:{batchSize:mode==='hybrid'?Math.min(CONTENT_ASSET_EMBEDDING_MAX_BATCH_SIZE,config.rag.embeddingBatchSize):config.rag.embeddingBatchSize,concurrency:config.rag.indexingConcurrency,timeoutMs:config.rag.embeddingTimeoutMs,maxRetries:config.rag.embeddingMaxRetries},configHash:''};
  if(mode==='hybrid'){
   snapshot.embedding={model:config.rag.embeddingModel,dimensions:config.rag.embeddingDimensions,profile:config.rag.embeddingProfile,...(config.rag.embeddingBaseUrl?{baseUrl:config.rag.embeddingBaseUrl}:{})};
