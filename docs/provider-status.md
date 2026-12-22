@@ -1,3 +1,7 @@
+## P08 会话摘要
+
+隔离测试用固定文本模拟 Agent 回调。HuoX 侧待接入多轮对话摘要生成和异步上报。[Agent 配合项](acceptance/chat-history-management.md#agent-回调)
+
 ## 外部世界公共检索 P6
 
 138 篇既有实采作品只在本机重建索引和回放，未重新采集，关闭模型。集成用例中的采集、FunASR、Jev 使用受控响应。新增模型批次、已知 Token、未知用量指标，取消请求时仍统计已发起的批次。无新增付费调用。[实采与受控测试边界](acceptance/external-world-p6.md)

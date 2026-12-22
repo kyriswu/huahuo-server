@@ -1,3 +1,7 @@
+## P08 会话摘要
+
+聊天验收脚本使用临时 PostgreSQL 和 Redis，迁移重放及会话读写通过，临时容器已回收。共享环境待部署。[迁移记录](acceptance/chat-history-management.md#server-验收)
+
 ## 外部世界公共检索 P6
 
 `WORLD_SEARCH_MTLS_ENABLED` 默认关闭。Compose 保留原有角色，只有 API 只读挂载 `/run/huahuo/world-mtls`，未将新端口映射到宿主机。独立 API 进程与临时依赖已验证，PG 和 Manticore 分别完成隔离恢复演练。未部署共享环境，未改动已有数据卷。[配置、验收和回滚](acceptance/external-world-p6.md)

@@ -15,7 +15,7 @@
 | `GET /runs/{runId}/events` | SSE，`step` 携带执行步骤快照，`delta` 携带新增文字，`result` 携带完整回答，`error` 携带运行状态和错误码。事件有递增的数字 ID，重连带 `Last-Event-ID`，收到终态后关闭订阅 |
 | `GET /runs/{runId}` | 返回本轮入库时间 `startedAt`、`state`、`phase`、`answer`、`errorCode` 和消息标识。完成后以完整 `answer` 为准 |
 | `GET /conversations/{id}/messages` | 最近若干轮按时间正序展示。使用 `nextCursor` 向前翻页。`limit` 按轮计数，已收到的正文或步骤可在该轮助手消息回看 |
-| `GET /conversations` | 返回会话标题和最近发送时间，按最近优先排列。下一页传服务端原样返回的 `nextCursor` |
+| `GET /conversations` | 返回会话标题、[可空摘要](chat-history-management.md#会话摘要联调)和最近发送时间，按最近优先排列。下一页传服务端原样返回的 `nextCursor` |
 
 图片和文件输入可带一个非空的可选字段 `input.text`，历史接口在同一条用户消息的 `input` 中返回该字段。图片、文件沿用现有上传和完成确认流程，完成后的 `resourceId` 可直接使用。
 

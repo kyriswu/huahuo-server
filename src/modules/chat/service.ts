@@ -8,7 +8,7 @@ import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
 import { enqueueIntent, event, terminal } from '../tasks/model.js';
 import type { ExecutionStep } from './execution.js';
-import { chatKind, maxChatPdfBytes, maxMaterialChars, type ChatInput } from './model.js';
+import { chatKind, maxChatPdfBytes, maxChatSummaryChars, maxMaterialChars, type ChatInput } from './model.js';
 import { ownsHuoxThread } from './agent.js';
 
 // Keep the phase on failed/reconciling runs so App can distinguish extraction from generation.
@@ -101,10 +101,12 @@ export class ChatService {
   }
 
   /** Register a saved user message from a trusted HuoX parent thread. */
-  recordHuoxMessage(scope: Scope, input: { conversationId: string; title: string; messageAt: string }) {
+  recordHuoxMessage(scope: Scope, input: { conversationId: string; title: string; messageAt: string; summary?: string | null }) {
     const { conversationId, messageAt } = input;
     const title = input.title.trim() || '新聊天';
-    if ([...title].length > 48 || title.includes('\0') || !Number.isFinite(Date.parse(messageAt))) {
+    const summary = input.summary?.trim() || null;
+    if ([...title].length > 48 || title.includes('\0') || !Number.isFinite(Date.parse(messageAt)) ||
+        (summary && ([...summary].length > maxChatSummaryChars || summary.includes('\0')))) {
       throw new DomainError(400, 'CHAT_CONVERSATION_RECORD_INVALID');
     }
     return this.authorized(scope, async tx => {
@@ -112,11 +114,18 @@ export class ChatService {
       if ((await tx.query('SELECT 1 FROM chat_conversation_deletions WHERE id=$1', [conversationId])).rowCount) {
         throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       }
-      const recorded = await tx.query(`INSERT INTO chat_conversations(id,user_id,title,updated_at,agent_contacted)
-        VALUES($1,$2,$3,$4,true) ON CONFLICT(id) DO UPDATE
-        SET updated_at=greatest(chat_conversations.updated_at,excluded.updated_at),agent_contacted=true
-        WHERE chat_conversations.user_id=excluded.user_id AND chat_conversations.deleted_at IS NULL
-        RETURNING id`, [conversationId, scope.userId, title, messageAt]);
+      // Summaries can arrive after a newer message. Order them by the last message they cover.
+      const recorded = await tx.query(`INSERT INTO chat_conversations AS c
+        (id,user_id,title,updated_at,agent_contacted,summary,summary_message_at)
+        VALUES($1,$2,$3,$4,true,$5,CASE WHEN $5::text IS NOT NULL THEN $4::timestamptz END)
+        ON CONFLICT(id) DO UPDATE SET
+          updated_at=greatest(c.updated_at,excluded.updated_at),agent_contacted=true,
+          summary=CASE WHEN excluded.summary IS NOT NULL AND
+            (c.summary_message_at IS NULL OR excluded.summary_message_at > c.summary_message_at)
+            THEN excluded.summary ELSE c.summary END,
+          summary_message_at=greatest(c.summary_message_at,excluded.summary_message_at)
+        WHERE c.user_id=excluded.user_id AND c.deleted_at IS NULL
+        RETURNING id`, [conversationId, scope.userId, title, messageAt, summary]);
       if (!recorded.rowCount) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       return { conversationId };
     });
@@ -141,7 +150,7 @@ export class ChatService {
       if (page && (page.length !== 2 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u.test(page[0]!) ||
         !Number.isFinite(Date.parse(page[0]!)) || new Date(page[0]!).toISOString().slice(0,19) !== page[0]!.slice(0,19) || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(page[1]!)))
         throw new DomainError(400, 'CHAT_CURSOR_INVALID');
-      const { rows } = await tx.query(`SELECT id AS "conversationId",title,
+      const { rows } = await tx.query(`SELECT id AS "conversationId",title,summary,
         to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "lastMessageAt"
         FROM chat_conversations WHERE user_id=$1 AND deleted_at IS NULL AND ($2::timestamptz IS NULL OR (updated_at,id)<($2,$3::uuid))
         ORDER BY updated_at DESC,id DESC LIMIT $4`, [scope.userId, page?.[0], page?.[1], limit + 1]);

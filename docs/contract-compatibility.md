@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## P08 会话摘要
+
+内部会话登记允许省略 `summary`。公开列表的 `data.items[].summary` 类型为字符串或 `null`。已更新并回读 Apifox 原条目 547848384。[字段和示例](acceptance/chat-history-management.md#会话摘要联调)
+
 ## 外部世界公共检索 P6
 
 仅为既有内部 `POST /internal/v1/world/search` 和 `POST /internal/v1/world/citations/read` 接入可选的双向 TLS 监听。请求与成功响应结构不变。客户端证书不受信时握手失败，证书受信但未授权时返回 403。平台范围与模型权限来自服务端授权。花火客户端公开 API 无变化。[调用示例与错误处理](acceptance/external-world-p6.md)
