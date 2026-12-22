@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261222-langchain-rag-retire-rate",
-  "baseRevision": "c0c35283d0e0eacca11ec063006193348cef121d",
+  "baseRevision": "1bf955759756807bc057ed1f72f7f92d19b16420",
   "services": [
     "api-server"
   ],
@@ -32,7 +32,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "本期仅修改 API 镜像内手动执行的旧索引维护脚本及维护手册。应用接口与数据结构维持既有契约。Worker、Scheduler、Admin、H5 未调用此命令。",
-    "steps": "确认上次测试发布已成功，校验当前规则的有效索引并完成独立维护。通过 Server CI 后滚动 API 并核对实际镜像及认证冒烟。",
+    "steps": "核对 H5 独立发布的成功回执 1bf95575（run 50974055713），测试当前规则的有效索引和独立维护已验收。通过 Server CI 后滚动 API 并核对实际镜像及认证冒烟。",
     "recovery": "查看旧构建清理状态，从尚未确认删除的点 ID 继续执行维护命令。"
   },
   "smoke": "authenticated"
