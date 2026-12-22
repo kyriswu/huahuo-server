@@ -1,5 +1,6 @@
 import { Button, Input, InputNumber, Select, Switch } from 'antd';
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { drawValues } from '../../src/modules/app-configs/random-fields';
 import { configFileLimit } from '../../src/modules/app-configs/file-limits';
 import type { JsonValue } from '../../src/modules/app-configs/model';
 import { fieldError, type ConfigRecord, type TemplateField } from '../../src/modules/app-configs/template';
@@ -130,6 +131,43 @@ function FileInput({ field, value, preview, ossUrl, published, onChange }: Field
   );
 }
 
+function RandomInput({ field, value, onChange }: FieldProps) {
+  const [sample, setSample] = useState<string[]>([]);
+  const options = field.options ?? [];
+  const count = typeof value === 'number' ? value : null;
+  return (
+    <div className="grid gap-2">
+      <div className="inline-actions">
+        <span>从 {options.length} 项中随机抽取</span>
+        <InputNumber
+          aria-label={field.label + '抽取数量'}
+          value={count}
+          min={1}
+          max={options.length}
+          precision={0}
+          onChange={(v) => {
+            setSample([]);
+            onChange(v ?? undefined);
+          }}
+        />
+        <span>项</span>
+        <Button
+          disabled={!count || !!fieldError(field, count)}
+          onClick={() => count && setSample(drawValues(options.map(o => o.value), count))}
+        >
+          试抽一次
+        </Button>
+      </div>
+      <details className="stacked-meta">
+        <summary className="cursor-pointer">查看候选值</summary>
+        {options.map(o => <div className="wrap-anywhere" key={o.value}>{o.label} · {o.value}</div>)}
+      </details>
+      {sample.length > 0 && <code className="wrap-anywhere" aria-live="polite">{JSON.stringify(sample)}</code>}
+      <small className="stacked-meta">只保存抽取数量。App 每次请求都会重新抽取，试抽结果不会保存。</small>
+    </div>
+  );
+}
+
 export function FieldControl(props: FieldProps) {
   const { field: f, value, onChange } = props;
   const attributes = { 'aria-label': f.label, placeholder: f.placeholder || '请输入' + f.label };
@@ -138,6 +176,8 @@ export function FieldControl(props: FieldProps) {
     case 'file':
     case 'image':
       return <FileInput {...props} />;
+    case 'random':
+      return <RandomInput {...props} />;
     case 'number':
       return (
         <InputNumber

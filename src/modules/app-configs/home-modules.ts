@@ -6,13 +6,15 @@ import { releaseCachePrefix } from '../../lib/cache-namespace.js';
 import type { PgEvents } from '../../lib/pg-events.js';
 import type { Dependencies } from '../../plugins/dependencies.js';
 import { afterCommit, DomainError } from '../identity/store.js';
+import { sampleConfig, type RandomFields } from './random-fields.js';
+import { samplePublicConfigs } from './read.js';
 import type { JsonValue } from './model.js';
 
 export const assetFilterConfigKeys = ['home_asset_filter', 'asset_source_filter'] as const;
 const homeModuleKeys = new Set(['homeBanner', 'knowledgeGraph', 'home_filter', ...assetFilterConfigKeys]);
 export const isHomeModule = (key: string) => homeModuleKeys.has(key);
 type Visibility = 'authenticated' | 'public';
-type Publication = { stamp: string; scope: Visibility; value: JsonValue };
+type Publication = { stamp: string; scope: Visibility; value: JsonValue; random_fields: RandomFields | null };
 type Entry = { marker: string; publication: Publication | null };
 const lifetime = 86_400;
 
@@ -26,7 +28,7 @@ export class HomeModules {
 
   constructor(private readonly pool: pg.Pool, config: AppConfig, private readonly redis: NonNullable<Dependencies['cache']>,
     private readonly events?: PgEvents, private readonly logger?: Pick<FastifyBaseLogger, 'warn'>) {
-    this.prefix = releaseCachePrefix(config) + ':home-module:v1:';
+    this.prefix = releaseCachePrefix(config) + ':home-module:v2:';
     this.markerPrefix = `${config.queuePrefix}:home-module-change:v1:`;
   }
 
@@ -95,7 +97,8 @@ export class HomeModules {
   private async load(key: string, cached: Entry | undefined, marker: string | null, generation: number, listening: boolean) {
     const stamp = cached?.publication?.stamp ?? null;
     const { rows: [row] } = await this.pool.query<Publication>(`SELECT xmin::text || ':' || revision AS stamp, access_scope AS scope,
-      CASE WHEN xmin::text || ':' || revision IS DISTINCT FROM $2 THEN value END AS value FROM app_configs
+      CASE WHEN xmin::text || ':' || revision IS DISTINCT FROM $2 THEN value END AS value,
+      CASE WHEN xmin::text || ':' || revision IS DISTINCT FROM $2 THEN random_fields END AS random_fields FROM app_configs
       WHERE key=$1 AND published AND deleted_at IS NULL`, [key, stamp]);
     const publication = row && cached?.publication?.stamp === row.stamp ? cached.publication : row ?? null;
     if (listening && this.events?.listening && this.generation === generation) this.observed.set(key, publication?.stamp ?? null);
@@ -106,17 +109,22 @@ export class HomeModules {
     return publication;
   }
 
-  async publicValues(keys: readonly string[]): Promise<Record<string, JsonValue>> {
+  // Cache published rules and the snapshot together. Even a hot cache hit needs a fresh draw.
+  async publicResponse(keys: readonly string[]) {
     const values = await Promise.all(keys.map(key => this.published(key)));
-    return Object.fromEntries(keys.flatMap((key, i) => {
+    return samplePublicConfigs(keys.flatMap((key, i) => {
       const row = values[i];
-      return row?.scope === 'public' ? [[key, row.value]] : [];
+      return row?.scope === 'public' ? [{ key, value: row.value, random_fields: row.random_fields }] : [];
     }));
+  }
+
+  async publicValues(keys: readonly string[]): Promise<Record<string, JsonValue>> {
+    return (await this.publicResponse(keys)).data;
   }
 
   async read(key: string, scope: Visibility): Promise<Record<string, JsonValue>> {
     const row = await this.published(key);
     if (row?.scope !== scope) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
-    return { [key]: row.value };
+    return { [key]: sampleConfig(row.value, row.random_fields) };
   }
 }

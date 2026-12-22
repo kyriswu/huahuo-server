@@ -1,5 +1,6 @@
 import { Alert, Button, Drawer, Empty, Input, Modal, Popconfirm, Radio, Select, Skeleton, Switch, Tag } from 'antd';
 import { useEffect, useRef, useState } from 'react';
+import { publishedRandomFields, sampleConfig } from '../../src/modules/app-configs/random-fields';
 import { isAppConfigKey } from '../../src/modules/app-configs/constraints';
 import type { AppConfigItem, JsonValue } from '../../src/modules/app-configs/model';
 import {
@@ -154,6 +155,7 @@ type Content = {
 function display(f: TemplateField, value: JsonValue | undefined) {
   if (value === undefined || value === null) return '—';
   if (typeof value === 'boolean') return value ? '是' : '否';
+  if (f.component === 'random') return '从 ' + f.options?.length + ' 项中随机抽取 ' + value + ' 项';
   if (f.component === 'select') return f.options?.find((o) => o.value === value)?.label ?? String(value);
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
@@ -233,11 +235,18 @@ export function ConfigRecords({
   const [progress, setProgress] = useState('');
   const saving = useRef<AbortController | null>(null);
   const [json, show] = useState(false);
+  const [preview, setPreview] = useState<JsonValue>();
   const [attempt, retry] = useState(0);
   const path = 'app-configs/' + item.key + '/records';
   const d = data?.definition ?? template.definition;
   const rows = data?.rows ?? [];
   const shown = d.fields.filter((f) => f.showInList);
+  const randomFields = data && publishedRandomFields(d, rows);
+  function previewResponse() {
+    if (!data) return;
+    setPreview(sampleConfig(data.value, randomFields ?? null));
+    show(true);
+  }
   const visibleCount = rows.filter((r) => r.enabled).length;
   const { onSessionExpired } = session;
   useEffect(() => {
@@ -294,7 +303,7 @@ export function ConfigRecords({
           <h1 className="page-title">{item.label}</h1>
         </div>
         <div className="inline-actions">
-          <Button onClick={() => show(true)} disabled={!data}>
+          <Button onClick={previewResponse} disabled={!data}>
             查看返回值
           </Button>
           {(d.mode === 'list' || !rows.length) && (
@@ -454,9 +463,10 @@ export function ConfigRecords({
       <Modal open={json} title="App 数据预览" footer={null} onCancel={() => show(false)}>
         <div className="inline-actions my-3">
           GET <CopyValue value={configReadPath(item)} />
+          {randomFields && <Button size="small" onClick={previewResponse}>重新抽取</Button>}
         </div>
         {data?.published ? (
-          <pre className="config-json">{JSON.stringify({ [item.key]: data.value }, null, 2)}</pre>
+          <pre className="config-json">{JSON.stringify({ [item.key]: preview }, null, 2)}</pre>
         ) : (
           <p>该配置尚未发布，按键读取将返回 404。</p>
         )}
