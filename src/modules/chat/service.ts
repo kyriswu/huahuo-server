@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { idempotent } from '../../lib/idempotency.js';
 import { resolveTraceId } from '../../lib/trace.js';
-import { maxInterpretationImageBytes } from '../image-interpretations/service.js';
+import { maxModelImageBytes } from '../image-interpretations/input.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
@@ -165,7 +165,7 @@ export class ChatService {
           const { rows: [r] } = await tx.query('SELECT file_name,mime_type,size_bytes FROM resources WHERE resource_id=$1 AND user_id=$2',
             [input.resourceId, scope.userId]);
           if (!/^image\/(?:jpeg|png|webp|gif)$/u.test(r.mime_type)) throw new DomainError(400, 'CHAT_IMAGE_FORMAT_UNSUPPORTED');
-          if (Number(r.size_bytes) > maxInterpretationImageBytes) throw new DomainError(413, 'CHAT_IMAGE_TOO_LARGE');
+          if (Number(r.size_bytes) > maxModelImageBytes) throw new DomainError(413, 'CHAT_IMAGE_TOO_LARGE');
           fileName = r.file_name;
           await attachResource(tx, scope.userId, input.resourceId, 'chat_message', messageId);
         }

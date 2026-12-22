@@ -17,7 +17,7 @@ import { ChatJobs } from '../modules/chat/jobs.js';
 import { AgentReplyJobs } from '../modules/chat/agent-reply-jobs.js';
 import { InsightJobs } from '../modules/content-assets/insight-jobs.js';
 import { AssetFileExtractionJobs } from '../modules/content-assets/file-extraction.js';
-import { LinkImageInterpretations } from '../modules/content-assets/link-image-interpretation.js';
+import { AssetTemplateImages } from '../modules/ai-templates/asset-images.js';
 import { LinkExtractionJobs } from '../modules/content-assets/link-import.js';
 import { LinkMediaJobs } from '../modules/content-assets/link-media.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
@@ -75,11 +75,10 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const providerStatus = new LinkProviderStatus(config.queuePrefix,cache);
   const links = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
-  const chat = new ChatJobs(pool,new StorageService(pool,config,storage,uploads));
-  const agent = new AiTemplateAgentClient(config.agentBaseUrl);
-  const linkImages = audioStorage && (config.workerQueues.includes('generation') || maintenance)
-    ? new LinkImageInterpretations(new StorageService(pool,config,storage,uploads)) : undefined;
-  const outline = new RecordingOutlineJobs(pool,agent.available ? new AgentOutlineProvider(agent) : undefined,assets,linkImages,
+  const modelStorage = new StorageService(pool,config,storage,uploads);
+  const chat = new ChatJobs(pool,modelStorage);
+  const agent = new AiTemplateAgentClient(config.agentBaseUrl,fetch,new AssetTemplateImages(modelStorage,true));
+  const outline = new RecordingOutlineJobs(pool,agent.available ? new AgentOutlineProvider(agent) : undefined,assets,
     PublishedTemplates.forService(config, cache, logger));
   const node = new ProcessingNodeJobs(pool,config);
   const binding = (services.bind ?? bindWorkerTasks)(pool,{

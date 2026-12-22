@@ -312,7 +312,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.post<{Params:{contentAssetId:string}}>('/api/v1/content-assets/:contentAssetId/insight',{
   preHandler:guard, bodyLimit:1024,
   schema:{params:contentAssetParams,querystring:empty,
-    description:'洞察一下。请求无正文或为空对象，需要幂等键。成功后直接保存到 germination。',
+    description:'洞察一下。读取当前资产文字及原图作为输入，请求无正文或为空对象，需要幂等键。成功后直接保存到 germination。',
     response:{200:insightResponse,202:insightResponse,422:ErrorSchema,...errors}},
  },async (req,reply)=>{
   if (req.body !== undefined && (!req.body || typeof req.body!=='object' || Array.isArray(req.body) || Object.keys(req.body).length))

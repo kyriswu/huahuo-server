@@ -279,9 +279,12 @@ export class StorageService {
  }
  async playbackForTask(scope:Scope,id:string){
   if(!uuid(id))throw new DomainError(404,'RESOURCE_NOT_FOUND');
-  const [result]=await this.readPlaybacks(scope,[id],undefined,undefined,true);
+  const [result]=await this.playbacksForTask(scope,[id]);
   if(!result)throw new DomainError(404,'RESOURCE_NOT_FOUND');
   return result;
+ }
+ async playbacksForTask(scope:Scope,ids:string[]){
+  return this.readPlaybacks(scope,ids,undefined,undefined,true);
  }
  async remove(scope:Scope,workspaceId:string,id:string,key:string){return transaction(this.pool,async tx=>{await this.authorize(tx,scope,workspaceId);return idempotent(tx,this.config.appTokenSecret!,scope.userId,'media.delete',key,{workspaceId,id},async()=>{
   const {rows:[resource]}=await tx.query("SELECT * FROM resources WHERE resource_id=$1 AND user_id=$2 FOR UPDATE",[id,scope.userId]);

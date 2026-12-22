@@ -316,30 +316,51 @@ it('omits retry when no playable original resource is registered',async () => {
   await expect(service.submit(scope,asset.contentAssetId,'retry',randomUUID())).rejects.toMatchObject({code:'RECORDING_ACTION_NOT_ALLOWED'});
 });
 
-it.each(['created','draft','legacy','long','preexisting-outline','edited-outline','changed-source'] as const)(
+it.each(['created','draft','legacy','long','preexisting-outline','preexisting-at-create','queued-edited-outline','edited-outline','changed-source'] as const)(
   'generates and conditionally adopts a new note’s first outline (%s)',async mode=>{
     const userId=await insertFixtureUser(root),sessionId=randomUUID(),scope={userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()};
     await insertFixtureSession(root,userId,sessionId);
-    const createKey=randomUUID(),input={sourceKind:'home_upload' as const,title:'手写笔记',assetKind:'creative' as const,parts:{raw:mode==='created'?'首段正文':'',outline:mode==='preexisting-outline'?'用户保存的纲要':''}};
+    const atCreation=mode==='created'||mode==='preexisting-at-create';
+    const preexisting=mode==='preexisting-outline'||mode==='preexisting-at-create';
+    const createKey=randomUUID(),input={sourceKind:'home_upload' as const,title:'手写笔记',assetKind:'creative' as const,parts:{raw:atCreation?'首段正文':'',outline:preexisting?'用户保存的纲要':''}};
     const asset=await apiAssets.createContentAsset(scope,input,createKey);
     const id=asset.contentAssetId;
     const tasks=async()=>(await root.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[userId])).rows;
     expect((await apiAssets.createContentAsset(scope,input,createKey)).contentAssetId).toBe(id);
     let current=asset;
-    if(mode!=='created'){
+    if(!atCreation){
       expect(await tasks()).toEqual([]);
       if(mode==='legacy')await root.query('UPDATE content_assets SET initial_outline_pending=DEFAULT WHERE content_asset_id=$1',[id]);
       const saveKey=randomUUID(),text=mode==='long'?'字'.repeat(50001):'首段正文';
       current=await apiAssets.updateContentAsset(scope,id,{parts:{raw:text}},asset.etag,saveKey);
       await apiAssets.updateContentAsset(scope,id,{parts:{raw:text}},asset.etag,saveKey);
     }
-    if(mode==='legacy'||mode==='long'){expect(await tasks()).toEqual([]);return;}
+    if(mode==='legacy'||preexisting){
+      expect(await tasks()).toEqual([]);
+      if(preexisting)expect((await apiAssets.getContentAsset(scope,id)).parts.outline!.contentMarkdown).toBe('用户保存的纲要');
+      return;
+    }
     const queued=await tasks();
     expect(queued).toHaveLength(1);
     const generate=vi.fn().mockResolvedValue('自动生成的纲要');
     const jobs=new RecordingOutlineJobs(worker,{generate},workerAssets);
     const engine=createTestTaskEngine(worker);
     const attempt=await claimReady(engine, queued[0]!.id);
+    if(mode==='long'){
+      await expect(jobs.execute(attempt)).rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_INVALID'});
+      await engine.fail(attempt,'AI_TEMPLATE_SOURCE_INVALID',false);
+      expect(await apiAssets.contentAssetPart(scope,id,'outline')).toMatchObject({status:'failed'});
+      expect(generate).not.toHaveBeenCalled();
+      return;
+    }
+    if(mode==='queued-edited-outline'){
+      await apiAssets.updateContentAsset(scope,id,{parts:{outline:'用户保存的纲要'}},current.etag,randomUUID());
+      const skipped=await jobs.execute(attempt);
+      await engine.finish(attempt,skipped.digest,skipped.bytes,skipped.apply);
+      expect(generate).not.toHaveBeenCalled();
+      expect((await apiAssets.getContentAsset(scope,id)).parts.outline!.contentMarkdown).toBe('用户保存的纲要');
+      return;
+    }
     const result=await jobs.execute(attempt);
     if(mode==='edited-outline')await apiAssets.updateContentAsset(scope,id,{parts:{outline:'用户保存的纲要'}},current.etag,randomUUID());
     if(mode==='changed-source'){
@@ -351,7 +372,7 @@ it.each(['created','draft','legacy','long','preexisting-outline','edited-outline
     const results=await new AiTemplateRuns(api).outlineResults(scope,id);
     expect(results.items).toEqual(mode==='changed-source'?[]:[expect.objectContaining({runId:attempt.task.id,itemKey:'smart_outline'})]);
     if(mode==='changed-source')expect(detail.parts.outline!.contentMarkdown).toBe('');
-    else if(mode==='edited-outline'||mode==='preexisting-outline'){
+    else if(mode==='edited-outline'){
       expect(detail.parts.outline!.contentMarkdown).toBe('用户保存的纲要');
       expect(detail.outlineSelection).toBeNull();
       expect((await root.query('SELECT state FROM ai_template_runs WHERE id=$1',[attempt.task.id])).rows).toEqual([{state:'succeeded'}]);

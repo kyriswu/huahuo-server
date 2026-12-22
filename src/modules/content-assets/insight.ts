@@ -3,9 +3,8 @@ import MarkdownIt from 'markdown-it';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { filePartBody } from '../file-documents/repository.js';
-import { kbImages } from '../../lib/kb-images.js';
 import { resolveTraceId } from '../../lib/trace.js';
-import { MaxSourceChars } from '../ai-templates/model.js';
+import { assetTemplateSource, type TemplateSource } from '../ai-templates/asset-source.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
 import { findAudioTranscript, readAudioTranscriptText } from '../funasr/transcript-data.js';
 import { DomainError, type Scope } from '../identity/store.js';
@@ -29,18 +28,9 @@ const reference = (id: string) => 'insight:' + id.toLowerCase();
 const markdown = new MarkdownIt({ html: true });
 export const insightOutcomeUnknown = 'INSIGHT_OUTCOME_UNKNOWN';
 
-// Use stored text only. Never resolve resources, fetch URLs or pass picture IDs to the Agent.
-function readableText(raw: string): string {
-  if (raw.length > MaxSourceChars) throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
-  const pieces: string[] = [];
-  let end = 0;
-  for (const image of kbImages(raw)) {
-    pieces.push(raw.slice(end, image.nodeStart), ' ');
-    end = image.nodeEnd;
-  }
-  pieces.push(raw.slice(end));
+function hasReadableText(raw: string): boolean {
   const text: string[] = [];
-  for (const block of markdown.parse(pieces.join(''), {})) {
+  for (const block of markdown.parse(raw, {})) {
     if (block.type === 'fence' || block.type === 'code_block') text.push(block.content);
     if (block.type !== 'inline') continue;
     for (const token of block.children ?? []) {
@@ -49,7 +39,7 @@ function readableText(raw: string): string {
     }
     text.push('\n');
   }
-  return text.join('').replace(/https?:\/\/[^\s<>]+/giu, '').trim();
+  return /[\p{L}\p{N}]/u.test(text.join('').replace(/https?:\/\/[^\s<>]+/giu, ''));
 }
 
 async function lockedAsset(tx: pg.PoolClient, userId: string, id: string) {
@@ -80,11 +70,17 @@ async function source(tx: pg.PoolClient, userId: string, id: string, asset: Awai
       "SELECT part_revision_id,content_markdown,file_document_id FROM content_asset_read_parts WHERE content_asset_id=$1 AND part='raw'", [id])).rows[0];
     if (!raw) throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
     sourceRevision = raw.part_revision_id;
-    text = readableText(await filePartBody(tx,config,userId,raw));
+    text = await filePartBody(tx,config,userId,raw);
   }
-  if (text.length > MaxSourceChars || !/[\p{L}\p{N}]/u.test(text)) throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
+  let content: TemplateSource;
+  try { content = assetTemplateSource(asset.title, text, asset.asset_kind === 'link'); }
+  catch (error) {
+    if (error instanceof DomainError) throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
+    throw error;
+  }
+  if (!content.content && !hasReadableText(text)) throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
   const input: InsightInput = { assetId: id, title: asset.title, sourceRevision, contentRevision, targetRevision: target?.part_revision_id ?? null };
-  return { input, text };
+  return { input, content };
 }
 
 function sameSource(a: InsightInput, b: InsightInput) {
@@ -93,10 +89,10 @@ function sameSource(a: InsightInput, b: InsightInput) {
 
 export async function checkInsightInput(tx: pg.PoolClient, userId: string, input: InsightInput,config?:AppConfig) {
   const asset = await lockedAsset(tx, userId, input.assetId);
-  const current = await source(tx, userId, input.assetId, asset,config);
+  const current = await source(tx, userId, input.assetId, {...asset,title:input.title},config);
   if (!sameSource(current.input, input)) throw new DomainError(409, 'AI_TEMPLATE_SOURCE_CHANGED');
   if (current.input.targetRevision !== input.targetRevision) throw new DomainError(409, 'INSIGHT_TARGET_CHANGED');
-  return current.text;
+  return current.content;
 }
 
 // The successful run is the durable once-only receipt, even if the user clears the text.

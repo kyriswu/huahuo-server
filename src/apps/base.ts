@@ -7,6 +7,7 @@ import type { AppConfig } from '../config/config.js';
 import { createDependencies, isReady, type Dependencies } from '../plugins/dependencies.js';
 import { success, failure, requestTrace, ErrorSchema, HealthSchema } from '../contracts/envelope.js';
 import { DomainError } from '../modules/identity/store.js';
+import { templateSourceErrorMessage } from '../modules/ai-templates/source-errors.js';
 import {closeStateStreams} from '../lib/state-stream.js';
 import { registerMetrics, withApplicationMetrics, httpOutcome, httpTraffic, type ApplicationMetrics } from '../plugins/metrics.js';
 import { registerLifecycle } from '../plugins/lifecycle.js';
@@ -92,7 +93,8 @@ export async function buildBase({ config, dependencies, backgroundHealthy, backg
       if (error.code === 'AUTH_SESSION_REPLACED' && error.statusCode === 401) {
         reply.header('WWW-Authenticate', 'Bearer error="invalid_token", reason="AUTH_SESSION_REPLACED"');
       }
-      return reply.code(error.statusCode).send(failure(error.code, error instanceof LinkError ? error.userMessage : 'Request could not be completed', req.id, error.retryable));
+      return reply.code(error.statusCode).send(failure(error.code, error instanceof LinkError ? error.userMessage :
+        templateSourceErrorMessage(error.code) ?? 'Request could not be completed', req.id, error.retryable));
     }
     const status = error.validation ? 400 : error.statusCode && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 500;
     if (status === 500) req.log.error({ err: error, errorCode: 'INTERNAL_ERROR', method: req.method, route: req.routeOptions.url ?? 'unmatched', statusCode: status }, 'Request failed');

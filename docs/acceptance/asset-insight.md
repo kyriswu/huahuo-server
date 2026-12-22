@@ -13,7 +13,7 @@
 | 等待和重试 | `GET /api/v1/tasks/{taskId}` 读取 `data.task.state`、`data.task.error` 和 `data.retryActions`。允许重试时通过 `POST /api/v1/tasks/{taskId}/retry` 提交 `{}`。任务完成后刷新洞察分栏及 ETag。已提交 AI 的任务不能取消。 |
 
 - `401` 表示鉴权失败。资产不存在、已删除或跨用户提交返回 `404 CONTENT_ASSET_NOT_FOUND`。
-- 正文未就绪、无可用文字或超出上限返回 `422 INSIGHT_SOURCE_INVALID`。不自动提取文件、识图、访问网址或截断正文。录音读取当前校对全文。来源上限为 50,000 个 UTF-16 码元。
+- 正文未就绪、没有可用文字和图片或文字超出上限时返回 `422 INSIGHT_SOURCE_INVALID`。录音读取当前校对全文。图文资产按原文顺序提交标题、文字和原图给同一次视觉模型请求。原图在请求前转为有时限的公网 HTTPS OSS 地址。文字上限为 50,000 个 UTF-16 码元，原图不可读或格式不支持等失败由任务报告 `AI_TEMPLATE_IMAGE_*` 错误。
 - `AI_TEMPLATE_SOURCE_CHANGED` 或 `INSIGHT_TARGET_CHANGED` 表示来源、目标或重试时的模板版本发生变化。刷新洞察分栏，有正文直接展示，仍为空可用新键再次发起。版本冲突也可能在重试请求时返回 409。
 - 下游拒绝、缺少配置等可重试失败使用原任务，最多执行 9 次。AI 输出为空、超限或包含图片标记等无效内容时不写入，用户可用新键重新发起。
 - 超时、断连或调用中失去租约可能产生 `INSIGHT_OUTCOME_UNKNOWN`。失败满 90 秒后，资产就绪、洞察正文为空、无成功记录且未达到次数上限时，重新查询原任务可获得 `runtime.allowed=true`。用户在 App 重新进入资产详情后可点击「重试生成」。不确定结果停止自动重发，等待期间显式重试返回 `409 TASK_RETRY_NOT_ALLOWED`。生成接口始终复用原任务，由用户主动重试。
