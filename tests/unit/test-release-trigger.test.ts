@@ -33,6 +33,12 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     await expect(requestedReleaseContext({ ...env, INSPECTED_RUN: '40' })).rejects.toThrow('REMOTE_RESULT_PENDING');
     await expect(requestedReleaseContext({ ...env, REQUESTED_TEST_SHA: target, INSPECTED_RUN: '40' }))
       .resolves.toMatchObject({ expectedTargetSha: target, inspectedRun: '40' });
+    await expect(requestedReleaseContext({ ...env, REQUESTED_TEST_SHA: target, INSPECTED_RUN: '42,40' }))
+      .resolves.toMatchObject({ expectedTargetSha: target, inspectedRun: '42,40' });
+    for (const invalid of ['40,40', '40,', '40, 41', '40,x', '1,2,3,4,5,6,7,8,9']) {
+      await expect(requestedReleaseContext({ ...env, REQUESTED_TEST_SHA: target, INSPECTED_RUN: invalid }))
+        .rejects.toThrow('REMOTE_RESULT_PENDING');
+    }
     const request = async (url: string) => ({ ok: true, json: async () => url.endsWith('/main')
       ? { ref: 'refs/heads/main', object: { type: 'commit', sha: control } }
       : { ref: 'refs/heads/test', object: { type: 'commit', sha: 'c'.repeat(40) } } });
@@ -72,6 +78,7 @@ describe('native test deployment intent (read-only API fixtures)', () => {
       REQUESTED_OPERATION: 'maintenance', REQUESTED_TEST_SHA: target, GITHUB_RUN_ID: '45', GITHUB_RUN_ATTEMPT: '1',
       GITHUB_ACTOR: 'kyriswu', GITHUB_ACTOR_ID: '5120703', REQUEST_TRIGGERING_ACTOR: 'kyriswu', INSPECTED_RUN: '44' };
     await expect(requestedReleaseContext(env)).resolves.toMatchObject({ expectedTargetSha: target, maintenanceRun: '45', inspectedRun: '44' });
+    await expect(requestedReleaseContext({ ...env, INSPECTED_RUN: '44,42' })).rejects.toThrow('REMOTE_RESULT_PENDING');
     await expect(requestedReleaseContext({ ...env, GITHUB_ACTOR_ID: '23' })).rejects.toThrow('MAINTENANCE_NOT_AUTHORIZED');
   });
   it.each([true, false])('reads compatibility only from the exact tested commit (ready=%s)', async ready => {

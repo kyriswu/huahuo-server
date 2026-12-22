@@ -12,6 +12,14 @@ const pending = receipt => {
 };
 const positive = value => Number.isSafeInteger(value) && value > 0;
 
+export function inspectedRunIds(value) {
+  if (!value) return [];
+  const ids = value.split(',');
+  if (ids.length > 8 || ids.some(id => !/^[1-9]\d{0,15}$/.test(id) || !positive(Number(id)))
+    || new Set(ids).size !== ids.length) pending();
+  return ids;
+}
+
 // Environment deployments are created after the workflow owns the release lock.
 // Their Git SHA identifies main. Only the checked Node01 receipt identifies test.
 async function readDeployment(deployment, read, laneAt, checkPublic) {
@@ -109,6 +117,7 @@ function checkedBaselines(read, deploymentId) {
 
 export async function readAppliedReleases(read, { voiceprint = true, laneAt, onlyLane, inspectedRun } = {}) {
   const state = {};
+  const remaining = new Set(inspectedRunIds(inspectedRun));
   const wanted = onlyLane ? [onlyLane] : voiceprint ? ['server', 'voiceprint'] : ['server'];
   let previousId = Infinity;
   let attemptedCache = false;
@@ -123,14 +132,17 @@ export async function readAppliedReleases(read, { voiceprint = true, laneAt, onl
       if (!receipt) continue;
       if (receipt.uncertain) {
         if (!state[receipt.lane] && wanted.includes(receipt.lane)) {
-          if (String(receipt.runId) !== inspectedRun || !receipt.terminal) pending(receipt);
-          state.inspected = receipt;
+          if (!receipt.terminal || (state.inspected && state.inspected.lane !== receipt.lane)
+            || !remaining.delete(String(receipt.runId))) pending(receipt);
+          // History is newest first. Only the latest inspected attempt can anchor a recovery plan.
+          state.inspected ??= receipt;
         }
         continue;
       }
       state[receipt.lane] ??= receipt;
       if (receipt.other && !onlyLane) state[receipt.other.lane] ??= receipt.other;
       if (wanted.every(lane => state[lane])) {
+        if (remaining.size) pending();
         if (!onlyLane) {
           for (const lane of wanted) {
             const applied = state[lane];

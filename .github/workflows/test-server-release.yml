@@ -16,7 +16,7 @@ on:
         description: '填写完整 test SHA。恢复留空时使用当前 test HEAD。维护必填，并须确认独立写入已暂停'
         type: string
       inspected_run:
-        description: '仅用于结果不明的恢复。核实原云助手调用、实际镜像和迁移账本后，填写原发布运行 ID 和准确的候选 SHA'
+        description: '逐次核实原云助手调用、实际镜像和迁移账本后填写运行 ID，并指定准确的候选 SHA。恢复同一服务的多次失败时用英文逗号分隔 ID'
         type: string
   workflow_run:
     workflows: [检查并测试服务端代码]
