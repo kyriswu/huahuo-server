@@ -6,6 +6,7 @@ import { imageNoteMarkdown } from './image-note-markdown.js';
 import { acceptsGraphOutline, markGraphSource } from './graph-source.js';
 import { CONTENT_ASSET_PART_MAX_CHARS, documentImportSql, isDocumentImport } from './file-formats.js';
 import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../lib/chat-text.js';
+import { chatImageSource } from '../ai-templates/asset-source.js';
 import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, type VideoTranscriptionInput } from './video-transcription.js';
@@ -1061,10 +1062,12 @@ export class ContentAssetService {
    if (file && raw.file_document_id) return {...identity,...await readFileIntent(this.config,await readyFileDocument(tx,scope.userId,raw.file_document_id),request)};
    if (file && !asset.default_asset_unedited) throw new DomainError(409,'FILE_DOCUMENT_NOT_PUBLISHED');
    if (request.mode) throw new DomainError(400,'FILE_DOCUMENT_READ_UNSUPPORTED');
-   const {rows:[prefix]}=await tx.query<ChatTextPrefix>(`SELECT ${chatTextPrefixSql('p.content_markdown')}
-     FROM content_asset_read_parts p WHERE p.content_asset_id=$1 AND p.part='raw'`,[id]);
+   const {rows:[prefix]}=await tx.query<ChatTextPrefix & { imageMarkdown: string | null }>(`SELECT ${chatTextPrefixSql('p.content_markdown')},
+     CASE WHEN $2 AND p.content_markdown ~* '<kbimage' THEN p.content_markdown END AS "imageMarkdown"
+     FROM content_asset_read_parts p WHERE p.content_asset_id=$1 AND p.part='raw'`,[id,asset.asset_kind==='creative']);
    if (!prefix) throw new DomainError(409,'CONTENT_ASSET_BODY_UNAVAILABLE');
-   return {...identity,...chatTextReceipt(prefix)};
+   const sourceParts = prefix.imageMarkdown ? chatImageSource(asset.title, prefix.imageMarkdown) : undefined;
+   return {...identity,...chatTextReceipt(prefix),sourceParts};
   });
  }
  private async transitionContentAsset(tx:pg.PoolClient,scope:Scope,asset:ContentAssetStateRow,restore:boolean){

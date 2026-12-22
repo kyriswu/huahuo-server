@@ -8,6 +8,7 @@ import { registerDocumentCallbacks } from '../modules/ingestion/document-callbac
 import { registerInternalRagRoutes } from '../modules/rag/internal-routes.js';
 import { registerInternalContentAssetRoutes } from '../modules/content-assets/internal-routes.js';
 import type { ContentAssetService } from '../modules/content-assets/service.js';
+import type { AssetTemplateImages } from '../modules/ai-templates/asset-images.js';
 import { registerInternalChatAttachmentRoutes } from '../modules/chat/attachment-routes.js';
 import type { ChatAttachments } from '../modules/chat/attachments.js';
 import { registerInternalChatAgentTurnRoutes } from '../modules/chat/agent-turn-routes.js';
@@ -36,6 +37,7 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
   worldSearch?: WorldSearchService;
   verifyWorldWorkload?: VerifyWorldWorkload;
   assets: Pick<ContentAssetService, 'readForChat' | 'queryMessageAssets'>;
+  templateImages: Pick<AssetTemplateImages, 'resolve'>;
   chatAttachments?: ChatAttachments;
   chatAgentTurns?: ChatAgentTurns;
   chatConversations?: Pick<ChatService, 'recordHuoxMessage'>;
@@ -52,7 +54,7 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
       registerWorldSearchRoutes(internal,services.worldSearch,services.verifyWorldWorkload);
     }
     registerInternalRagRoutes(internal, services.ragQuery);
-    registerInternalContentAssetRoutes(internal, services.assets);
+    registerInternalContentAssetRoutes(internal, services.assets, services.templateImages);
     if (services.chatConversations) registerInternalChatConversationRoutes(internal, services.chatConversations);
     if (services.chatAttachments) registerInternalChatAttachmentRoutes(internal, services.chatAttachments);
     if (services.chatAgentTurns) registerInternalChatAgentTurnRoutes(internal, services.chatAgentTurns);

@@ -23,6 +23,7 @@ async function fixture() {
     jev: { evaluate: vi.fn() } as unknown as JevService,
     digitalTwin: { read: vi.fn(), save: vi.fn() },
     assets: { readForChat: vi.fn(), queryMessageAssets: vi.fn() },
+    templateImages: { resolve: vi.fn() },
     identity: { config: cfg } as IdentityService, callbacks: callback as unknown as DocumentCallbacks,
     ragQuery: service, settings: { enter: async (done: () => void) => done() } as RuntimeSettings,
   });
