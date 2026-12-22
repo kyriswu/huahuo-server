@@ -19,7 +19,7 @@
     },
     "compatibilityEvidence": {
       "test": "tests/integration/knowledge-base.test.ts",
-      "caseName": "publishes an 800-character asset chunk and retrieves its last keyword"
+      "caseName": "two-mode knowledge indexing with real dependencies and deterministic model publishes an 800-character asset chunk and retrieves its last keyword"
     }
   },
   "configuration": {
