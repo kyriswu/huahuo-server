@@ -41,7 +41,7 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 2. 打开模板面板，按 `itemKey` 合并已发布目录和 `ai-outline-results`。先核对返回的 `sourceRevision` 与详情一致。用结果列表标记「已整理」，用详情的 `outlineSelection` 标记当前选择。同一模板的最新成功结果可能与当前采用的运行不同。已停用的模板仍可按运行 ID 切回已有结果，新生成要求模板可用。
 3. 「切换」直接 PUT 目标结果的 `runId`。「整理 / 重新整理」先 POST 生成，成功后取 `data.runId` 再 PUT。生成成功的 `data` 含 `sceneKey`、`itemKey`、`templateVersion`、`state` 和 `result`。纲要结果为 `{contentAssetId, sourceRevision, outlineMarkdown}`，润色为 `{text}`。
 4. PUT 成功后更新选择、正文和 ETag，或重新 GET 详情。写接口的 parts 是对象，详情 GET 的 parts 是数组。生成成功但保存超时，仅用原请求体、原 ETag 和原保存键重试 PUT。幂等回放返回当时保存的快照，有并发操作时再 GET 最新详情。
-5. 新建手写笔记、直接上传的音频和文件首次取得正文后会自动生成智能纲要。App 无需主动发起生成请求。后台采用会更新资产版本，发起下一次保存时使用重新读取的 ETag。链接和录音卡的后台任务仅在原文版本匹配、纲要为空且入队后未改动时自动采用。纲要已改过则只保留成功记录。任务完成后刷新资产详情及已整理列表。链接任务的 markdown 和录音卡的 outlineRunId 属于该次任务，当前展示以纲要分栏为准。
+5. 新建自由创作首次保存文字或图片、直接上传的音频及携带已提取正文的合格资产会触发智能纲要。自由创作已有纲要时跳过首次生成。后台采用会更新资产版本，发起下一次保存时使用重新读取的 ETag。链接和录音卡的后台任务仅在原文版本匹配、纲要为空且入队后未改动时自动采用。纲要在生成期间被改过时保留成功记录和用户当前选择。任务完成后刷新资产详情及已整理列表。
 6. 手动编辑纲要使用 `PATCH /api/v1/content-assets/{contentAssetId}`，请求体传 `{"parts":{"outline":"完整纲要"}}`。保留已采用的模板来源、名称和历史生成结果。重新采用模板将替换手动编辑过的纲要，操作前提示用户。仅修改 raw 时保留选择和纲要，旧结果退出新版原文的已整理列表。
 
 | 状态与错误码 | App 处理 |
@@ -51,6 +51,10 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 | 409 `IDEMPOTENCY_CONFLICT` / `IDEMPOTENCY_KEY_EXPIRED` | 核对最新选择，新的保存操作用新键。 |
 | 404 `AI_TEMPLATE_RUN_NOT_FOUND` / `CONTENT_ASSET_NOT_FOUND` | 目标运行不可采用或资产不可用，刷新列表或退出详情。 |
 | 404 `AI_TEMPLATE_UNAVAILABLE` | 新生成时模板已停用，刷新目录。 |
+| 400 `AI_TEMPLATE_SOURCE_INVALID`、`AI_TEMPLATE_IMAGE_FORMAT_UNSUPPORTED`、`AI_TEMPLATE_IMAGE_TOO_LARGE`、`AI_TEMPLATE_IMAGE_LIMIT_EXCEEDED`、`AI_TEMPLATE_IMAGE_SOURCE_UNSUPPORTED` 或 `AI_TEMPLATE_IMAGE_NOT_FOUND` | 检查文章文字和原图。 |
+| 503 `AI_TEMPLATE_IMAGE_PUBLIC_URL_UNAVAILABLE`、`AI_TEMPLATE_IMAGE_TIMEOUT` 或 `AI_TEMPLATE_IMAGE_UNAVAILABLE` | 图片准备失败，可以重新整理或按任务状态重试。 |
+
+资产纲要、深度洞察的业务请求仍按资产 ID 和原文版本定位内容。服务端在提交时把正文中的 Resource ID 解析为带时限的公网签名原图地址，向 Agent 的 `/internal/v1/ai-template-runs` 发送有序的 `content`（文字和图片块），纯文字请求使用 `text`。内网 OSS endpoint 仅用于存储操作，签名沿用 `STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT`。Agent 继续返回 JSON 或 NDJSON。发布顺序为 Agent、Server API 和 Worker。
 
 只读核对 App 提交 `535fcb2`。修改 `cd_content_asset_repository.dart` 的生成返回值以保留 runId，扩展详情解析并增加历史查询和选择请求。`cd_remote_asset_page.dart` 从服务端恢复选择，取消本页缓存和链接任务正文优先显示，保存期间避免重复切换。`cd_outline_template_sheet.dart` 依据服务端历史展示切换入口，并区分当前项与待选项。
 
@@ -67,7 +71,7 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 }
 ```
 
-`variables` 的字段名可以自定义，值为字符串，也可传空字符串。Server 去掉占位符名称两端的空白，再与请求字段名逐字匹配，区分大小写。当前场景的系统变量优先于场景常量，场景常量优先于请求变量。没有对应值的占位符会移除，模板未引用的字段不参与生成。API 变量值里的双花括号只按字面插入一次。正文按原样传给 Agent。
+`variables` 的字段名可以自定义，值为字符串，也可传空字符串。Server 去掉占位符名称两端的空白，再与请求字段名逐字匹配，区分大小写。当前场景的系统变量优先于场景常量，场景常量优先于请求变量。没有对应值的占位符会移除，模板未引用的字段不参与生成。API 变量值里的双花括号只按字面插入一次。资产正文按原有图文顺序传给 Agent。
 
 变量值最多 10,000 个 UTF-16 码元，生成请求体最多 400,000 字节，展开后的提示词最多 12,000 个 UTF-16 码元。若展开后没有实际指令，返回 `400 AI_TEMPLATE_PROMPT_INVALID`。
 使用同一幂等键重试时，提交的变量键和值要一致，键顺序可以变动。省略 `variables` 等同于传空对象。

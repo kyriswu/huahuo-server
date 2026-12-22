@@ -186,7 +186,7 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
   expect(await taskCount()).toBe(count);
   expect(calls.filter(c => c.key === taskId)).toEqual([{
-    key: taskId, userId: f.scope.userId, sessionId: taskId, method: 'bearer', prompt: expect.any(String), text: '当前材料', stream: false,
+    key: taskId, userId: f.scope.userId, sessionId: taskId, method: 'bearer', prompt: expect.any(String), text: '标题：材料\n\n当前材料', stream: false,
   }]);
   const after = (await f.get()).json().data;
   expect(after).toMatchObject({ outlineSelection: before.outlineSelection, parts: before.parts });
@@ -454,7 +454,7 @@ it.each(['raw', 'germination'] as const)('does not overwrite a concurrent %s edi
     const next = await f.start();
     expect(next).not.toBe(taskId);
     await settled(f.headers, next);
-    expect(calls.find(c => c.key === next)?.text).toBe('用户的新内容');
+    expect(calls.find(c => c.key === next)?.text).toBe('标题：材料\n\n用户的新内容');
   } else {
     expect((await f.post()).json().data.insightStatus).toBe('succeeded');
     expect((await f.insight()).contentMarkdown).toBe('用户的新内容');
@@ -479,13 +479,13 @@ it('uses corrected audio text and fences another segment edit while keeping the 
   const resume = holdAgent();
   const taskId = await f.start();
   await received(taskId);
-  expect(calls.find(c => c.key === taskId)?.text).toBe('第一次校对');
+  expect(calls.find(c => c.key === taskId)?.text).toBe('标题：材料\n\n第一次校对');
   await edit('第二次校对', 1);
   resume();
   await settled(f.headers, taskId, 'AI_TEMPLATE_SOURCE_CHANGED');
   const next = await f.start();
   await settled(f.headers, next);
-  expect(calls.find(c => c.key === next)?.text).toBe('第二次校对');
+  expect(calls.find(c => c.key === next)?.text).toBe('标题：材料\n\n第二次校对');
   const updated = (await assets.getContentAsset(f.scope, f.id)).parts.raw!;
   expect(updated.contentMarkdown).toBe('第二次校对');
   expect(updated.partRevisionId).not.toBe(f.asset.parts.raw!.partRevisionId);

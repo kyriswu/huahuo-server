@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261222-douyin-content-detection",
-  "baseRevision": "1ee4a3e65971c5be141ad8fa23e39164fe33488a",
+  "baseRevision": "ce40c1bd69b1f074904302d17b5d9a4392af3e78",
   "services": [
     "worker"
   ],

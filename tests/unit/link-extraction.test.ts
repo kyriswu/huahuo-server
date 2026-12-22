@@ -66,14 +66,15 @@ describe('link extraction', () => {
   });
 
   it.each([
-    ['',true],['#旅行[话题]# #随手拍',true],['#旅行#\n#随手拍',true],
-    ['#旅行[话题]# 今天去了海边',false],['#旅行 我去了海边',false],
-  ])('marks a Xiaohongshu gallery for interpretation only when its caption is empty or tags only (%s)',async (desc,imageOnly)=>{
+    '', '#旅行[话题]# #随手拍', '#旅行#\n#随手拍',
+    '#旅行[话题]# 今天去了海边', '#旅行 我去了海边',
+  ])('preserves the caption and original image order in a Xiaohongshu gallery (%s)',async desc=>{
     const id='1234567890abcdef12345678';
     const {extractor}=adapter([{note_list:[{id,title:'小红书笔记',desc,type:'normal',
       images_list:[{url:'https://sns-img.xhscdn.com/z.jpg'},{url:'https://sns-img.xhscdn.com/a.jpg'}]}]}]);
     const result=await extractor.extract('https://www.xiaohongshu.com/explore/'+id,signal());
-    expect(result.imageOnly).toBe(imageOnly?true:undefined);
+    expect(result.contentType).toBe('article');
+    expect(result.markdown).toContain('![](<https://sns-img.xhscdn.com/z.jpg>)');
     expect(result.markdown.indexOf('/z.jpg')).toBeLessThan(result.markdown.indexOf('/a.jpg'));
   });
 

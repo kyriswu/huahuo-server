@@ -11,6 +11,7 @@ import { readTrustedScope } from '../identity/trusted-scope.js';
 import type { AiTemplateAgentClient } from './agent-client.js';
 import { ItemKeySchema, RunRequestSchema, PublicSceneKeySchema, validateRunVariables, type RunRequest, type PublicSceneKey } from './model.js';
 import { runData, RunTimeoutMs, type AiTemplateRuns } from './runs.js';
+import { templateSourceErrorMessage } from './source-errors.js';
 
 const runPath = '/api/v1/ai-template-runs';
 const errors = { 400: ErrorSchema, 401: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 502: ErrorSchema, 503: ErrorSchema, 504: ErrorSchema };
@@ -146,7 +147,7 @@ export function registerAiTemplateRoutes(app: FastifyInstance, runs: AiTemplateR
     schema: {
       summary: '使用 AI 模板生成文本',
       description: '从已发布模板列表选择 kind=template 的条目，传入该条目的 itemKey。'
-        + '生成资产纲要时，input.sourceRevision 取资产原文（part 为 raw）的 partRevisionId，成功结果在 data.result.outlineMarkdown。'
+        + '生成资产纲要时，input.sourceRevision 取资产原文（part 为 raw）的 partRevisionId，服务端读取文字及原图按正文顺序生成，纯图片也可使用。成功结果在 data.result.outlineMarkdown。'
         + '切换模板发起新生成时使用新的 X-Idempotency-Key。'
         + '默认一次性返回 JSON。发送 Accept: text/event-stream 选择 SSE。'
         + '流式成功以 result 事件结束，其数据与 JSON 的成功响应一致。进行中和开流前的错误使用 JSON。'
@@ -223,7 +224,7 @@ export function registerAiTemplateRoutes(app: FastifyInstance, runs: AiTemplateR
         } catch (error) {
           if (!disconnect.signal.aborted) {
             const known = generationError(error);
-            yield event('error', { ...failure(known.code, 'Request could not be completed', req.id, known.statusCode === 503), runId: run.id });
+            yield event('error', { ...failure(known.code, templateSourceErrorMessage(known.code) ?? 'Request could not be completed', req.id, known.retryable), runId: run.id });
           }
         }
       })());

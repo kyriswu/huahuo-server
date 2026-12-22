@@ -37,7 +37,7 @@ const upstream = createServer(async (request, reply) => {
   fakeCalls.push(input);
   arrived?.();
   await hold;
-  const text = input.text === '切换纲要样例' && input.prompt.includes('会议')
+  const text = input.text.endsWith('切换纲要样例') && input.prompt.includes('会议')
     ? '## 会议决议' : '花火生成结果';
   if (!input.stream) {
     reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text }));
@@ -400,7 +400,7 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     const success = (await first).json().data;
     expect(success).toMatchObject({ state: 'succeeded', result: { ...input, outlineMarkdown: '花火生成结果' } });
     expect(fakeCalls.at(-1)).toEqual({
-      prompt: '使用工作会议整理《会议笔记》。受众为业务组。', text: '会议需要确认三项决定。', stream: false,
+      prompt: '使用工作会议整理《会议笔记》。受众为业务组。', text: '标题：会议笔记\n\n会议需要确认三项决定。', stream: false,
     });
     expect((await generate(payload, idempotency)).json().data).toEqual(success);
     expect(fakeCalls).toHaveLength(before + 1);

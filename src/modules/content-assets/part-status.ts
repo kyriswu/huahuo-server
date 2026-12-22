@@ -9,6 +9,7 @@ import {
 } from '../tasks/model.js';
 import { canRetryRuntime } from '../tasks/service.js';
 import { readInsightStatus } from './insight.js';
+import { templateSourceErrorMessage } from '../ai-templates/source-errors.js';
 
 interface OutlineAsset {
   content_asset_id: string;
@@ -29,7 +30,7 @@ async function failure(tx: pg.PoolClient, task: TaskRow, message: string) {
   const retryable = task.attempt_no < 9 && await canRetryRuntime(tx,task);
   return {
     status: 'failed' as const, taskId: task.id,
-    error: { code: task.error_code ?? 'TASK_EXECUTION_FAILED', message, retryable },
+    error: { code: task.error_code ?? 'TASK_EXECUTION_FAILED', message: templateSourceErrorMessage(task.error_code) ?? message, retryable },
   };
 }
 

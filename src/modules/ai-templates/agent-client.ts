@@ -2,8 +2,10 @@ import { readJsonResponse, ServiceHttpError } from '../../integrations/http-clie
 import { traceHeaders } from '../../lib/trace.js';
 import { DomainError, type Scope } from '../identity/store.js';
 import { MaxOutputChars } from './model.js';
+import type { TemplateInput } from './asset-source.js';
+import type { AssetTemplateImages } from './asset-images.js';
 
-type AgentInput = { prompt: string; text: string; stream: boolean };
+type AgentInput = TemplateInput & { stream: boolean };
 type AgentEvent = { type: 'delta' | 'result'; text: string };
 type AuthMethod = 'bearer' | 'cookie';
 // For admitted template jobs only, after the executor verifies the lease, owner and source.
@@ -58,14 +60,21 @@ async function* readFrames(body: ReadableStream<Uint8Array>) {
 }
 
 export class AiTemplateAgentClient {
-  constructor(private readonly origin: string | undefined, private readonly request: typeof fetch = fetch) {}
+  constructor(private readonly origin: string | undefined, private readonly request: typeof fetch = fetch,
+    private readonly images?: AssetTemplateImages) {}
 
   get available() { return Boolean(this.origin); }
 
   async *execute(input: AgentInput, scope: Scope, method: AuthMethod, signal: AbortSignal,
     idempotencyKey?: string, options: { preserveWhitespace?: boolean } = {}): AsyncGenerator<AgentEvent> {
     if (!this.origin) throw new DomainError(503, 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
+    let prepared: Awaited<ReturnType<AssetTemplateImages['resolve']>> | undefined;
+    if (input.content?.some(part => part.type !== 'text')) {
+      if (!this.images) throw new DomainError(503, 'AI_TEMPLATE_IMAGE_PUBLIC_URL_UNAVAILABLE');
+      prepared = await this.images.resolve(scope, input.content, signal);
+    }
     try {
+      signal.throwIfAborted();
       const response = await this.request(new URL('/internal/v1/ai-template-runs', this.origin), {
         method: 'POST', redirect: 'error', signal,
         headers: traceHeaders({
@@ -77,7 +86,7 @@ export class AiTemplateAgentClient {
           'x-trace-id': scope.traceId,
           ...(idempotencyKey ? { 'x-idempotency-key': idempotencyKey } : {}),
         }),
-        body: JSON.stringify(input),
+        body: JSON.stringify(prepared ? { prompt: input.prompt, stream: input.stream, content: prepared.content } : input),
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
@@ -117,6 +126,8 @@ export class AiTemplateAgentClient {
       if (error instanceof DomainError) throw error;
       if (error instanceof ServiceHttpError) throw badResponse();
       throw new DomainError(503, 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
+    } finally {
+      await prepared?.release();
     }
   }
 }

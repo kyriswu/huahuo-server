@@ -40,6 +40,7 @@ import { ChatAgentTurns } from '../modules/chat/agent-turns.js';
 import { registerPublicApi } from '../http/public-api.js';
 import { registerDefaultAssetFileRoutes } from '../modules/default-content-assets/files.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
+import { AssetTemplateImages } from '../modules/ai-templates/asset-images.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
 import { HomeModules } from '../modules/app-configs/home-modules.js';
@@ -81,6 +82,7 @@ const settingsIndependentReads = new Set([
 ]);
 export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
+ templateImages?: AssetTemplateImages;
  jevFetch?: typeof fetch;
  verifyJevWorkload?: VerifyJevWorkload;
  verifyWorldWorkload?: VerifyWorldWorkload;
@@ -186,7 +188,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,
    options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
- const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);
+ const agent = new AiTemplateAgentClient(options.config.agentBaseUrl,fetch,options.templateImages ?? new AssetTemplateImages(storageService));
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config,
   PublishedTemplates.forService(options.config, dependencies.cache, app.log)), agent);
  const appConfigs = new AppConfigs(pool, options.config, homeModules);

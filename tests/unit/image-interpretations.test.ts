@@ -37,7 +37,8 @@ describe('single owned image interpretation', () => {
     expect(f.agent.generate).not.toHaveBeenCalled();
   });
 
-  it.each([{ mimeType: 'application/pdf' }, { mimeType: 'image/svg+xml' }, { sizeBytes: 20 * 1024 * 1024 + 1 }])(
+  it.each([{ mimeType: 'application/pdf' }, { mimeType: 'image/svg+xml' }, { sizeBytes: 20 * 1024 * 1024 + 1 },
+    { url:'https://bucket.oss-cn-beijing-internal.aliyuncs.com/image' }])(
     'rejects unsupported images before model execution: %j', async patch => {
       const f = fixture(); f.storage.playback.mockResolvedValue({ ...image, ...patch });
       await expect(f.service.interpret(scope, resourceId)).rejects.toBeInstanceOf(DomainError);
