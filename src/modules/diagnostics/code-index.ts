@@ -9,8 +9,8 @@ const catalog = {
     digest: '1ed78f078590797eb649568582552bd13e8ca97784043981da5a82a08ed9cff8',
   },
   server: {
-    revision: '03f530a2d324f8dca3876b0099a42dcead0b659b',
-    digest: '6a1b6d3ab66af28e787b905b09a6a5f14f44a23a1b404efb58941fe8b17af4de',
+    revision: '77780e0f2a897270743b9c6193db3ec05f26a4ee',
+    digest: 'd535b32f1753cbecc05bbdd4f0e0299a710b64cf647ff6555ccfc86412789b73',
   },
 };
 type Repo = keyof typeof catalog;

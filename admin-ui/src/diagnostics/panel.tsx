@@ -6,11 +6,13 @@ import type { ClientLogItem } from '../../../src/contracts/client-logs';
 import type { InvestigationSource, ThreadView } from '../../../src/contracts/investigation';
 import { Icon } from '../icons';
 import { AdminApiError, adminRequest } from '../session';
+import type { DockPosition } from './launcher';
 import './panel.css';
 
 interface Props {
   initialLog?: ClientLogItem;
   open: boolean;
+  edge: DockPosition['edge'];
   csrfToken: string;
   onClose: () => void;
   onSessionExpired: () => void;
@@ -74,7 +76,7 @@ async function imageBody(file: File) {
   }
 }
 
-export default function DiagnosticsPanel({ initialLog, open, csrfToken, onClose, onSessionExpired }: Props) {
+export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, onClose, onSessionExpired }: Props) {
   const [thread, setThread] = useState(() => threadId(initialLog));
   const [data, setData] = useState<ThreadView>(blank),
     [input, setInput] = useState(''),
@@ -251,6 +253,7 @@ export default function DiagnosticsPanel({ initialLog, open, csrfToken, onClose,
   return (
     <section
       className={'diagnostics-panel' + (drag ? ' is-dragging' : '')}
+      data-edge={edge}
       hidden={!open}
       aria-label="排障对话"
       onKeyDown={(e) => {

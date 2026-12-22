@@ -2,6 +2,12 @@ import { requestWindows } from '../../../src/modules/diagnostics/request-windows
 import { describe, it, expect, vi } from 'vitest';
 import { readMetadata } from '../../../src/modules/diagnostics/metadata.js';
 import { redact } from '../../../src/modules/diagnostics/log-text.js';
+import { parseImage } from '../../../src/modules/diagnostics/agent-protocol.js';
+import { InvestigationTools } from '../../../src/modules/diagnostics/agent-tools.js';
+import type { DiagnosticService } from '../../../src/modules/diagnostics/service.js';
+import type { CodeIndex } from '../../../src/modules/diagnostics/code-index.js';
+import type { InvestigationSource } from '../../../src/contracts/investigation.js';
+import type { AdminScope } from '../../../src/modules/admin/service.js';
 import type pg from 'pg';
 describe('readable investigation metadata', () => {
   const scope = { user: 'fixture', from: 1, to: 60000, logDate: '2026-12-22' };
@@ -65,4 +71,99 @@ it('checks bounded Loki counts only for a timestamped error and a route seen in 
   expect(
     requestWindows([...steps, { tool: 'searchRequests', input: '', result: '0' }], '/api/v1/documents 503'),
   ).toBeUndefined();
+});
+
+it('resolves a screenshot or local log to the uniquely matching registered context', async () => {
+  const hint = { idPrefix: 'abcdef12', date: '2026-12-22' };
+  const scope = {
+    adminId: 'admin',
+    sessionId: 'session',
+    role: 'operator',
+    username: 'fixture',
+    canReadClientLogs: true,
+  } as AdminScope;
+  const signal = AbortSignal.timeout(5000);
+  const record = {
+    logId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    logDate: hint.date,
+  };
+  const summary = {
+    from: 1,
+    to: 60000,
+    parts: 1,
+    count: 1,
+    dropped: false,
+    metadata: [],
+    byteLength: 100,
+    identity: {
+      userId: 'abcdef12-1111-4111-8111-111111111111',
+      logDate: hint.date,
+    },
+    chunks: [Buffer.from(JSON.stringify(['分段 1 第 2 行', '10:00', 'message=HTTP 400', 1, '']) + '\n')],
+  };
+  const lookup = vi.fn().mockResolvedValue([record]);
+  const material = vi.fn().mockResolvedValue({ summary });
+  const service = {
+    business: { registeredByHint: lookup },
+    material,
+    attachments: {
+      read: async () => ({ kind: 'image', mime: 'image/png', data: 'fixture' }),
+    },
+  } as unknown as DiagnosticService;
+  const agent = new InvestigationTools(service, {} as CodeIndex, {
+    async image() {
+      return { observation: 'HTTP 400 ' + hint.idPrefix, logHint: hint };
+    },
+    async step() {
+      throw Error('unexpected model step');
+    },
+  });
+  const sources: InvestigationSource[] = [
+    {
+      kind: 'image',
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'screenshot.png',
+    },
+  ];
+  const call = {
+    tool: 'searchFile' as const,
+    args: { material: 1, groups: [] },
+  };
+  const result = await agent.execute(call, scope, sources, '帮我查', signal);
+  expect(result).toContain('第 2 个附件');
+  expect(result).toContain('message=HTTP 400');
+  expect(result).not.toContain(hint.idPrefix);
+  expect(sources[1]).toEqual({
+    kind: 'log',
+    id: record.logId,
+    name: 'logs-2026-12-22.zip',
+  });
+  expect(lookup).toHaveBeenCalledWith(hint, signal);
+  await agent.execute(call, scope, sources, '帮我查', signal);
+  expect(sources).toHaveLength(2);
+  lookup.mockResolvedValue([record, { ...record, logId: 'another' }]);
+  material.mockClear();
+  const uncertain = sources.slice(0, 1);
+  expect(await agent.execute(call, scope, uncertain, '帮我查', signal)).toContain('未唯一匹配');
+  expect(material).not.toHaveBeenCalled();
+  expect(uncertain).toHaveLength(1);
+  lookup.mockResolvedValue([record]);
+  const local: InvestigationSource[] = [
+    {
+      kind: 'file',
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'local.zip',
+    },
+  ];
+  expect(await agent.execute(call, scope, local, '帮我查', signal)).toContain('第 2 个附件');
+  expect(lookup).toHaveBeenLastCalledWith({ idPrefix: summary.identity.userId, date: hint.date }, signal);
+  expect(local[1]?.kind).toBe('log');
+  expect(parseImage({ observation: '旧响应' })).toEqual({
+    observation: '旧响应',
+  });
+  expect(parseImage({ observation: '已读', logHint: hint })).toEqual({
+    observation: '已读',
+    logHint: hint,
+  });
+  expect(() => parseImage({ observation: '已读', logHint: { ...hint, idPrefix: 'abc%' } })).toThrow();
 });

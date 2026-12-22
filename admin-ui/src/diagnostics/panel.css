@@ -4,6 +4,7 @@
   display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--border);
   border-radius: var(--radius); box-shadow: var(--shadow-popover); overflow: hidden;
 }
+.diagnostics-panel[data-edge="left"] { left: var(--space-4); right: auto; }
 .diagnostics-panel[hidden] { display: none; }
 .diagnostics-header, .diagnostics-material { display: flex; align-items: center; gap: var(--space-1); padding: 12px var(--space-3); border-bottom: 1px solid var(--divider); }
 .diagnostics-header { justify-content: space-between; }
@@ -19,7 +20,7 @@
 .diagnostics-composer [role="alert"], .diagnostics-composer [role="status"] { font-size: 13px; color: var(--text-secondary); }
 .diagnostics-panel.is-dragging { outline: 2px dashed var(--primary); outline-offset: -4px; }
 @media (max-width: 640px) {
-  .diagnostics-panel { inset: 0; height: 100dvh; width: 100vw; border: none; border-radius: 0; }
+  .diagnostics-panel, .diagnostics-panel[data-edge="left"] { inset: 0; height: 100dvh; width: 100vw; border: none; border-radius: 0; }
   .diagnostics-header { padding-top: max(12px, env(safe-area-inset-top)); }
   .diagnostics-composer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 }

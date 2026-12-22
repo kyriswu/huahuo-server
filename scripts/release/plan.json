@@ -1,22 +1,24 @@
 {
   "version": 1,
-  "id": "20261222-chat-message-assets",
-  "baseRevision": "6aa5aa570c2857d407f7e931ffd5349121fba1a0",
+  "id": "20261222-diagnostics-find-registered-log",
+  "baseRevision": "77780e0f2a897270743b9c6193db3ec05f26a4ee",
   "services": [
-    "api-server"
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261222-chat-message-assets/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用 content_assets.source_id 记录新沉淀的回复标识。无结构变更、存量改写或回填。"
+      "reason": "在测试专用只读账号已授权的 client_logs 字段中，按附件可见日期和标识匹配登记日志，无迁移或业务写入。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/modules/diagnostics/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 支持聊天回复沉淀与批量状态查询。复用现有资产来源和事务锁，任务与其他角色的共享契约无变化。",
-    "steps": "先核对前一版回执和数据库账本，滚动 API 后验收入口。待新 API 全部就绪再由 App 启用 chatSource，Agent 读取失败时继续降级为 unknown。",
-    "recovery": "如需恢复，先暂停客户端发送 chatSource，再通过发布流程恢复上一兼容 API。保留既有资产和来源，不回滚数据库。"
+    "impact": "测试 Admin 自动从截图或本地日志头提供的线索读取唯一匹配的登记日志，诊断入口可贴边拖动并记住位置，沿用既有对话和只读工具。服务端私有源码快照更新至已验收的测试提交。",
+    "steps": "先发布兼容旧图像请求且支持可选线索的 Harness 诊断进程，再单独滚动 Admin。验证只传截图自动找到原始日志、同账号只读调查以及桌面和移动端入口拖动。",
+    "recovery": "可独立回滚 Admin；旧图像请求继续支持，当前对话和已选附件保留。"
   },
   "smoke": "authenticated"
 }

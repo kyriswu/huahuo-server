@@ -47,7 +47,7 @@ it('resumes checkpointed tool results after an Admin restart and returns one ans
     },
     model: {
       async image() {
-        return '';
+        return {observation:'fixture'};
       },
       async step(input, signal) {
         if (!input.steps.length)

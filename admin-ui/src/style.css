@@ -721,8 +721,25 @@
   :root .ant-input-affix-wrapper > input.ant-input { min-height: auto; }
 }
 
-/* The launcher is available before the lazily loaded chat panel. */
-.diagnostics-launcher { position: fixed; right: var(--space-4); bottom: calc(var(--bottom-chrome) + var(--space-4)); z-index: 40; box-shadow: var(--shadow-popover); }
-@media (max-width: 640px) {
-  .diagnostics-launcher { right: var(--space-2); bottom: calc(var(--bottom-chrome) + var(--space-2)); }
+/* Only the small tab captures input; the positioning rail lets the rest of the page remain interactive. */
+.diagnostics-rail {
+  position: fixed; inset: calc(var(--topbar-height) + var(--space-1)) 0 calc(var(--bottom-chrome) + var(--space-1));
+  z-index: 40; pointer-events: none;
 }
+.diagnostics-launcher {
+  --diagnostics-size: 44px;
+  position: absolute; top: calc(var(--diagnostics-position) * (100% - var(--diagnostics-size))); right: 0;
+  width: var(--diagnostics-size); height: var(--diagnostics-size); display: grid; place-items: center;
+  padding: 0; color: #fff; background: var(--primary); border: 1px solid var(--primary); border-right: 0;
+  border-radius: 10px 0 0 10px; box-shadow: var(--shadow-popover);
+  cursor: grab; pointer-events: auto; touch-action: none; user-select: none;
+}
+.diagnostics-launcher[data-edge="left"] { left: 0; right: auto; border-left: 0; border-right: 1px solid var(--primary); border-radius: 0 10px 10px 0; }
+.diagnostics-launcher:hover, .diagnostics-launcher.is-moving { background: var(--primary-hover); }
+.diagnostics-launcher.is-moving { cursor: grabbing; }
+.diagnostics-launcher:focus-visible { outline-offset: -4px; outline-color: #fff; }
+.diagnostics-loading {
+  position: fixed; right: 0; bottom: calc(var(--bottom-chrome) + var(--space-2)); z-index: 40;
+  padding: var(--space-2); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.diagnostics-loading[data-edge="left"] { left: 0; right: auto; }

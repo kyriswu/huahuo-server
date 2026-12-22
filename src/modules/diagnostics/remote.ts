@@ -88,7 +88,12 @@ export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
     return readDecision(await this.send('step',payload,signal));
   }
   async image(data:string,mime:'image/png'|'image/jpeg',focus:string,signal:AbortSignal) {
-    return parseImage(await this.send('image',{data,mime,focus},signal));
+    try {
+      return parseImage(await this.send('image',{data,mime,focus,includeLogHint:true},signal));
+    } catch {
+      signal.throwIfAborted();
+      return parseImage(await this.send('image',{data,mime,focus},signal));
+    }
   }
 
   async search(payload: SearchInput, signal: AbortSignal): Promise<string[][]> {
