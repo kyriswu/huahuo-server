@@ -357,7 +357,7 @@ it('graph Jev retries explicit saturation, keeps the extraction checkpoint, and 
   fetchImpl.mockResolvedValueOnce(new Response('',{status:529,headers:{'retry-after':'1'}}));
   const client=createJevClient({apiKey:'fixture-key',model:'jev-1.16.0',timeoutMs:10000},{fetchImpl});
   const config=cfg('worker');
-  const processor=new GraphProcessor(worker,config,generate,createGraphReviewer('jev',generate,client),undefined,undefined,graphVectorFixture());
+  const processor=new GraphProcessor(worker,config,generate,createGraphReviewer('jev',generate,client),undefined,undefined,graphVectorFixture(.35));
   const run=()=>processor.run(AbortSignal.timeout(6000));
   const receipt=async(event:string)=>(await root.query(`SELECT graph_outcome,graph_attempts,
     extract(epoch FROM graph_due_at-clock_timestamp())::float8 AS delay,

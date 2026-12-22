@@ -10,24 +10,47 @@ type Edge = {sourceId: string; targetId: string; displayPriority: DisplayPriorit
 type Neighbor = Node & {priority: DisplayPriority};
 export type GraphQuery = {focusAssetId?: string; cursor?: string; sphere?: boolean};
 
-/** Limit graph traffic before it reaches the API database pool. */
-export function createGraphReadGate(poolMax: number) {
+export function graphReadCapacity(poolMax: number) {
   const active = Math.max(1, Math.floor(poolMax / 2));
+  return {active, topology: Math.max(1, Math.floor(active * 2 / 3))};
+}
+
+async function admittedRead<T>(gate: WorkGate, userId: string, signal: AbortSignal, waitMs: number, read: () => Promise<T>): Promise<T> {
+  const waiting = AbortSignal.any([signal, AbortSignal.timeout(waitMs)]);
+  let release: () => void;
+  try { release = await gate.acquire(userId, waiting); }
+  catch (error) {
+    signal.throwIfAborted();
+    if (waiting.aborted || error instanceof WorkQueueFullError)
+      throw new DomainError(503, 'ASSET_GRAPH_BUSY');
+    throw error;
+  }
+  try {
+    signal.throwIfAborted();
+    return await read();
+  } finally { release(); }
+}
+
+/** All graph views share at most half of the API database pool. */
+export function createGraphReadGate(poolMax: number) {
+  const {active} = graphReadCapacity(poolMax);
   const gate = new WorkGate(active, active * 8, 2, 4);
-  return async <T>(userId: string, signal: AbortSignal, read: () => Promise<T>): Promise<T> => {
-    const waiting = AbortSignal.any([signal, AbortSignal.timeout(250)]);
-    let release: () => void;
-    try { release = await gate.acquire(userId, waiting); }
-    catch (error) {
-      signal.throwIfAborted();
-      if (waiting.aborted || error instanceof WorkQueueFullError)
-        throw new DomainError(503, 'ASSET_GRAPH_BUSY');
-      throw error;
-    }
-    try {
-      signal.throwIfAborted();
-      return await read();
-    } finally { release(); }
+  return <T>(userId: string, signal: AbortSignal, read: () => Promise<T>, waitMs = 250) =>
+    admittedRead(gate, userId, signal, waitMs, read);
+}
+
+/** Background panoramas use only part of the shared graph capacity. */
+export function createGraphTopologyReadGate(poolMax: number, shared: ReturnType<typeof createGraphReadGate>) {
+  const {topology} = graphReadCapacity(poolMax);
+  const gate = new WorkGate(topology, topology * 8, 1, 1);
+  const waitMs = 2500;
+  return <T>(userId: string, signal: AbortSignal, read: () => Promise<T>) => {
+    const deadline = performance.now() + waitMs;
+    return admittedRead(gate, userId, signal, waitMs, () => {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw new DomainError(503, 'ASSET_GRAPH_BUSY');
+      return shared(userId, signal, read, remaining);
+    });
   };
 }
 
@@ -35,7 +58,7 @@ const fields = "a.content_asset_id AS \"assetId\",a.title,a.asset_kind AS kind,"
   "to_char(a.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS \"createdAt\"";
 const eligible = graphEligibleAssetSql('a');
 
-// Merge the at most six outgoing choices with their reverse choices first.
+// Merge the bounded outgoing choices with their reverse choices first.
 // All remaining incoming choices already have their final priority. Seek each
 // requested group independently using the reverse priority index and an ID cursor.
 function neighbors(center: string, limit: number, priorities: readonly DisplayPriority[], after?: DisplayPriority) {
@@ -162,12 +185,12 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
       nodes = [...selected.values()];
     }
     // The chosen node set is already eligible in this repeatable-read transaction.
-    // Only the (at most six) outbound choices of each displayed asset are read.
+    // Read outbound choices only between assets in the displayed window.
     const {rows} = nodes.length < 2 ? {rows: []} : await tx.query<Edge>([
       'WITH selected AS MATERIALIZED (SELECT id FROM unnest($2::uuid[]) s(id))',
       'SELECT least(r.src,r.dst) AS "sourceId",greatest(r.src,r.dst) AS "targetId",bit_or(r.display_priority)::int AS "displayPriority"',
       'FROM selected s CROSS JOIN LATERAL (SELECT src,dst,display_priority FROM asset_graph_recommendations',
-      input.sphere ? 'WHERE user_id=$1 AND src=s.id AND dst=ANY($2::uuid[])) r' : 'WHERE user_id=$1 AND src=s.id LIMIT 6) r',
+      'WHERE user_id=$1 AND src=s.id AND dst=ANY($2::uuid[])) r',
       'JOIN selected d ON d.id=r.dst GROUP BY 1,2 ORDER BY 3 DESC,1,2',
     ].join('\n'), [userId, nodes.map(n => n.assetId)]);
     const covered = new Set<string>(), primary: Edge[] = [], extra: Edge[] = [];

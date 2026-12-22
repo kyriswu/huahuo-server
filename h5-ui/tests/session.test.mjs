@@ -57,6 +57,27 @@ it('首批标题可供搜索，等待全图期间不展示局部图，保留提�
   expect(ui.present).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({topology}),null,{selectedId:c});
 });
 
+it('全景排队超过一秒先呈现局部图，随后平滑交接全景',async()=>{
+  vi.useFakeTimers();
+  try{
+    const {api,ui,session}=await setup();
+    const first={...page([a,b]),nodesTruncated:true};
+    const pending=Promise.withResolvers();
+    api.load.mockResolvedValueOnce(first);
+    api.topology=vi.fn(()=>pending.promise);
+    ui.prepareOverview=vi.fn(()=>true);
+    ui.present.mockClear();
+    await session.refresh();
+    expect(ui.present).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ui.present).toHaveBeenCalledExactlyOnceWith(first,null,ui.snapshot());
+    const topology={ids:[a,b,c],priorities:new Uint8Array()};
+    pending.resolve(topology);
+    await pending.promise;
+    expect(ui.present).toHaveBeenLastCalledWith(expect.objectContaining({topology}),null,ui.snapshot());
+  }finally{vi.useRealTimers();}
+});
+
 it.each(['GRAPH_TIMEOUT','FORBIDDEN'])('全图失败后只在授权仍有效时回退到局部图 %s', async code => {
   const {api,ui,session} = await setup();
   const first = {...page([a,b]),edgesTruncated:true};

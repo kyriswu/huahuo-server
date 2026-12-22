@@ -30,6 +30,12 @@ export function createGraphSession(api, bridge, ui) {
     cancelTopology();
     const task=topologyRequest=new globalThis.AbortController();
     const started=globalThis.performance.now();
+    // Let a slow or queued panorama upgrade the existing local canvas later.
+    const fallback=globalThis.setTimeout(()=>{
+      if(task!==topologyRequest||current?.page!==page||!current.deferred)return;
+      current.deferred=false;
+      ui.present(page,null,ui.snapshot());
+    },1000);
     void api.topology(task.signal).then(topology=>{
       if(task!==topologyRequest)return;
       if(import.meta.env.DEV)globalThis.console.info('Graph topology ready '+JSON.stringify({nodes:topology.ids.length,edges:topology.priorities.length,ms:globalThis.performance.now()-started}));
@@ -62,7 +68,10 @@ export function createGraphSession(api, bridge, ui) {
         current.deferred = false;
         ui.present(page, null, ui.snapshot());
       }
-    }).finally(()=>{if(topologyRequest===task)topologyRequest=null;});
+    }).finally(()=>{
+      globalThis.clearTimeout(fallback);
+      if(topologyRequest===task)topologyRequest=null;
+    });
   }
 
   function cancelOpen() {

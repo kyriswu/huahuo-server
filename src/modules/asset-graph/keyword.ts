@@ -15,7 +15,7 @@ function words(text: string): string[] {
       adjacentHan = '';
       continue;
     }
-    // Only submit letters, marks and numbers to the full-text query parser.
+    // Normalize evidence words to letters, marks and numbers.
     for (const term of part.segment.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []) {
       if (/^\p{Script=Han}$/u.test(term)) {
         adjacentHan += term;
@@ -34,7 +34,7 @@ function words(text: string): string[] {
 }
 
 export function graphKeywordTerms(items: SemanticItem[]): string[] {
-  // Distribute the fixed query budget across all available excerpts.
+  // Distribute the fixed word budget across all available excerpts.
   const snippets = items.flatMap(item => evidenceSnippets(item).map(evidence => ({evidence, text: item.text.toLowerCase()})));
   const perExcerpt = Math.min(8, Math.floor(24 / Math.max(1, snippets.length)));
   return [...new Set(snippets.flatMap(({evidence, text}) => {
@@ -69,21 +69,6 @@ export function refineVectorPairEvidence(sourceItem: SemanticItem, targetItem: S
       best = {source: left.evidence, excerpt: right.evidence};
       bestCount = shared.length;
       bestPrimaryCount = primaryCount;
-    }
-  }
-  return best;
-}
-
-export function keywordPairEvidence(items: SemanticItem[], targetItems: SemanticItem[], queryTerms: string[]) {
-  let best: { source: string; excerpt: string } | undefined;
-  let bestScore = 0;
-  for (const from of items.flatMap(evidenceSnippets)) {
-    for (const to of targetItems.flatMap(evidenceSnippets)) {
-      const score = queryTerms.filter(term =>
-        from.toLowerCase().includes(term) && to.toLowerCase().includes(term)).length;
-      if (score <= bestScore) continue;
-      best = {source: from, excerpt: to};
-      bestScore = score;
     }
   }
   return best;

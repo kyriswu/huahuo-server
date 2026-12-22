@@ -968,19 +968,18 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     const {rows:[stored]}=await root.query(`INSERT INTO asset_graph_sources
       (user_id,asset_id,source_version,part,indexed,semantics) VALUES($1,$2,$3,'outline',true,$4) RETURNING index_generation`,
       [s.scope.userId,a.contentAssetId,version,JSON.stringify([{text:'first',evidence:'first'},{text:'second',evidence:'second'}])]);
-    groups.push({assetId:a.contentAssetId,version,generation:stored.index_generation,slot:1,distance:i/100});
+    groups.push({assetId:a.contentAssetId,version,generation:stored.index_generation,slot:1,distance:i===0?.1:.3+i/100});
    }
    const items=[{text:'primary first',evidence:'primary first evidence'},{text:'secondary',evidence:'secondary evidence'}];
    const secondary={...groups[5]!,distance:0.5};
    const candidateSource={title:'Source title',terms:['first']};
-   const matches=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[secondary]],candidateSource,[]);
-   expect(matches).toHaveLength(3);
-   expect(matches[1]).toMatchObject({asset_id:secondary.assetId,source:'secondary evidence',excerpt:'second'});
-   expect(await findGraphCandidates(s.workerPool,randomUUID(),source,items,[groups,[]],candidateSource,[])).toEqual([]);
-   const hybrid=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[]],
-    candidateSource,[groups[0]!,{...secondary,slot:0}]);
-   expect(hybrid).toHaveLength(4);
-   expect(hybrid.at(-1)).toMatchObject({asset_id:secondary.assetId,channel:'keyword',excerpt:'first'});
+   const matches=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[secondary]],candidateSource);
+   expect(matches.direct.map(match=>match.asset_id)).toEqual([groups[0]!.assetId]);
+   expect(matches.deep).toHaveLength(3);
+   expect(matches.deep[1]).toMatchObject({asset_id:secondary.assetId,source:'secondary evidence',excerpt:'second'});
+   expect(await findGraphCandidates(s.workerPool,randomUUID(),source,items,[groups,[]],candidateSource)).toEqual({direct:[],deep:[]});
+   const stale=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[[{...groups[0]!,version:randomUUID()}]],candidateSource);
+   expect(stale).toEqual({direct:[],deep:[]});
   }finally{await s.close();}
  });
  it('publishes incremental graph links using PostgreSQL and an isolated Agent fixture',async()=>{
@@ -997,12 +996,18 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
    const candidates=(body as {candidates: {source:string;excerpt:string}[]}).candidates;
    const first=candidates.findIndex(candidate=>candidate.excerpt.includes('Native body')&&candidate.source.includes('Native body'));
-   return {selected:first===-1?[]:[first],displayPriorities:first===-1?[]:[2]};
+   return {selected:first===-1?[]:[first],displayPriorities:first===-1?[]:[1]};
   });
-  const vectorIndex=graphVectorFixture();
+  const vectorIndex=graphVectorFixture(.35);
   if (process.env.TEST_MANTICORE_URL) {
    const store=graphVectorIndex({...config,manticore:{url:process.env.TEST_MANTICORE_URL,token:process.env.TEST_MANTICORE_WRITER!}});
-   Object.assign(vectorIndex,store,{embed:async(items:unknown[]) => items.map(()=>[1,...Array<number>(511).fill(0)])});
+   let slot=0;
+   Object.assign(vectorIndex,store,{embed:async(items:unknown[]) => items.map(()=>{
+    const vector=Array<number>(512).fill(0);
+    vector[0]=Math.sqrt(.65);
+    vector[++slot]=Math.sqrt(.35);
+    return vector;
+   })});
   }
   const embedding=vi.spyOn(vectorIndex,'embed');
   const processor=new GraphProcessor(s.workerPool,config,generate,undefined,undefined,undefined,vectorIndex),signal=AbortSignal.timeout(65_000);
@@ -1240,7 +1245,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await adoptGraphOutline(assets,s.scope,source.contentAssetId,phrase);
    expect(await runGraph()).toBe(true);
    expect(await runGraph()).toBe(false);
-   expect(generate).toHaveBeenCalledWith(expect.objectContaining({step:'select'}),expect.anything(),expect.anything());
+   expect(generate.mock.calls.map(([body])=>body)).toEqual([
+    {step:'extract',text:passage},{step:'extract',text:phrase},
+   ]);
    const graph=await s.api.inject({url:'/api/v1/asset-graph',headers});
    expect(graph.statusCode,graph.body).toBe(200);
    expect(graph.json().data.edges).toEqual([{

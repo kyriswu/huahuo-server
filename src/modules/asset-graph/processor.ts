@@ -14,6 +14,7 @@ import { GraphVectorError, graphVectorIndex, type GraphVectorIndex, type IndexSo
 import { graphKeywordTerms } from './keyword.js';
 import { eligibleSource, findGraphCandidates, type GraphMatch } from './candidates.js';
 import { createGraphReviewer, type GraphReviewer } from './jev-selector.js';
+import { graphDeepLimit } from './limits.js';
 import {
   evidenceSnippets, extractSemantics, GraphAgentRequestError, GraphInvalidExtractionError, GraphInvalidSelectionError,
   graphGenerator, graphSourceMaxChars, type SemanticItem, type DisplayPriority, type GraphSelection,
@@ -332,29 +333,28 @@ export class GraphProcessor {
     }
     const hits: Awaited<ReturnType<GraphVectorIndex['nearest']>>[] = [];
     for (const vector of vectors) hits.push(await this.index.nearest(key, vector, signal));
-    const keywordHits = await this.index.keywords(key, terms, signal);
     const semantics = items;
     const candidates = await this.database.run(() => findGraphCandidates(this.pool,r.user_id,r.object_id,semantics,hits,
-      {title: source.title, terms}, keywordHits), signal);
-    const chosen: Recommendation[] = [];
-    if (candidates.length) {
-      const selections = await this.select(candidates, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
+      {title: source.title, terms}), signal);
+    const chosen: Recommendation[] = candidates.direct.map(match => ({...match, displayPriority: 2}));
+    if (candidates.deep.length) {
+      const selections = await this.select(candidates.deep, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
         onUsage: usage => this.logger?.info({event: 'asset_graph.jev_usage', traceId: r.event_id, assetId: r.object_id, ...usage},
           'Asset graph Jev usage')});
-      // Honor the reviewer's priority when truncating to six choices.
-      const byId = new Map(candidates.map(candidate => [candidate.asset_id, candidate]));
+      const byId = new Map(candidates.deep.map(candidate => [candidate.asset_id, candidate]));
       for (const {assetId, displayPriority} of selections) {
         const match = byId.get(assetId);
-        if (!match || (match.channel === 'keyword' && displayPriority === 1)) continue;
-        chosen.push({...match, displayPriority: match.channel === 'keyword' ? 2 : displayPriority});
+        if (!match || !(displayPriority & 1)) continue;
+        chosen.push({...match, displayPriority: 1});
         byId.delete(assetId);
-        if (chosen.length === 6) break;
+        if (chosen.length === candidates.direct.length + graphDeepLimit) break;
       }
     }
     const {outcome, published} = await this.publish(r, generation, chosen);
     this.logger?.info({event:'asset_graph.candidates',traceId:r.event_id,assetId:r.object_id,
-      directions:items.length,excerpts:items.flatMap(evidenceSnippets).length,candidates:candidates.map(candidate => candidate.asset_id),
-      keywordCandidateAssetIds:candidates.filter(candidate => candidate.channel === 'keyword').map(candidate => candidate.asset_id),
+      directions:items.length,excerpts:items.flatMap(evidenceSnippets).length,candidates:candidates.deep.map(candidate => candidate.asset_id),
+      directCandidateAssetIds:candidates.direct.map(candidate => candidate.asset_id),
+      directCandidateSimilarities:candidates.direct.map(candidate => candidate.similarity),
       selectedAssetIds:chosen.map(candidate=>candidate.asset_id),
       selectedPriorities:chosen.map(candidate=>candidate.displayPriority),
       publishedAssetIds:published.map(candidate=>candidate.assetId),

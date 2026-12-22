@@ -64,8 +64,8 @@ export function capacityBoundaries(config: AppConfig, database?: DatabaseConnect
     },
     {
       id: 'graph-read', label: '图谱查询', scope: '每个 API 进程',
-      value: '普通查询为 API 主连接池的一半（至少 1），拓扑查询 1；每用户最多 2 个在途',
-      source: '图谱查询保护', effect: '数据库读取额度随部署连接池确定，保持账号级排队限制。',
+      value: '图谱共用 API 主连接池的一半（至少 1），全景占图谱额度的三分之二（至少 1）；模板连接池 10 时共 5 个，全景最多 3 个',
+      source: '图谱查询保护', effect: '每账号最多 2 个图谱查询、1 个全景查询在途。局部等待 250 毫秒，全景等待 2.5 秒。',
     },
     {
       id: 'graph-db', label: '图谱后台数据库连接', scope: '每个建图 Worker',

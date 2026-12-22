@@ -19,7 +19,7 @@ export type DocumentStage = 'probe' | 'node_admission' | 'job_queue' | 'chunk_qu
   'parse_wall' | 'pipeline_total' | 'image_publish' | 'write_back';
 export type TaskDispatchResult = 'success' | 'publish_failed' | 'confirm_failed' | 'confirm_stale';
 export type ClientOutcome = 'success' | 'http_error' | 'business_error' | 'network_error' | 'timeout' | 'cancelled' | 'response_error';
-export type GraphReadView = 'overview' | 'focus';
+export type GraphReadView = 'overview' | 'focus' | 'topology';
 export type GraphReadOutcome = 'success' | 'busy' | 'failure' | 'cancelled';
 export type GraphJobOutcome = 'completed' | 'empty' | 'superseded' | 'authorization_lost' | 'failed' | 'retry' | 'lease_lost' | 'contended';
 export interface ClientObservation { dependency: string; operation: string; method: string; status?: number; outcome: ClientOutcome; seconds: number; }

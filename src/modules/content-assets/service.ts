@@ -1119,8 +1119,8 @@ export class ContentAssetService {
  async assetGraph(scope:Scope,input:AssetGraphQuery,disconnect?:AbortSignal,onConnectionWait?:(seconds:number)=>void){
   return this.graphRead(scope,1500,(tx,signal)=>readAssetGraph(tx,scope.userId,input,signal),disconnect,onConnectionWait);
  }
- async assetGraphTopology(scope:Scope,disconnect:AbortSignal,sphere = false){
-  return this.graphRead(scope,5000,(tx,signal)=>readGraphTopology(tx,scope.userId,signal,sphere),disconnect);
+ async assetGraphTopology(scope:Scope,disconnect:AbortSignal,sphere = false,onConnectionWait?:(seconds:number)=>void){
+  return this.graphRead(scope,5000,(tx,signal)=>readGraphTopology(tx,scope.userId,signal,sphere),disconnect,onConnectionWait);
  }
  async assetGraphAssets(scope:Scope,input:{ids?:string;q?:string},disconnect:AbortSignal){
   return this.graphRead(scope,1500,tx=>readGraphAssets(tx,scope.userId,input),disconnect);
