@@ -6,6 +6,7 @@ import type { AliyunOssStorageAdapter } from '../../integrations/object-storage/
 import { assertAdminSession, type AdminScope } from '../admin/service.js';
 import { activeSessionSql, assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { isAppConfigKey } from './constraints.js';
+import { publishedRandomFields, sampleConfig, type RandomFields } from './random-fields.js';
 import { configFileLimit } from './file-limits.js';
 import { ConfigUploads, type UploadInput } from './uploads.js';
 import { configObjectKey, configFilesPath, configObjectNamePattern, configOssUrl, prepareConfigFile } from './files.js';
@@ -93,12 +94,25 @@ function checkKey(key: string) {
   if (!isAppConfigKey(key)) throw new DomainError(400, 'APP_CONFIG_KEY_INVALID');
 }
 function project(d: Definition, rows: ConfigRecord[]): JsonValue {
+  // Size-check the largest possible response, so saving never depends on a lucky draw.
+  const longest = new Map<string, string[]>();
+  for (const field of d.fields) {
+    if (field.component !== 'random' || field.hidden) continue;
+    const choices = field.options!.map(({ value }) => ({ value, bytes: Buffer.byteLength(JSON.stringify(value)) }));
+    longest.set(field.key, choices.sort((a, b) => b.bytes - a.bytes).map(o => o.value));
+  }
   const values = rows
     .filter((row) => row.enabled)
     .map(({ data }) => {
-      if (d.mode === 'scalar') return data[d.fields[0]!.key] ?? null;
+      function projectField(field: TemplateField) {
+        const value = data[field.key];
+        return field.component === 'random' && typeof value === 'number'
+          ? longest.get(field.key)!.slice(0, value)
+          : value;
+      }
+      if (d.mode === 'scalar') return projectField(d.fields[0]!) ?? null;
       return Object.fromEntries(
-        d.fields.filter((f) => !f.hidden && Object.hasOwn(data, f.key)).map((f) => [f.key, data[f.key]!])
+        d.fields.filter((f) => !f.hidden && Object.hasOwn(data, f.key)).map((f) => [f.key, projectField(f)!])
       );
     });
   return d.mode === 'list' ? values : (values[0] ?? null);
@@ -229,7 +243,7 @@ export class TemplateStore {
           `INSERT INTO app_configs(key,label,template_id,access_scope,value,published)
         VALUES ($1,$2,$3,$4,'null',false) ON CONFLICT (key) DO UPDATE SET
         label=EXCLUDED.label,template_id=EXCLUDED.template_id,access_scope=EXCLUDED.access_scope,
-        deleted_at=NULL,revision=app_configs.revision+1,updated_at=now()
+        deleted_at=NULL,random_fields=NULL,revision=app_configs.revision+1,updated_at=now()
         WHERE app_configs.deleted_at IS NOT NULL RETURNING revision`,
           [key, name, input.templateId, input.accessScope]
         )
@@ -266,7 +280,7 @@ export class TemplateStore {
       ? (field.component !== 'image' || ['jpg', 'png', 'webp'].includes(extension)) &&
         (!field.accept?.length || field.accept.includes(extension))
       : !fieldError(field, existing.value);
-    if (definition.mode !== 'scalar' || (!existing.published && !definition.publishable) || !compatible) {
+    if (field.component === 'random' || definition.mode !== 'scalar' || (!existing.published && !definition.publishable) || !compatible) {
       throw new DomainError(400, 'APP_CONFIG_TEMPLATE_INCOMPATIBLE');
     }
     await tx.query(
@@ -290,18 +304,18 @@ export class TemplateStore {
     }
     if (scope.chatExecution) return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
-      const {rows: [row]} = await tx.query<{ value: JsonValue }>(
-        "SELECT value FROM app_configs WHERE key=$1 AND published AND access_scope='authenticated'", [key]);
+      const { rows: [row] } = await tx.query<{ value: JsonValue; random_fields: RandomFields | null }>(
+        "SELECT value,random_fields FROM app_configs WHERE key=$1 AND published AND access_scope='authenticated'", [key]);
       if (!row) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
-      return { [key]: row.value };
+      return { [key]: sampleConfig(row.value, row.random_fields) };
     });
-    const {rows: [row]} = await this.pool.query<{key: string | null; value: JsonValue}>(
-      `SELECT c.key,c.value FROM (${activeSessionSql}) session
+    const {rows: [row]} = await this.pool.query<{key: string | null; value: JsonValue; random_fields: RandomFields | null}>(
+      `SELECT c.key,c.value,c.random_fields FROM (${activeSessionSql}) session
        LEFT JOIN app_configs c ON c.key=$3 AND c.published AND c.access_scope='authenticated'`,
       [scope.sessionId, scope.userId, key]);
     if (!row) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
     if (!row.key) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
-    return { [key]: row.value };
+    return { [key]: sampleConfig(row.value, row.random_fields) };
   }
 
   records(scope: AdminScope, key: string, trace: string, update?: RecordUpdate) {
@@ -363,7 +377,7 @@ export class TemplateStore {
         templateRevision: config.templateRevision,
         revision: config.revision,
         published: config.published,
-        value: project(definition, rows),
+        value: sampleConfig(project(definition, rows), publishedRandomFields(definition, rows)),
       };
     });
   }
@@ -424,10 +438,12 @@ export class TemplateStore {
     );
     if (result.rowCount !== rows.length) conflict();
     const published = d.mode === 'list' || rows.some((r) => r.enabled);
-    await tx.query('UPDATE app_configs SET value=$2,published=$3,revision=revision+1,updated_at=now() WHERE key=$1', [
+    const rules = publishedRandomFields(d, rows);
+    await tx.query('UPDATE app_configs SET value=$2,published=$3,random_fields=$4,revision=revision+1,updated_at=now() WHERE key=$1', [
       key,
       snapshot,
       published,
+      rules && encodeConfigValue(rules),
     ]);
     for (const file of uploads) await file.upload();
     return published;

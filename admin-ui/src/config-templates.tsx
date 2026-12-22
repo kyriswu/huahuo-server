@@ -30,7 +30,7 @@ function FieldSettings({
   optionalOnly: boolean;
   minFileMB: number;
 }) {
-  const choice = f.component === 'select' || f.component === 'multiSelect';
+  const choice = ['select', 'multiSelect', 'random'].includes(f.component);
   return (
     <div className="config-settings">
       <div className="config-columns">
@@ -64,7 +64,7 @@ function FieldSettings({
           onChange={(component: Widget) =>
             change({
               component,
-              defaultValue: undefined,
+              defaultValue: component === 'random' ? 1 : undefined,
               options: undefined,
               accept: undefined,
               maxLength: undefined,
@@ -96,7 +96,10 @@ function FieldSettings({
       {optionalOnly && <small className="stacked-meta">已有数据缺少这个字段，新增字段只能设为选填。</small>}
       {choice && (
         <div className="config-field">
-          选项名称与对应值
+          {f.component === 'random' ? '候选名称与返回值' : '选项名称与对应值'}
+          {f.component === 'random' && (
+            <small className="stacked-meta">每次请求从候选值中不重复抽取，App 收到字符串数组。名称仅用于后台展示。</small>
+          )}
           {f.options?.map((o, i) => (
             <div key={i} className="flex gap-2">
               {(['label', 'value'] as const).map((k) => (
@@ -120,10 +123,10 @@ function FieldSettings({
             </div>
           ))}
           <Button
-            disabled={locked}
+            disabled={locked || (f.options?.length ?? 0) >= 100}
             onClick={() => change({ options: [...(f.options ?? []), { label: '', value: '' }] })}
           >
-            添加选项
+            {f.component === 'random' ? '添加候选值' : '添加选项'}
           </Button>
         </div>
       )}
@@ -198,6 +201,17 @@ function FieldSettings({
             </Checkbox>
           </div>
         </>
+      ) : f.component === 'random' ? (
+        <label className="config-field">
+          默认抽取数量
+          <InputNumber
+            min={1}
+            max={f.options?.length || 1}
+            precision={0}
+            value={typeof f.defaultValue === 'number' ? f.defaultValue : null}
+            onChange={(v) => change({ defaultValue: v ?? undefined })}
+          />
+        </label>
       ) : (
         <>
           <label className="config-field">

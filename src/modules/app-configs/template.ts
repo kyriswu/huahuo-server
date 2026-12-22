@@ -9,6 +9,7 @@ export const widgets = {
   switch: '开关',
   select: '下拉选择',
   multiSelect: '多选',
+  random: '随机值',
   image: '图片上传',
   file: '文件上传',
   url: '链接',
@@ -106,6 +107,10 @@ export function fieldError(field: TemplateField, value: unknown): string | undef
         (field.precision === undefined || Number(value.toFixed(field.precision)) === value)
         ? undefined
         : invalid;
+    case 'random':
+      return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= (field.options?.length ?? 0)
+        ? undefined
+        : '「' + field.label + '」的抽取数量必须是 1 到 ' + (field.options?.length ?? 0) + ' 之间的整数';
     case 'select':
       return choice(value) ? undefined : invalid;
     case 'multiSelect':
@@ -173,7 +178,7 @@ export function definitionError(d: Definition): string | undefined {
         (!Array.isArray(f.accept) || f.accept.some((e) => typeof e !== 'string' || !/^[a-z0-9]{1,12}$/.test(e))))
     )
       return '请检查「' + f.label + '」的字段设置';
-    if (f.options !== undefined || f.component === 'select' || f.component === 'multiSelect') {
+    if (f.options !== undefined || ['select', 'multiSelect', 'random'].includes(f.component)) {
       if (
         !Array.isArray(f.options) ||
         !f.options.length ||
@@ -183,6 +188,8 @@ export function definitionError(d: Definition): string | undefined {
       )
         return '请为「' + f.label + '」设置有效且不重复的选项';
     }
+    if (f.component === 'random' && f.options?.some((o) => o.value !== o.value.trim()))
+      return '「' + f.label + '」的候选值首尾不能有空格';
     if (f.defaultValue !== undefined && fieldError(f, f.defaultValue)) return '请检查「' + f.label + '」的默认值';
   }
   if (d.fields.every((f) => f.hidden)) return '至少需要一个返回给 App 的字段';
