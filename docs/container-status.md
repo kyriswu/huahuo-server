@@ -1,5 +1,7 @@
 ## 外部世界数据层
 
+2026-12-22 在隔离的 PostgreSQL、Redis 和 Manticore 容器中验证文件正文回读、资讯索引和跨块引用。共用切片器无需新增服务、配置或数据迁移。[测试记录](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
+
 0074 与 Manticore 三张 RT 表分开初始化。Scheduler 和 Worker 共享 `WORLD_ENABLED`、`WORLD_REMOTE_ENABLED`，两项默认关闭。远程模式在原维护 Worker 内独立消费 `world-collect`，不增加运行角色。已通过 Compose 静态校验，11 组本地配置检查和独立 PostgreSQL、Redis、Manticore 验证。未启动开发栈或更新部署。[配置与验收](acceptance/external-world.md)
 
 ## 外部世界管理后台（截至 0073）

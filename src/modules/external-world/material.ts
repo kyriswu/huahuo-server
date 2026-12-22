@@ -1,5 +1,6 @@
 import { canonical, digest } from '../../lib/crypto.js';
-import { advance, naturalCut, rewind } from '../../lib/document-processing/cuts.js';
+import { splitText, textChunkMaxChars, textChunkOverlapChars } from '../../lib/document-processing/chunker.js';
+import { advance } from '../../lib/document-processing/cuts.js';
 import type { WorldArticle, WorldBlock, WorldChunkInput } from '../../integrations/search-index/world.js';
 import type { WorldMaterial } from './provider.js';
 
@@ -8,7 +9,7 @@ const blockSize = 4096;
 const maxLength = 2_000_000;
 const maxChunks = 8192;
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
-export const indexSpec = 'world-2000-50-zh-icu-' + process.versions.icu + '-v1';
+export const indexSpec = `world-${textChunkMaxChars}-${textChunkOverlapChars}-zh-icu-${process.versions.icu}-v1`;
 const partOrder = ['body', 'subtitle', 'transcript'];
 type Part = WorldMaterial['parts'][number];
 export interface PartInfo extends Pick<Part,'part'|'origin'> {
@@ -113,20 +114,15 @@ export function buildChunks(head: WorldArticle, sources: Source[], build: number
   const title = worldTerms(head.title_raw);
   const topics = worldTerms((JSON.parse(head.topics_json) as string[]).join(' '));
   for (const {info, text, blocks} of sources) {
-    let cursor = 0, lo = 0, hi = 0, ordinal = 0;
-    while (cursor < text.length) {
-      const start = rewind(text,cursor,0,50);
-      const limit = advance(text,start,text.length,2000);
-      const end = naturalCut(text,cursor,limit,text.length);
-      ensure(end > cursor && chunks.length < maxChunks, 'WORLD_CHUNK_LIMIT');
+    let lo = 0, hi = 0;
+    for (const {ordinal, start, end, coreStart, content, contentHash} of splitText(text)) {
+      ensure(end > coreStart && chunks.length < maxChunks, 'WORLD_CHUNK_LIMIT');
       while (blocks[lo]!.end_utf16 <= start) lo++;
       while (blocks[hi]!.end_utf16 < end) hi++;
-      const raw = text.slice(start,end);
       chunks.push({id:first + chunks.length, article_id:head.article_id, build_id:build, part:info.part,
-        ordinal:ordinal++, start_utf16:start, end_utf16:end, first_block_id:blocks[lo]!.id,
-        last_block_id:blocks[hi]!.id, fragment_hash:digest(raw), platform:head.platform,
-        published_ms:head.published_ms, title_terms:title, topic_terms:topics, heading_terms:'', body_terms:worldTerms(raw)});
-      cursor = end;
+        ordinal, start_utf16:start, end_utf16:end, first_block_id:blocks[lo]!.id,
+        last_block_id:blocks[hi]!.id, fragment_hash:contentHash, platform:head.platform,
+        published_ms:head.published_ms, title_terms:title, topic_terms:topics, heading_terms:'', body_terms:worldTerms(content)});
     }
   }
   ensure(chunks.length);

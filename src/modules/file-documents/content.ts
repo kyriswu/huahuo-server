@@ -1,23 +1,14 @@
-import { advance, rewind, naturalCut } from '../../lib/document-processing/cuts.js';
 import { digest } from '../../lib/crypto.js';
+import { splitText } from '../../lib/document-processing/chunker.js';
+import { advance, rewind } from '../../lib/document-processing/cuts.js';
 import { analyzeDocumentStructure } from '../../lib/document-processing/structure.js';
-import { type SectionRange } from '../../lib/document-processing/types.js';
+import type { SectionRange, TextChunk } from '../../lib/document-processing/types.js';
 import { contentAssetWordCount } from '../content-assets/content-asset-word-count.js';
 import { DomainError } from '../identity/store.js';
 
-export const fileChunkMaxChars = 2_000;
-const overlapChars = 50;
+export { textChunkMaxChars as fileChunkMaxChars } from '../../lib/document-processing/chunker.js';
+export type FileChunk = TextChunk;
 const summaryExcerptChars = 180;
-
-export interface FileChunk {
-  ordinal: number;
-  start: number;
-  end: number;
-  coreStart: number;
-  coreEnd: number;
-  content: string;
-  contentHash: string;
-}
 
 export interface FileContentPlan {
   chunks: FileChunk[];
@@ -26,19 +17,6 @@ export interface FileContentPlan {
   sourceLength: number;
   wordCount: number;
   contentHash: string;
-}
-
-function chunkRange(text: string, range: SectionRange, chunks: FileChunk[]) {
-  let cursor = range.sourceStart;
-  while (cursor < range.sourceEnd) {
-    const start = cursor === range.sourceStart ? cursor : rewind(text, cursor, range.sourceStart, overlapChars);
-    const limit = advance(text, start, range.sourceEnd, fileChunkMaxChars);
-    const end = naturalCut(text, cursor, limit, range.sourceEnd);
-    const content = text.slice(start, end);
-    chunks.push({ ordinal: chunks.length, start, end, coreStart: cursor, coreEnd: end,
-      content, contentHash: digest(content) });
-    cursor = end;
-  }
 }
 
 function shorten(text: string, max: number) {
@@ -85,8 +63,7 @@ function overviewEntries(text: string, ranges: SectionRange[], chunks: FileChunk
 export async function planFileContent(text: string): Promise<FileContentPlan> {
   if (!text.trim() || text.includes('\0')) throw new DomainError(422, 'DOCUMENT_EXTRACTION_EMPTY_TEXT');
   const structure = await analyzeDocumentStructure(text);
-  const chunks: FileChunk[] = [];
-  for (const range of structure.ranges) chunkRange(text, range, chunks);
+  const chunks = Array.from(splitText(text, structure.ranges));
   if (!chunks.length || chunks[0]!.coreStart !== 0 || chunks.at(-1)!.coreEnd !== text.length)
     throw new Error('FILE_DOCUMENT_PLAN_INCOMPLETE');
   const entries = overviewEntries(text, structure.ranges, chunks);

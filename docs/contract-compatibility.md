@@ -2,6 +2,8 @@
 
 ## 外部世界数据层
 
+2026-12-22 共用切片器后，文件切片 ID、外部世界 `index_spec`、UTF-16 引用坐标及原文摘要保持不变。客户端公开 API 契约无变化。[切片兼容性验证](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
+
 管理端 `GET/PUT /admin/api/v1/collection-config` 的 `plan.platforms[]` 增加必填的 `providers`。搜索与详情各选一家，备用详情和独立取流允许为 null，组合约束见[采集配置](acceptance/external-world.md)。旧页面缺少字段时保存返回 400，需刷新页面。版本过期返回 409。旧库缺少该属性时读取默认策略。个人链接和个人转写异步回调契约保持不变。`world.process` 仅接收单个 `sourceKey` 或十进制 `articleId`。远程采集使用内部 `world-collect` 队列，索引和撤销走 `maintenance`。公共视频直接提交 WAV 到 FunASR 同步接口，成功结果要求顶层 `text`。后台主题和平台标识不进入个人资产标签。未变更客户端公开 API，无 Apifox 同步项。[数据层验收](acceptance/external-world.md)
 
 ## 外部世界管理后台

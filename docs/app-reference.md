@@ -4,6 +4,8 @@
 
 ## P11 外部世界数据层
 
+2026-12-22 只读复核 App `535fcb2`，工作树干净。下表的 `cd_content_asset_repository.dart` 第 1192–1220 行读取 `parts[].contentMarkdown`。`lib/features/home/presentation/cd_remote_asset_page.dart` 第 640–647 行展示正文，文件 SHA-256 为 `9227d90dbd4183271163fb6f6b4a7b833e472636464f148bb175fec33bf9e49c`。公共切片器只在服务端运行，客户端仍读取重建后的正文。本次未运行或修改 App。
+
 2026-12-21 再次核对下列三个文件及当前 App 工作树。此次仅变更管理端采集配置与服务端供应商适配，客户端及个人链接导入没有新增配置项。
 
 只读复核同级 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，开始和结束时工作树均干净。下列文件摘要保持一致。在 lib 中检索 `external-world`、`world-collect`、`collection-config` 和 `world.process` 均无匹配。本轮后台主题搜索、音轨转写和索引入库在 Server 内执行，个人资产与个人链接导入仍走原有入口。

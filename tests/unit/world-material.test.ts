@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { digest } from '../../src/lib/crypto.js';
 import type { WorldArticle } from '../../src/integrations/search-index/world.js';
-import { buildChunks, manifest, restore, splitMaterial, worldTerms } from '../../src/modules/external-world/material.js';
+import { buildChunks, indexSpec, manifest, restore, splitMaterial, worldTerms } from '../../src/modules/external-world/material.js';
 import type { WorldMaterial } from '../../src/modules/external-world/provider.js';
+import { planFileContent } from '../../src/modules/file-documents/content.js';
 
 const material = (text:string):WorldMaterial=>({
   title:'型号 Ｘ７', description:'', author:'',coverUrl:'',mediaKind:'article',topics:['AI 技术'],publishedMs:0,
@@ -16,6 +17,55 @@ const header:WorldArticle = {
 };
 
 describe('world immutable material and derived index',()=>{
+  it.each([
+    {
+      name: 'Unicode overlap and a fragment spanning two source blocks',
+      text: '甲'.repeat(1949) + '🚀' + '乙'.repeat(2250),
+      // UTF-16 start, core start, end, and the last source block ID.
+      ranges: [[0, 0, 2001, 501], [1951, 2001, 3951, 501], [3901, 3951, 4201, 502]],
+    },
+    {
+      name: 'a short CRLF paragraph followed by a sentence break',
+      text: '开头\r\n\r\n' + '甲'.repeat(1950) + '。' + '乙'.repeat(70),
+      ranges: [[0, 0, 6, 501], [0, 6, 1957, 501], [1907, 1957, 2027, 501]],
+    },
+    {
+      name: 'whitespace-only slices',
+      text: '第一段\n\n' + ' '.repeat(4200) + '末',
+      ranges: [[0, 0, 5, 501], [0, 5, 2000, 501], [1950, 2000, 3950, 501], [3900, 3950, 4206, 502]],
+    },
+  ])('preserves file and world positions for $name', async ({text, ranges}) => {
+    const file = await planFileContent(text);
+    const sources = splitMaterial(17, material(text), 501);
+    const world = buildChunks(header, sources, 7, 601);
+    expect(file.chunks).toHaveLength(ranges.length);
+    expect(world).toHaveLength(ranges.length);
+    for (const [ordinal, range] of ranges.entries()) {
+      const [start, coreStart, end, lastBlock] = range;
+      const content = text.slice(start, end);
+      const contentHash = digest(content);
+      expect(file.chunks[ordinal]).toEqual({ordinal, start, end, coreStart, coreEnd: end, content, contentHash});
+      expect(world[ordinal]).toMatchObject({
+        id: 601 + ordinal, ordinal, start_utf16: start, end_utf16: end,
+        first_block_id: 501, last_block_id: lastBlock,
+        fragment_hash: contentHash, body_terms: worldTerms(content),
+      });
+    }
+  });
+
+  it('honors Markdown sections only for files and keeps world offsets local to each part', async () => {
+    expect(indexSpec).toBe(`world-2000-50-zh-icu-${process.versions.icu}-v1`);
+    const text = '# 第一节\r\n🚀\r\n## 第二节\r\n正文';
+    const file = await planFileContent(text);
+    expect(file.chunks.map(c => [c.ordinal, c.start, c.coreStart, c.end])).toEqual([[0, 0, 0, 11], [1, 11, 11, 21]]);
+    const item = material(text);
+    item.parts.push({part: 'transcript', origin: 'asr', text: '转写'});
+    const world = buildChunks(header, splitMaterial(17, item, 501), 7, 601);
+    expect(world.map(c => [c.id, c.part, c.ordinal, c.start_utf16, c.end_utf16, c.first_block_id])).toEqual([
+      [601, 'body', 0, 0, 21, 501], [602, 'transcript', 0, 0, 2, 502],
+    ]);
+  });
+
   it.each([1,1999,2000,2001,4095,4096,4097,8192,50_000])('keeps %i code points and exact UTF-16 offsets',n=>{
     const text=Array.from({length:n},(_,i)=>i%97===0?'🚀':i%937===0?'。':i%53===0?' ':'甲').join('');
     const [source]=splitMaterial(17,material(text),501);
