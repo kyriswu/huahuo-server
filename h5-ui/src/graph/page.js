@@ -83,7 +83,12 @@ export async function renderGraph() {
         // 全图接口按创建时间、资产 ID 升序返回。以全图快照为准，避免首屏之后有新增或删除。
         const ids = page.topology?.ids;
         const latestAssetId = ids?.[ids.length-1] ?? nodes[nodes.length-1]?.assetId;
-        ui.present({ ...page, nodes, latestAssetId }, null, saved);
+        const visible={ ...page, nodes, latestAssetId };
+        ui.present(visible, null, saved);
+        if (page.topology) {
+          page.metadata=visible.metadata;
+          page.topology=visible.topology;
+        }
       },
     });
     globalThis.addEventListener('pagehide', dispose, { once: true });

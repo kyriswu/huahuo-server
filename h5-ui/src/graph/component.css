@@ -51,7 +51,15 @@
 #atlas #all::before { content: ""; position: absolute; inset: 6px 0; background: var(--glass); border-radius: 24px; box-shadow: var(--inset); z-index: -1; }
 #atlas.app-navigation #back[hidden] ~ h1 :is(#title, #info span) { display: none; }
 #atlas.app-navigation #back[hidden] ~ h1 { left: 0; position: relative; transform: none; }
-#atlas #search { margin-left: auto; }
+#atlas #refresh, #atlas #refresh[hidden] + #search { margin-left: auto; }
+#atlas #refresh { color: #d4d4da; }
+#atlas #refresh svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2; }
+#atlas #refresh:is(.pending,.done) { color: var(--accent); }
+#atlas #refresh.done path:first-child, #atlas #refresh:not(.done) path:last-child,
+#atlas #reveal[aria-pressed=true] .slash, #atlas #reveal[aria-pressed=false] circle { display: none; }
+#atlas #reveal .slash { stroke-width: 2; }
+#atlas #notice.refreshed { background: #242327; box-shadow: var(--inset); min-height: 32px; padding: 0 13px; font-size: 13px; pointer-events: none; }
+#atlas #notice strong { color: var(--accent); font-weight: 500; }
 #atlas #simulation { font-size: 11px; color: var(--muted); }
 #atlas button:disabled { opacity: .45; cursor: default; }
 #atlas h1 { position: absolute; left: 50%; transform: translateX(-50%); font-size: 18px; font-weight: 600; letter-spacing: .02em; margin: 0; }
@@ -148,7 +156,6 @@
 }
 #atlas #zoom::-webkit-slider-thumb { appearance: none; height: 20px; width: 20px; border-radius: 50%; background: #fffaf6; }
 #atlas #zoom::-moz-range-thumb { height: 20px; width: 20px; border: none; border-radius: 50%; background: #eee; }
-#atlas #stats #refresh { width: 100%; min-height: 38px; justify-content: center; gap: 10px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); }
 #atlas #fit {
   position: absolute; left: max(12px,calc(50% - 210px)); bottom: calc(3px - var(--reserve));
   font-size: 12px; gap: 6px; padding: 0 6px; color: var(--muted);
@@ -279,6 +286,7 @@
 #atlas input#query::placeholder { color: var(--muted); }
 #atlas #cancel { color: var(--highlight); }
 @media (prefers-reduced-motion: no-preference) {
+  #atlas #refresh.pending svg { animation: graph-load 1.1s linear infinite; }
   #atlas #stage.preparing #status::before { animation: graph-light 1.6s ease-in-out infinite alternate; }
   #atlas #browse svg { transition: transform .2s ease; transform-origin: 5px 12px; }
   #atlas #browse:active svg { transform: rotate(-9deg); }

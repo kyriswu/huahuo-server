@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261222-log-chat",
-  "baseRevision": "3df24450bd53928f9de6343b35ca9558eb258beb",
+  "baseRevision": "6fd2ce000b01f54fd28f58e4c5dac813466cfac6",
   "services": [
     "admin"
   ],

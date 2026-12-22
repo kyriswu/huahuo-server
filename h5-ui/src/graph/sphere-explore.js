@@ -2,25 +2,6 @@ import { paintLight } from './node-emphasis.js';
 import { arcPath, clamp, lens, matrix, rotate } from './sphere.js';
 import { enlarge } from './sphere-motion.js';
 
-// 从当前正面区域选最多三个标题，点位与实体资产一致。
-export function revealPoints(points, { width, centerY, bottom, radius }, opacity) {
-  const spread = Math.min(width * .39, centerY * .76, radius * .84);
-  const available = points.filter(p => p.view[2] > .08 && p.x >= 12 && p.x <= width-12 &&
-    p.y >= 26 && p.y <= bottom-32 && opacity(p.id) > .22);
-  const chosen = [];
-  for (const [dx,dy] of [[-.38,-.63],[.47,.04],[-.22,.68]]) {
-    const x = width/2 + dx*spread, y = centerY + dy*spread;
-    let best, distance = Infinity;
-    for (const p of available) {
-      if (chosen.some(q => Math.abs(q.y-p.y)<42 && Math.abs(q.x-p.x)<Math.min(135,width*.42))) continue;
-      const score = (p.x-x)**2 + (p.y-y)**2 - (p.hub ? 110 : 0);
-      if (score < distance) { best = p; distance = score; }
-    }
-    if (best) chosen.push(best);
-  }
-  return chosen.map(p => p.id);
-}
-
 // 顺序由创建时间和资产 ID 决定，包括没有关联的资产。
 export function nextBrowsePosition(order, position, hidden) {
   for (let i=1; i<=order.length; i++) {
@@ -144,6 +125,26 @@ const titleFont = '500 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sy
 const dateFont = '10px -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif';
 const dateFormat = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 
+// 旋转时文字只改变位置。避免每一帧都测量同一段长标题。
+const measuredTitles = new WeakMap();
+function fitTitle(ctx,asset,limit) {
+  const cached=measuredTitles.get(asset);
+  if (cached?.title===asset.title && cached.limit===limit) return cached;
+  const chars=Array.from(asset.title);
+  const length=chars.length;
+  if (chars.length>24) chars.length=24;
+  let name=chars.join('')+(chars.length<length?'…':'');
+  let textWidth=ctx.measureText(name).width;
+  while (chars.length && textWidth>limit) {
+    chars.pop();
+    name=chars.join('')+'…';
+    textWidth=ctx.measureText(name).width;
+  }
+  const measured={title:asset.title,limit,name,textWidth};
+  measuredTitles.set(asset,measured);
+  return measured;
+}
+
 // 标题与普通球面标签共用命中框，手指从文字起步也能旋转和缩放。
 export function paintExploreLabels(ctx, entries, { width, bottom, browse }, paint = true) {
   const boxes=[];
@@ -151,33 +152,28 @@ export function paintExploreLabels(ctx, entries, { width, bottom, browse }, pain
   ctx.textAlign='center';
   ctx.textBaseline='top';
   for (const {p,asset,alpha,primary} of entries) {
-    if (alpha<=0 || !asset || p.view[2]<=.018 || p.x<5 || p.x>width-5 || p.y<4 || p.y>bottom-12) continue;
+    const focused=primary && !browse;
+    if (alpha<=0 || !asset || p.view[2]<=.018) continue;
+    if (!focused && (p.x<5 || p.x>width-5 || p.y<4 || p.y>bottom-12)) continue;
     ctx.font=titleFont;
-    const chars=Array.from(asset.title);
-    const limit=Math.min(width*.48,184)-12;
-    const length=chars.length;
-    if (chars.length>24) chars.length=24;
-    let name=chars.join('')+(chars.length<length?'…':'');
-    while (chars.length && ctx.measureText(name).width>limit) {
-      chars.pop();
-      name=chars.join('')+'…';
-    }
+    const limit=(focused ? Math.min(width*.62,218) : Math.min(width*.48,184))-12;
+    const {name,textWidth}=fitTitle(ctx,asset,limit);
     const time=browse && primary ? Date.parse(asset.createdAt) : NaN;
     const date=Number.isFinite(time) ? dateFormat.format(time).replaceAll('/','.') : '';
-    let w=ctx.measureText(name).width;
+    let w=textWidth;
     if (date) { ctx.font=dateFont; w=Math.max(w,ctx.measureText(date).width); }
     const span=w+14, h=date?35:22;
     const x=clamp(p.x,span/2+5,width-span/2-5);
     const collision=y=>boxes.some(b=>x-span/2<b.r && x+span/2>b.l && y<b.b+3 && y+h>b.t-3);
-    let y=p.y+9;
-    if (y+h>bottom-3 || collision(y)) y=p.y-h-8;
+    let y=p.y+(focused ? 14 : 9);
+    if (y+h>bottom-3 || collision(y)) y=p.y-h-(focused ? 14 : 8);
     y=clamp(y,4,bottom-h-3);
     if (collision(y)) continue;
     const box={ id:p.id,l:x-span/2,r:x+span/2,t:y,b:y+h };
     if (alpha>.25) boxes.push(box);
     if (!paint) continue;
     ctx.globalAlpha=alpha;
-    if (!browse) marker(ctx,p,.78*alpha,1.9);
+    if (!browse && !primary) marker(ctx,p,.78*alpha,1.9);
     const background=ctx.createLinearGradient(box.l,y,box.r,y);
     background.addColorStop(0,'#10101508');
     background.addColorStop(.16,'#111116d9');

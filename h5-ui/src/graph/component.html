@@ -11,12 +11,14 @@
           <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.7v.15"/></svg>
         </button>
       </h1>
+      <button id="refresh" aria-label="刷新图谱" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.5 8.5 0 1 0-.8 6M20 4v6h-6"/><path d="m4 12 5 5L20 6"/></svg>
+      </button>
       <button id="search" aria-label="搜索资产" hidden><i class="lens"></i></button>
       <section id="stats" aria-label="图谱统计" hidden>
         <div><i aria-hidden="true"></i>资产<strong id="asset-count"></strong></div>
         <div><i class="link" aria-hidden="true"></i>关联<strong id="link-count"></strong></div>
         <div id="partial" hidden>当前局部<button id="more" hidden>下一页</button></div>
-        <button id="refresh" hidden>刷新图谱</button>
       </section>
     </div>
   </header>
@@ -57,8 +59,8 @@
     </div>
   </div>
   <footer hidden>
-    <button id="reveal" class="explore-button" aria-label="显影" aria-pressed="false">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/></svg><span>显影</span>
+    <button id="reveal" class="explore-button" aria-label="标题" aria-pressed="true">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/><path class="slash" d="M3 3l18 18"/></svg><span>标题</span>
     </button>
     <output id="percent" for="zoom" hidden></output>
     <div class="zoom-bar">

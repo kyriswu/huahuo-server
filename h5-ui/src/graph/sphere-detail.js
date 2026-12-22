@@ -1,34 +1,42 @@
 import { clamp } from './sphere.js';
 
-// 只选择标题，不修改参与绘制、命中和关联计算的资产。
-// 先在中心附近找三个相互留白的点，再尝试从外侧补两个。保留上轮仍合适的标题。
-export function localTitles(points, width, bottom, previous, opacity, tips) {
-  const maxTitles = Math.min(width,bottom) < 290 ? 3 : 5;
-  const inset = tips ? 12 : 44;
+// 屏幕容不下时允许少显示，缩放只改变标题预算，不改变图谱或命中范围。
+export function titleLimit(scale,width,bottom) {
+  const desired = scale < .78 ? 0 : scale < 1.4 ? 2 : scale < 2.1 ? 3 :
+    scale < 2.9 ? 4 : scale < 4 ? 5 : scale < 5.5 ? 6 : scale < 7.8 ? 7 : 8;
+  return Math.min(desired,Math.min(width,bottom)<290 ? 3 : width<350 ? 6 : 8);
+}
+
+// 优先保留已有标题。首次入场选择最近创建的资产，再给正面另一处留白。
+export function localTitles(points, width, bottom, previous, opacity, selected=null, scale=3, latest) {
+  // 选中态只有主资产，独立于缩放预算和关联点的可见性。
+  if (selected!==null) return [selected];
+  const limit = titleLimit(scale,width,bottom);
+  if (!limit) return [];
+  const inset = Math.min(44,width*.12);
   const candidates = [];
   for (const p of points) {
-    if (tips && !tips.has(p.id)) continue;
-    if (p.view[2] <= .04 || p.x < inset || p.x > width-inset || p.y < 20 || p.y > bottom-23) continue;
-    if (opacity(p.id) < (tips ? .3 : .6)) continue;
+    if (p.view[2] <= .06 || p.x < inset || p.x > width-inset || p.y < 20 || p.y > bottom-23) continue;
+    if (p.id!==latest && opacity(p.id)<.45) continue;
     const distance = Math.hypot((p.x-width/2)/width,(p.y-bottom/2)/bottom);
-    const score = .24*p.degree/(p.degree+6) + (previous.includes(p.id) ? .12 : 0) - distance;
+    const index = previous.indexOf(p.id);
+    const keep = index>=0 ? 12-index : !previous.length && p.id===latest ? 4 : 0;
+    const score = keep + .28*p.degree/(p.degree+6) + .1*p.view[2] - distance;
     candidates.push({p,score});
   }
   const chosen = [];
-  while (chosen.length < maxTitles) {
-    const padding = chosen.length < 3 ? 1 : 1.45;
+  while (chosen.length < limit) {
     let best, rank = -Infinity;
     for (const {p,score} of candidates) {
       let gap = 2, horizontal = 1, vertical = 1;
       for (const other of chosen) {
         const dx = Math.abs(other.x-p.x), dy = Math.abs(other.y-p.y);
-        gap = Math.min(gap,Math.hypot(dx/90,dy/65));
-        horizontal = Math.min(horizontal,dx/90);
+        gap = Math.min(gap,Math.hypot(dx/105,dy/60));
+        horizontal = Math.min(horizontal,dx/95);
         vertical = Math.min(vertical,dy/85);
       }
-      if (gap < padding) continue;
-      // 标题横向占位较多，给散布在其他列的点更高优先级。
-      const value = score + .16*gap + .25*horizontal + .06*vertical;
+      if (gap < 1) continue;
+      const value = score + .19*gap + .23*horizontal + .12*vertical;
       if (value > rank) { best = p; rank = value; }
     }
     if (!best) break;

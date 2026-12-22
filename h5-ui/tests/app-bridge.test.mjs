@@ -154,3 +154,20 @@ describe('H5 与 App 消息通道 v1', () => {
     await expect(callApp(1)).rejects.toThrow('PAGE_CLOSED');
   });
 });
+
+it('旧 Android 内核由主页面接收原生消息，重新初始化也只交付一次', async () => {
+  const channel = { postMessage: vi.fn() };
+  const host = { HuahuoBridge: channel };
+  host.top = host;
+  const first = createAppBridge(host);
+  const handler = channel.onmessage;
+  first.dispose();
+  const next = createAppBridge(host);
+  const pending = next.callApp(1);
+  const request = JSON.parse(channel.postMessage.mock.calls[0][0]);
+  expect(channel.onmessage).toBe(handler);
+  handler({ data: 'invalid' });
+  handler({ data: JSON.stringify({ ...request, ok: true, data: { jwt: 'fixture' } }) });
+  await expect(pending).resolves.toEqual({ jwt: 'fixture' });
+  next.dispose();
+});

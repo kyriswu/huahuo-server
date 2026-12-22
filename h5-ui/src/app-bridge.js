@@ -68,6 +68,16 @@ export function createAppBridge(host = globalThis) {
     finish(message.requestId, message.ok ? null : message.error?.code || 'BRIDGE_ERROR', message.data);
   }
   host.onHuahuoMessage = receive;
+  // 部分 Android 内核支持安全消息通道，但没有文档启动脚本。
+  const channel = host.HuahuoBridge;
+  if (host.top === host && channel && !host.webkit?.messageHandlers?.HuahuoBridge &&
+      typeof channel.onmessage !== 'function') {
+    channel.onmessage = event => {
+      try {
+        host.onHuahuoMessage?.(JSON.parse(event.data));
+      } catch { /* 忽略无法解析的回复。 */ }
+    };
+  }
 
   function callApp(action, params = {}) {
     return new Promise((resolve, reject) => {

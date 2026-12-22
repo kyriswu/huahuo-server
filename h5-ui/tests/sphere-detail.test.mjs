@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { endpointWeight, focusGradient, localTitles, selectionGuide } from '../src/graph/sphere-detail.js';
+import { endpointWeight, focusGradient, localTitles, titleLimit, selectionGuide } from '../src/graph/sphere-detail.js';
 
 function point(id, x, y, degree = 3, z = 1) {
   return { id, x, y, degree, view:[0,0,z] };
@@ -23,11 +23,13 @@ it('keeps a central title, separates labels and uses only real front-facing asse
   expect(localTitles(field.slice(0,2),390,500,[],opacity)).toEqual([0]);
 });
 
-it('favours the previous title after a small movement and only names related points in focus', () => {
+it('favours the previous title after a small movement and keeps only the main title at every focus scale', () => {
   const close = [point(1,193,246),point(2,187,240)];
   expect(localTitles(close,390,500,[2],opacity)).toEqual([2]);
-  expect(localTitles(field,390,500,[],opacity,new Set([3,8,9,10]))).toEqual([3]);
-  expect(localTitles(field,390,500,[],opacity,new Set())).toEqual([]);
+  for (const scale of [.6,1,2.64,8,12]) {
+    expect(localTitles(field,320,360,[2,3],opacity,0,scale)).toEqual([0]);
+    expect(localTitles([],320,360,[],opacity,9,scale)).toEqual([9]);
+  }
 });
 
 it('indicates the exit direction at the usable viewport edge and also handles the back hemisphere', () => {
@@ -65,4 +67,16 @@ it('draws one continuous stroke with softer middles on long arcs and no bright o
   expect(endpointWeight(point(1,130,100),390,440)).toBe(1);
   expect(endpointWeight(point(1,430,100),390,440)).toBe(0);
   alpha(0,1);
+});
+
+it('从全景两个标题平滑增加到八个，最新资产可见时优先，保持仍有空间的旧标题',()=>{
+  expect([.6,1,1.5,2.3,3,4.6,6,8,12].map(z=>titleLimit(z,390,510))).toEqual([0,2,3,4,5,6,7,8,8]);
+  expect(titleLimit(12,320,400)).toBe(6);
+  const first=localTitles(field,390,500,[],opacity,null,1,5);
+  expect(first).toHaveLength(2);
+  expect(first[0]).toBe(5);
+  const shifted=field.map(p=>({...p,x:p.x+2,y:p.y-2}));
+  expect(localTitles(shifted,390,500,first,opacity,null,1.03,5)).toEqual(first);
+  expect(localTitles(field,390,500,[],opacity,null,.6,5)).toEqual([]);
+  expect(localTitles(field,390,500,[],opacity,null,1,8)).not.toContain(8);
 });
