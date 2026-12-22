@@ -16,7 +16,7 @@ describe('knowledge base character rules and conservative hosted-model input bud
   expect(await tokenizer.count('中文😀')).toBe(Buffer.byteLength('中文😀','utf8')+16);
  });
  it.each(['hybrid','keyword'] as const)('prefers Chinese sentence boundaries without requiring a following space in %s',async mode=>{
-  const max=mode==='hybrid'?500:2000;
+  const max=mode==='hybrid'?800:2000;
   const body='甲'.repeat(max-30)+'。'+'乙'.repeat(100);
   const {chunks}=await splitKnowledgeContent(body,mode,{tokenizer});
   expect(chunks[0]!.end).toBe(max-29);
@@ -27,10 +27,20 @@ describe('knowledge base character rules and conservative hosted-model input bud
   for(const mode of ['hybrid','keyword'] as const){
    const {chunks}=await splitKnowledgeContent(content,mode,{tokenizer});
    expect(chunks.length).toBeGreaterThan(0);let previous=0;
-   for(const c of chunks){expect(content.slice(c.start,c.end)).toBe(c.content);expect(c.charCount).toBeLessThanOrEqual(mode==='hybrid'?500:2000);expect(c.coreStart).toBe(previous);expect(c.coreEnd).toBeGreaterThan(c.coreStart);expect(c.tokenCount).toBeLessThanOrEqual(128000);previous=c.coreEnd;}
+   for(const c of chunks){expect(content.slice(c.start,c.end)).toBe(c.content);expect(c.charCount).toBeLessThanOrEqual(mode==='hybrid'?800:2000);expect(c.coreStart).toBe(previous);expect(c.coreEnd).toBeGreaterThan(c.coreStart);expect(c.tokenCount).toBeLessThanOrEqual(128000);previous=c.coreEnd;}
    expect(chunks.map(c=>content.slice(c.coreStart,c.coreEnd)).join('')).toBe(content);
    if(mode==='keyword')expect(chunks.every(c=>c.start===c.coreStart&&c.tokenCount===0)).toBe(true);
   }
+ });
+ it('keeps a 700-character paragraph in one new chunk and honors the frozen 500-character plan',async()=>{
+  const body='甲'.repeat(700);
+  const rules=snapshotForSource(config(),'content_asset','markdown').rules;
+  expect(rules).toMatchObject({maxChars:800,overlapChars:50});
+  const current=(await splitKnowledgeContent(body,'hybrid',{tokenizer,rules})).chunks;
+  const legacy=(await splitKnowledgeContent(body,'hybrid',{tokenizer,rules:{...rules,maxChars:500}})).chunks;
+  expect(current.map(c=>c.charCount)).toEqual([700]);
+  expect(legacy.map(c=>c.charCount)).toEqual([500,250]);
+  expect(legacy.map(c=>body.slice(c.coreStart,c.coreEnd)).join('')).toBe(body);
  });
  it('respects nested headings without duplicate cores and keeps short sections intact',async()=>{
   const body='# A\nintro\n\n## B\n'+('b'.repeat(1700))+'\n\n###### C\nshort\n';

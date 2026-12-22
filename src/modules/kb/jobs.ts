@@ -154,7 +154,7 @@ export class KnowledgeIndexJobs {
     if(index){
      const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:id}:undefined;
      const tokenizer=mode==='hybrid'?await(this.dependencies.tokenizer?.(build.snapshot)??kbTokenizer(build.snapshot)):undefined;
-     const {chunks:drafts,structure}=await splitKnowledgeContent(source.content,mode,{format:source.format,signal,...(tokenizer?{tokenizer}:{})});
+     const {chunks:drafts,structure}=await splitKnowledgeContent(source.content,mode,{format:source.format,signal,rules:build.snapshot.rules,...(tokenizer?{tokenizer}:{})});
      // A zero-row build needs positive evidence from the source after model input normalization.
      const emptyReason=!drafts.length&&sourceType==='content_asset'&&!embeddingText(source.content,[]).trim()?'no_model_input':null;
      if(!drafts.length&&!emptyReason)throw new KbJobError('KB_PLAN_INCOMPLETE',false);

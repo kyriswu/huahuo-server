@@ -170,7 +170,7 @@ async function assertAssetConsistency(assetId:string,userId:string,content:strin
  expect(published).toHaveLength(1);
  const build=published[0]!;
  expect(build).toMatchObject({source_revision:revision,status:'ready'});
- const {chunks}=await splitKnowledgeContent(content,'hybrid',{format:'markdown',tokenizer:await kbTokenizer(build.snapshot)});
+ const {chunks}=await splitKnowledgeContent(content,'hybrid',{format:'markdown',rules:build.snapshot.rules,tokenizer:await kbTokenizer(build.snapshot)});
  const rows=(await root.query('SELECT * FROM kb_content_asset_hybrid_chunks WHERE build_id=$1 ORDER BY ordinal',[build.id])).rows;
  expect(rows).toHaveLength(chunks.length);
  expect(build.chunk_count).toBe(chunks.length);
@@ -185,6 +185,20 @@ async function assertAssetConsistency(assetId:string,userId:string,content:strin
 beforeAll(async()=>{await migrate(loadConfig('migrate',{DATABASE_URL:url}));await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true,"rag.embeddingBatchSize":2,"rag.embeddingMaxRetries":0}'::jsonb,revision=revision+1`);});
 afterAll(async()=>{await queries.close();await root.query(`UPDATE runtime_configuration SET "values"="values"-'features.contentAssetIndexing'-'rag.embeddingBatchSize'-'rag.embeddingMaxRetries',revision=revision+1`);await Promise.all([pool.end(),wp.end(),root.end()]);await rm(temp,{recursive:true,force:true});});
 describe('two-mode knowledge indexing with real dependencies and deterministic model',()=>{
+ it('publishes an 800-character asset chunk and retrieves its last keyword',async()=>{
+  const suffix=' deliveryneedle';
+  const body='甲'.repeat(800-suffix.length)+suffix;
+  const {scope,contentAsset}=await create(body);
+  const build=await runContentAsset(contentAsset.contentAssetId);
+  expect(build.snapshot.rules).toMatchObject({maxChars:800,overlapChars:50});
+  const rows=(await root.query('SELECT char_count,source_start,source_end,index_status FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows;
+  expect(rows).toEqual([{char_count:800,source_start:0,source_end:800,index_status:'ready'}]);
+  const result=await queries.query(scope,{query:'deliveryneedle',mode:'keyword',documentKey:contentAsset.contentAssetId});
+  expect(result.results[0]).toMatchObject({content:body});
+  await expect(root.query('UPDATE kb_content_asset_hybrid_chunks SET char_count=801 WHERE build_id=$1',[build.id]))
+   .rejects.toMatchObject({code:'23514',constraint:'kb_content_asset_hybrid_chunks_char_count_check'});
+ });
+
  it('RAG budget: PostgreSQL withholds oversized bodies and query can return a valid partial result',async()=>{
   const {scope}=await fixture(false),index=mockKnowledgeIndex();
   const writer=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index});

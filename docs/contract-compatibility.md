@@ -621,7 +621,7 @@ App 只读依据见 [App 源码参照](app-reference.md)。Server 中的搜索�
 | 任务 | kb.note-index / kb.note-cleanup | rag.document-ingest / rag.document-cleanup；text.ingest用于另一种接入来源 |
 | 编排 | NoteIndexService → NoteIndexJobs → KnowledgeIndexJobs | RagIngestionJobs或TextIngestionJobs准备正文 → 同一个KnowledgeIndexJobs |
 | 索引模式 | note-hybrid | document-keyword（file和text来源都使用它） |
-| 切分与模型 | 当前最多500码点、可带50码点重叠；qwen3.7-text-embedding-flash原生1024维/FP16、BM25，查询可选qwen3.7-text-rerank；规格以model-profile.ts为准 | 当前最多2000码点、零重叠、BM25；不调用Embedding |
+| 切分与模型 | 新构建最多800码点、可带50码点重叠；qwen3.7-text-embedding-flash原生1024维/FP16、BM25，查询可选qwen3.7-text-rerank；规格以model-profile.ts为准 | 当前最多2000码点、零重叠、BM25；不调用Embedding |
 | PostgreSQL索引记录 | kb_note_hybrid_builds / chunks | kb_document_keyword_builds / chunks |
 | Milvus目标 | config.kb.noteCollection | config.kb.documentCollection |
 | 查询 | RagQueryService；notes/query指定note | RagQueryService；documents/query目前仅指定file，漏掉同线路的text来源 |
