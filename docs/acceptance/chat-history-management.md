@@ -54,14 +54,14 @@ Agent 在 Mastra 持久化 App 父线程的用户消息后，通过私网登记�
 }
 ```
 
-- 两个 ID 均取自 HuoX，使用 1～255 个字符的非空字符串。消息 ID 取已保存的 assistant 消息的 `id`。流结束后未拿到该 ID 时先刷新历史，不能用 runId、用户消息 ID 或本地临时 ID 替代。省略 `assetKind` 时默认 creative。
+- 本功能仅用于 HuoX 主会话。两个 ID 使用 1～255 个字符的非空字符串。消息 ID 取已保存的 assistant 消息的 `id`。流结束后未拿到该 ID 时先刷新历史，不能用 runId、用户消息 ID 或本地临时 ID 替代。省略 `assetKind` 时默认 creative，`parts.raw` 提交非空 Markdown。
 - HTTP 200 后用 `data.contentAssetId` 标记已沉淀。换幂等键重复保存仍返回同一资产，原内容不覆盖。同键改参数沿用 409 `IDEMPOTENCY_CONFLICT`。
-- 400 `CHAT_SOURCE_INVALID` 或 `BAD_REQUEST` 检查字段、类型及是否误传 `sourceId`。404 `CHAT_REPLY_NOT_FOUND` 刷新历史确认回复可见。409 `CHAT_ASSET_DELETED` 引导恢复原资产。503 `CHAT_SOURCE_UNAVAILABLE` 稍后重试。
+- 400 `CHAT_SOURCE_INVALID` 或 `BAD_REQUEST` 检查字段、类型、正文是否为空及是否误传 `sourceId`。404 `CHAT_REPLY_NOT_FOUND` 刷新历史确认回复可见。409 `CHAT_ASSET_DELETED` 引导恢复原资产。503 `CHAT_SOURCE_UNAVAILABLE` 稍后重试。
 - 旧版请求不带 `chatSource` 仍可创建，但不按消息去重。历史数据不回填，查询无关联时返回 `not_saved`，因此历史回复仍有可能另存一次。
 
 ### Agent 接入
 
-Server 在数据库事务前用受信身份调用 HuoX 的 `GET /api/memory/threads/{threadId}/messages`，参数为 `agentId=huox`、`perPage=1` 和 JSON 编码的 `include=[{"id":"reply-001","threadId":"thread-001"}]`。Agent 需保持现有鉴权，原生 `messages[]` 保留 `id`、`threadId`、`role` 和归属用户的 `resourceId`。校验仅确认回复来源，资产正文取自 App 的 `parts.raw`。
+Server 在数据库事务前用受信身份调用 HuoX 的 `GET /api/memory/threads/{threadId}/messages`，参数为 `agentId=huox`、`perPage=1` 和 JSON 编码的 `include=[{"id":"reply-001","threadId":"thread-001"}]`。Agent 复用 HuoX 历史列表的主会话范围及原生鉴权，`messages[]` 保留 `id`、`threadId`、`role` 和归属用户的 `resourceId`。校验回复来源，资产正文取自 App 的 `parts.raw`。
 
 Agent 读取历史时通过受信身份调用内部 `POST /internal/v1/chat/message-assets/query`。请求只传 `threadId` 和 `messageIds`，每批 1～100 个。Server 只查本地资产，不再请求 Agent。请求中重复 ID 按首次出现顺序去重。
 
@@ -86,6 +86,8 @@ Agent 将 `assetSave` 合入对应的 assistant 消息。App 在 `saved` 时打�
 测试发布分支在 `6aa5aa57` 上验证。使用独立 PostgreSQL、Redis 和 Manticore 运行 `pnpm test:integration --ci-group=remaining`、`--ci-group=workflows`、`--ci-group=funasr`，合计 977 项通过、21 项跳过。聊天 19 项和资产 37 项全部通过，覆盖不同幂等键并发、删除恢复、来源伪造、跨账号与跨线程隔离。数据库演练基准及候选均为 0079，未执行新迁移。旧版聊天专用脚本缺少 Manticore，首次有 29 项失败，上述三个标准分组已覆盖重验。
 
 API 集成测试使用 HuoX HTTP 和 OSS 替身。另用 Agent 依赖中的 Mastra 原生处理器和隔离 PostgreSQL 验证指定较早回复、拒绝错误用户或线程、删除重试。未运行完整的 Agent 进程或 App，未调用外部模型。
+
+2026-12-22 本地双端联调以 Server `ce40c1bd` 和 Agent `a279ea8` 为基线，使用临时 PostgreSQL（两个独立数据库）、Redis、实际 Fastify API/Worker 和 Mastra HTTP 运行时，模型调用由本地 HTTP 替身响应。Server 聊天集成 19 项及 Agent 消息状态、线程和 Mastra 运行时回归 23 项全部通过。模拟 App 通过 Server JWT 入站鉴权发起两轮 HuoX 对话后沉淀第一轮回复，验证四次并发提交只创建一个资产、列表与详情可读、创建事件仅一次、普通初次纲要任务经 Redis 与 Worker 成功生成并保存。历史回显由 Agent 实时读取，删除和恢复继续使用原资产 ID。独立 Agent 本身仍可聊天，标记为独立 Agent 的线程无法通过 HuoX 沉淀。客户端实机接入及目标环境部署待后续验收。
 
 ## 会话摘要联调
 

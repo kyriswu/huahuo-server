@@ -202,8 +202,16 @@ describe('chat', () => {
     const key=randomUUID();
     const results=await Promise.all([key,randomUUID(),key,randomUUID()].map(k=>a.post(createAsset,payload,k)));
     for(const result of results)expect(result.statusCode,result.body).toBe(200);
-    const {contentAssetId,etag}=results[0]!.json().data;
+    const {contentAssetId,etag,parts}=results[0]!.json().data;
     expect(new Set(results.map(r=>r.json().data.contentAssetId))).toEqual(new Set([contentAssetId]));
+    const detail=await a.get(createAsset+'/'+contentAssetId);
+    expect(detail.statusCode,detail.body).toBe(200);
+    expect(detail.json().data).toMatchObject({state:'active',assetKind:'creative',sourceKind:'ai_chat',
+      contentStatus:'ready',content:{text:reply.parts.raw,format:'markdown'}});
+    const outline=await root.query(`SELECT t.state FROM tasks t JOIN task_outbox o ON o.task_id=t.id
+      WHERE t.user_id=$1 AND t.kind='content-asset.initial-outline' AND t.external_reference=$2`,
+     [a.user,`initial-outline:${contentAssetId}:${parts.raw.partRevisionId}`]);
+    expect(outline.rows).toEqual([{state:'queued'}]);
     const sourceId='chat_msg:'+createHash('sha256').update(JSON.stringify([threadId,messageId])).digest('hex');
     expect((await root.query('SELECT content_asset_id FROM content_assets WHERE user_id=$1 AND source_id=$2',
       [a.user,sourceId])).rows).toEqual([{content_asset_id:contentAssetId}]);
@@ -238,7 +246,7 @@ describe('chat', () => {
       expect((await a.post(lookup,invalid)).statusCode).toBe(400);
     expect((await a.post(lookup,{threadId,messageIds:Array.from({length:100},(_,i)=>String(i))})).json().data.items).toHaveLength(100);
     for (const invalid of [{...payload,sourceKind:'free_create'},{...payload,assetKind:'image'},
-      {...payload,sourceId:'external'},{...reply,sourceId:'chat_msg:spoof'},
+      {...payload,sourceId:'external'},{...reply,sourceId:'chat_msg:spoof'},{...payload,parts:{raw:' \n '}},
       {...payload,chatSource:{threadId,messageId:42}},{...payload,chatSource:{threadId,messageId:' '}}])
       expect((await a.post(createAsset,invalid)).statusCode).toBe(400);
     expect((await b.post(createAsset,payload)).statusCode).toBe(404);

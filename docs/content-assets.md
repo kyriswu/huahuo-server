@@ -237,7 +237,7 @@ App 的 `cd_content_asset_repository.dart` 通过列表请求发送游标、类�
 
 ## AI 回复沉淀
 
-仅 `ai_chat` 的 `creative` 资产支持 `chatSource`。Server 根据原生会话和回复 ID 计算 `chat_msg:` 加 `SHA256(JSON.stringify([threadId, messageId]))` 的小写十六进制摘要，写入现有 `content_assets.source_id`。App 不传 `sourceId`，也不要从 `sourceRef.id` 反推消息 ID。其他入口保持原有来源规则。
+HuoX 主会话回复沉淀使用 `ai_chat` 的 `creative` 资产，携带 `chatSource` 及非空 `parts.raw`。Server 根据原生会话和回复 ID 计算 `chat_msg:` 加 `SHA256(JSON.stringify([threadId, messageId]))` 的小写十六进制摘要，写入现有 `content_assets.source_id`。App 仅提交原生线程 ID 与回复 ID，省略 `sourceId`。
 
 同一用户同一回复共用 PostgreSQL 事务锁。持锁后按用户、来源、类型和标识读取现有资产，包含已删除的记录。首次创建与写入来源同事务提交。没有新增唯一索引，后续写入相同来源的入口必须复用这段逻辑。详见[保存与历史联调](acceptance/chat-history-management.md#聊天回复沉淀)。
 
