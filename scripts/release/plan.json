@@ -1,86 +1,65 @@
 {
   "version": 1,
-  "id": "20261222-readonly-diagnostics",
-  "baseRevision": "521ef98a7557192c51a1ca434636385e3325e136",
+  "id": "20261222-retire-independent-imports",
+  "baseRevision": "983e2a4a228d209761dbd2d9fbbc58a98d62fdef",
   "services": [
+    "api-server",
+    "worker",
+    "scheduler",
     "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261222-readonly-diagnostics/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261222-retire-independent-imports/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": "新增管理员查询接口仅读取当前业务表的指定列。独立 PostgreSQL 查询账号按测试环境授权流程准备，业务 Schema 和存量数据无变更。"
+      "mode": "separate",
+      "reason": "测试环境在候选 API、Worker、Scheduler、Admin 发布并验证旧入口和任务退役后，按原集合 ID 退役旧的 Milvus 派生关键词集合。历史业务原文和 PostgreSQL 迁移保持。"
     }
   },
   "configuration": {
-    "mode": "candidate",
+    "mode": "reuse",
     "changes": [
       {
-        "key": "DIAGNOSTICS_ENABLED",
-        "operation": "add",
+        "key": "KB_INDEX_LAYOUT",
+        "operation": "remove",
         "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "DIAGNOSTICS_DATABASE_URL",
-        "operation": "add",
-        "roles": [
+          "api-server",
+          "worker",
+          "scheduler",
           "admin"
         ],
         "required": false,
         "hasDefault": false
       },
       {
-        "key": "DIAGNOSTICS_HARNESS_ORIGIN",
-        "operation": "add",
+        "key": "KB_DOCUMENT_KEYWORD_COLLECTION",
+        "operation": "remove",
         "roles": [
+          "api-server",
+          "worker",
+          "scheduler",
           "admin"
         ],
         "required": false,
         "hasDefault": false
-      },
-      {
-        "key": "DIAGNOSTICS_SIGNING_KEY",
-        "operation": "add",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "DIAGNOSTICS_LOKI_ORIGIN",
-        "operation": "add",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "DIAGNOSTICS_LOKI_TOKEN",
-        "operation": "add",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
       }
     ],
     "reviewedFiles": [
-      "src/modules/diagnostics/config.ts",
-      "deploy/k8s/config/admin.env.example"
-    ],
-    "verifyFile": "scripts/release/changes/20261222-readonly-diagnostics/verify-config.mjs"
+      ".env.example",
+      ".env.host.example",
+      ".env.compose.cloud.example",
+      ".env.compose.local.example",
+      "compose.yaml",
+      "deploy/k8s/diagnostics-reader-grants.sql",
+      "src/config/config.ts",
+      "specs/backend-plan/examples/.env.compose.cloud.example",
+      "specs/backend-plan/examples/.env.compose.local.example"
+    ]
   },
   "dependencies": [],
   "backfill": {
-    "required": false,
-    "reference": null
+    "required": true,
+    "reference": "docs/runbooks/text-ingestion.md"
   },
   "compatibility": {
     "database": true,
@@ -90,9 +69,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅更新 Admin。既有用户日志下载与后台权限继续使用原契约。新的排障入口由测试环境显式启用。",
-    "steps": "核对本期真实部署基准 #439 的成功回执。完成独立 Harness 诊断服务、专用查询账号和测试配置后，沿用测试发布流程滚动 Admin。发布后运行 verify-diagnostics.mjs 逐项核对只读数据库、Harness 和 Loki。",
-    "recovery": "关闭测试 Admin 的诊断开关即可停止新增入口。查询失败只影响本次排障，不修改业务任务或数据。"
+    "impact": "已核对 App 和 Agent 调用。独立导入及未使用的旧聊天单文件提交模式退役，文件资产和聊天附件统一走现有 file-document.parse 和 Agent 提交链路。Worker 移除旧任务执行器；Scheduler 移除旧解析续接；Admin 移除试用并改为读取共享文件任务日志，保留新排障助手并使用共享解析任务查询。现有排障配置继续使用。本期无增量 SQL。",
+    "steps": "核对测试基准 983e2a4a（run 50987998667）成功回执和旧任务排空。CI 验证隔离库、真实 Manticore 与资产索引；按标准测试发布滚动四角色和认证冒烟。确认旧路由返回 404、共享文件及普通资产检索通过，再单独维护退役已核实的测试关键词集合。",
+    "recovery": "若测试部署或集合核验失败，保留待清理集合并定位失败阶段，修复后按已审流程继续。旧导入任务已终止，用户确认历史数据无需迁移。"
   },
   "smoke": "authenticated"
 }

@@ -25,7 +25,7 @@ import {TemporaryUploadCleaner} from '../../src/modules/storage/temporary-upload
 import {mockOssUploadConfig,MockOssStorageAdapter} from '../support/oss-upload.js';
 type GraphEdge={source:string;target:string;relationType:string;evidence?:{sharedTags?:Array<{tagName:string}>}};const edgeList=(graph:{edges:readonly unknown[]})=>graph.edges as GraphEdge[];
 const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL;if(!migrationUrl)throw new Error('TEST_DB_REQUIRED');
-const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!);const engine=createTestTaskEngine(worker);
+const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!,cfg);const engine=createTestTaskEngine(worker);
 async function fixture(){
  const userId=await insertFixtureUser(root),sessionId=randomUUID(),workspaceId=randomUUID();
  const bearer=await insertFixtureSession(root,userId,sessionId,'fixture-fixture');
@@ -37,7 +37,7 @@ describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>m
  it('reads only the current raw prefix of an authorized asset, counting Unicode code points', async () => {
   const account = await fixture(), other = await fixture();
   const asset = await contentAssets.createContentAsset(account.scope, {sourceKind:'home_upload',
-   assetKind: 'file', title: '退货规则', parts: { raw: '📦'.repeat(50_000) + '\n请保存运单', outline: '不作为聊天正文的纲要' },
+   assetKind: 'creative', title: '退货规则', parts: { raw: '📦'.repeat(50_000) + '\n请保存运单', outline: '不作为聊天正文的纲要' },
   }, randomUUID());
   const api = await buildApiServer({ config: cfg, dependencies: createDependencies(cfg) });
   const url = '/internal/v1/content-assets/read';
@@ -730,7 +730,7 @@ it('HTTP tag CRUD uses tag ETags, scoped rename, replay and App navigation/searc
   const graph=await app.inject({url:base+'/content-navigation/overview',headers:auth});expect(graph.statusCode,graph.body).toBe(200);expect(graph.headers['cache-control']).toBe('no-store');const g=graph.json().data;
   expect(g.map).toBe('overview');expect(typeof g.contentCursor).toBe('string');expect(g.items).toHaveLength(2);
   for(const item of g.items){expect(item.path.startsWith('/')).toBe(false);expect((typeof item.revisionId==='string')!==(typeof item.version==='number')).toBe(true);expect(item.ownerRef).not.toHaveProperty('workspaceId');}
-  const search=await app.inject({method:'POST',url:base+'/content-assets/search',headers:{...auth,'x-idempotency-key':randomUUID()},payload:{query:'keyword',mode:'hybrid'}});expect(search.statusCode,search.body).toBe(200);expect(search.json().data).toMatchObject({mode:'hybrid',keywordReadiness:'current',vectorReadiness:'current',vectorStatus:'ready'});expect(search.json().data.results).toEqual([]); // No ContentAsset build exists in this tag-only fixture; real indexed search is covered by knowledge-base.test.ts.
+  const search=await app.inject({method:'POST',url:base+'/content-assets/search',headers:{...auth,'x-idempotency-key':randomUUID()},payload:{query:'keyword',mode:'hybrid'}});expect(search.statusCode,search.body).toBe(200);expect(search.json().data).toMatchObject({mode:'keyword',keywordReadiness:'current',vectorReadiness:'unavailable',vectorStatus:'unavailable'});expect(search.json().data.results).toEqual([]); // Milvus is disabled in this fixture; the Manticore branch is available.
   const over=await app.inject({method:'PUT',url,headers:{...headers,'x-idempotency-key':randomUUID(),'if-match':renamed.tagEtag},payload:{tags:Array.from({length:21},(_,i)=>({name:String(i)}))}});expect(over.statusCode).toBe(400);
   const removed=await app.inject({method:'DELETE',url:url+'/'+renamed.tags[0].tagId,headers:{...headers,'x-idempotency-key':randomUUID(),'if-match':renamed.tagEtag},payload:{}});expect(removed.statusCode,removed.body).toBe(200);expect(removed.json().data.tags).toEqual([]);
  }finally{await app.close();}

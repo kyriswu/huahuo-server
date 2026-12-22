@@ -159,7 +159,6 @@ it('aborts an in-flight FunASR allocation cleanup on drain and waits for it on c
   const finished = new Promise<void>(resolve => { finish = resolve; });
   let calls = 0, closed = false;
   const workers = assembleTaskWorkers(workerPool, { ...workerConfig, workerQueues: ['transcription'] }, {
-    rag: { execute: async () => { throw new Error('UNEXPECTED_RAG_JOB'); }, close: async () => undefined },
     asr: {
     execute: async () => false,
     collect: async signal => {

@@ -37,24 +37,3 @@ export function validateSourceUri(value: string, config: { appEnv: string; rag: 
   return url;
 }
 export interface DocumentSource { url: string; fileName: string; mimeType: string; }
-const mimes: Record<string, string> = {
-  pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  txt: 'text/plain', md: 'text/markdown', markdown: 'text/markdown', csv: 'text/csv',
-};
-/** Metadata for an accepted source; dispatch policy belongs to the managed extractor. No network access. */
-export function sourceMetadataFromUrl(value: string): DocumentSource {
-  let url: URL;
-  try { url = new URL(value); } catch { throw new DocumentPreparationError('RAG_SOURCE_URL_INVALID'); }
-  let fileName: string;
-  try { fileName = decodeURIComponent(url.pathname.split('/').pop() || 'document'); }
-  catch { throw new DocumentPreparationError('RAG_FILE_NAME_INVALID'); }
-  if (fileName.length > 255 || /[\0\r\n\\/]/.test(fileName)) throw new DocumentPreparationError('RAG_FILE_NAME_INVALID');
-  const extension = fileName.split('.').at(-1)!.toLowerCase();
-  return { url: url.toString(), fileName, mimeType: mimes[extension] ?? 'application/octet-stream' };
-}
-/** Validate a new URL before accepting it. File fetching and format detection remain external. */
-export function sourceFromUrl(value: string, config: Pick<AppConfig, 'appEnv' | 'rag'>): DocumentSource {
-  return sourceMetadataFromUrl(validateSourceUri(value, config).toString());
-}

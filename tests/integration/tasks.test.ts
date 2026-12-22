@@ -172,8 +172,8 @@ it.each(['Worker','Scheduler'] as const)('abandons the expired ASR attempt when 
 it('abandons an expired cancellation attempt even when takeover exhausts the retry budget',async()=>{
  const id=randomUUID();
  // A parser binding without a usable request ID is eligible for pickup but cannot resume for free.
- await root.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state,trace_id,available_at,external_reference,max_attempts)
-  VALUES($1,$2,$3,'text.ingest','extraction','queued',$4,'1900-01-01','xberg-bound:fixture',1)`,[id,a.userId,wa,a.traceId]);
+ await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,available_at,external_reference,max_attempts)
+  VALUES($1,$2,'file-document.parse','extraction','queued',$3,'1900-01-01','xberg-bound:fixture',1)`,[id,a.userId,a.traceId]);
  const old=(await engine.claim(id,randomUUID()))!;
  await expire(id);
  expect((await service.mutate(a,id,'cancel',randomUUID(),{})).task.state).toBe('cancel_requested');

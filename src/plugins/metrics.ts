@@ -8,8 +8,8 @@ import { telemetryIdentity } from '../observability/identity.js';
 
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
 const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'storage.delete',
-  'kb.content-asset-index', 'kb.content-asset-cleanup', 'rag.document-ingest', 'rag.toc-refresh', 'rag.document-cleanup',
-  'text.ingest', 'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
+  'kb.content-asset-index', 'kb.content-asset-cleanup',
+  'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
 const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 3600];
 const taskQueues = [...queues, 'voiceprint', 'asset-graph'] as const;
@@ -214,7 +214,7 @@ export class ApplicationMetrics implements TaskMetrics {
     this.graphJobDuration.observe({ outcome }, Math.max(0, seconds));
   }
   recordStream(kind: string, outcome: string, durationSeconds: number, firstEventSeconds?: number, eventCount = 0) {
-    const labels = { kind: known(kind, ['node_status', 'document_trial', 'state', 'app_events']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
+    const labels = { kind: known(kind, ['node_status', 'state', 'app_events']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
     this.streams.inc(labels); this.streamDuration.observe(labels, Math.max(0, durationSeconds));
     if (firstEventSeconds !== undefined) this.streamFirstEvent.observe({ kind: labels.kind }, Math.max(0, firstEventSeconds));
     this.streamEvents.inc({ kind: labels.kind }, Math.max(0, eventCount));

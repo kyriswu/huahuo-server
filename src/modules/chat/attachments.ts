@@ -7,14 +7,12 @@ import { isDocumentImport } from '../content-assets/file-formats.js';
 import { drainWork } from '../../lib/work-gate.js';
 import { isReadyFileDocument, prepareResourceDocument, readyFileDocument } from '../file-documents/repository.js';
 import { readFileIntent, type FileReadRequest } from '../file-documents/reader.js';
-import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
 import { enqueueChatTranscription } from '../funasr/store.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { attachResource, replaceResourceRefs } from '../storage/references.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import type { StorageService } from '../storage/service.js';
-import { enqueueIntent, event, newTaskMaxAttempts, terminal, type TaskState } from '../tasks/model.js';
-import { chatAttachmentKind } from './model.js';
+import { terminal, type TaskState } from '../tasks/model.js';
 
 export const attachmentDraft = 'agent_chat_draft';
 export const attachmentMessage = 'agent_chat_message';
@@ -232,7 +230,7 @@ export class ChatAttachments {
       if (isImage(row)) return receipt(row);
       const retryOf = input.retryOfTaskId ?? (refKind === attachmentMessage && receipt(row).state === 'failed'
         ? row.task_id ?? undefined : undefined);
-      if (!mediaKind && this.config.manticore) {
+      if (!mediaKind) {
         const document = await prepareResourceDocument(tx,scope,{
           resourceId:row.resource_id,objectVersion:row.object_version,fileName:row.file_name,
           mimeType:row.mime_type,sizeBytes:Number(row.size_bytes),
@@ -252,21 +250,10 @@ export class ChatAttachments {
         VALUES($1,$2,$3,$4) ON CONFLICT(user_id,resource_id) DO UPDATE
         SET task_id=excluded.task_id,object_version=excluded.object_version,content_text=NULL,
           file_document_id=NULL,page_count=NULL`, [scope.userId, row.resource_id, row.object_version, taskId]);
-      if (mediaKind) {
-        const asr = this.config.funAsr;
-        if (asr?.role !== 'api-server') throw new DomainError(503, 'CHAT_ATTACHMENT_TRANSCRIPTION_UNAVAILABLE');
-        await enqueueChatTranscription(tx, scope, { taskId, resourceId: row.resource_id, chatMediaKind: mediaKind },
-          asr.taskCredits, this.billing);
-      } else {
-        await tx.query(`INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)`,
-          [taskId, scope.userId, JSON.stringify({ resourceId: row.resource_id })]);
-        await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id,pending_document_node_id)
-          VALUES($1,$2,$3,'extraction','queued',$4,$5,$1,$6)`,
-          [taskId, scope.userId, chatAttachmentKind, scope.traceId, newTaskMaxAttempts(),
-            initialDocumentQueue(this.config, { fileName: row.file_name, mimeType: row.mime_type }, Number(row.size_bytes))]);
-        await enqueueIntent(tx, taskId);
-        await event(tx, taskId);
-      }
+      const asr = this.config.funAsr;
+      if (asr?.role !== 'api-server') throw new DomainError(503, 'CHAT_ATTACHMENT_TRANSCRIPTION_UNAVAILABLE');
+      await enqueueChatTranscription(tx, scope, { taskId, resourceId: row.resource_id, chatMediaKind: mediaKind },
+        asr.taskCredits, this.billing);
       return receipt({ ...row, task_id: taskId, task_state: 'queued', has_content: false });
   }
 
@@ -364,7 +351,7 @@ export class ChatAttachments {
           throw new DomainError(409,'CHAT_ATTACHMENT_NOT_READY');
         return {...item,...await readFileIntent(this.config,document,input)};
       }
-      if (isDocumentImport(original.file_name) && this.config.manticore)
+      if (isDocumentImport(original.file_name))
         throw new DomainError(409,'FILE_DOCUMENT_NOT_PUBLISHED');
       if (input.mode) throw new DomainError(400,'FILE_DOCUMENT_READ_UNSUPPORTED');
       const { rows: [row] } = await tx.query<ChatTextPrefix>(`SELECT ${chatTextPrefixSql('content_text')}

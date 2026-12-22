@@ -1,4 +1,6 @@
-# Milvus 无正文检索
+# 历史切换 · Milvus 无正文检索
+
+独立文档的 Milvus 关键词集合已退役。当前文件与普通资产的存储和查询路径见[索引手册](milvus.md)。
 
 资产集合存稠密和稀疏向量。`KB_INDEX_LAYOUT=sparse-v1` 将文件和独立文本的关键词检索切到以 `_sparse_v1` 结尾的文档集合。文档集合存稀疏向量、稳定点 ID、用户、工作区、来源和索引状态。正文及文件规范正文的对象 URI 以 PostgreSQL 为准。 [资产术语与正文来源](../content-assets.md)
 

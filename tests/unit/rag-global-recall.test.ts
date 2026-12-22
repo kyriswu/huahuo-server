@@ -3,9 +3,9 @@ import { EventEmitter } from 'node:events';
 import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
 import { digest } from '../../src/lib/crypto.js';
-import type { HybridIndex, KeywordIndex, RecallHit, SearchOptions } from '../../src/lib/search-index/types.js';
+import type { HybridIndex, RecallHit, SearchOptions } from '../../src/lib/search-index/types.js';
 import { snapshotForSource } from '../../src/modules/kb/profile.js';
-import { RagQueryService, type RagQueryDependencies } from '../../src/modules/rag/query-service.js';
+import { RagQueryService } from '../../src/modules/rag/query-service.js';
 import { RecallWindows } from '../../src/modules/rag/recall-window.js';
 import { SearchQueryTiming } from '../../src/modules/rag/query-timing.js';
 import { fuseRankedRecall, type RerankAdapter } from '../../src/modules/rag/search.js';
@@ -77,8 +77,8 @@ it('fuses global branch ranks without enumerating PostgreSQL points before recal
   expect(result.results).toHaveLength(1);expect(result.results[0]!.chunkKey).toBe('B');
   expect(result.results[0]!.rrfScore).toBeCloseTo(1/62+1/61);
   const expectedScope={userId:scope.userId,accountWide:true};
-  expect(search.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:3,signal:expect.any(AbortSignal)}]);
-  expect(searchKeyword.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:4,signal:expect.any(AbortSignal)}]);
+  expect(search.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{assetKinds:['image','audio','link','creative']},limit:3,signal:expect.any(AbortSignal)}]);
+  expect(searchKeyword.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{assetKinds:['image','audio','link','creative']},limit:4,signal:expect.any(AbortSignal)}]);
   expect(sql.mock.calls.some(([statement])=>statement.includes('SELECT c.*'))).toBe(false);
   expect(sql.mock.invocationCallOrder[sql.mock.calls.findIndex(([statement])=>statement.includes('AS chunk'))]).toBeGreaterThan(search.mock.invocationCallOrder[0]!);
   expect(hybridSearch).not.toHaveBeenCalled();
@@ -87,7 +87,6 @@ it('fuses global branch ranks without enumerating PostgreSQL points before recal
 
 it.each(['rerank','topK','missing','revokedDuringRerank'] as const)('hydrates only the ranked bodies needed for %s', async strategy => {
  const settings=config();
- settings.kb.indexLayout='sparse-v1';
  const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
  const snapshot=snapshotForSource(settings,'content_asset','markdown');
  const fixtures=['first','second','superseded'].map((pointId,index)=>{
@@ -155,107 +154,6 @@ it.each(['rerank','topK','missing','revokedDuringRerank'] as const)('hydrates on
    const next=await service.query(scope,{query:'candidate',mode:'keyword',topK:1});
    expect(next.results).toEqual([expect.objectContaining({chunkKey:'first'})]);
   }
- }finally{await service.close();}
-});
-
-it.each([false, true])('uses the document body when Milvus text is ignored (%s)', async plainIndexText => {
- const scope = {userId: randomUUID(), sessionId: randomUUID(), traceId: randomUUID()};
- const workspaceId = randomUUID();
- const content = 'Text from the selected revision';
- const build = {
-  id: randomUUID(), source_type: 'text', source_id: randomUUID(), source_revision: digest(content),
-  content_hash: digest(content), workspace_id: workspaceId, chunk_count: 1, plain_index_text: plainIndexText,
- };
- const chunk = {point_id: 'selected', ordinal: 0, source_start: 0, source_end: content.length, content_hash: digest(content)};
- const sql = vi.fn(async (statement: string) => {
-  if (statement.includes('FROM user_sessions')) return {rows: [{id: scope.sessionId}], rowCount: 1};
-  if (statement.includes('FROM workspaces WHERE')) return {rows: [{id: workspaceId}]};
-  if (statement.includes('AS chunk')) return {rows: [{...build, chunk}]};
-  if (statement.includes('AS source_body')) return {rows: [{...build, source_body: content}]};
-  return {rows: []};
- });
- const pool = {connect: async () => Object.assign(new EventEmitter(), {query: sql, release() {}})} as unknown as pg.Pool;
- const index: KeywordIndex = {
-  kind: 'keyword', ensureReady: async () => {}, upsert: async () => {}, deletePoints: async () => {}, close: async () => {},
-  searchKeyword: async () => [{chunkKey: chunk.point_id, content: 'Different indexed text', score: 1}],
- };
- const service = new RagQueryService(pool, config(), {index: () => index});
- try {
-  const {results} = await service.query(scope, {query: 'selected', sourceType: 'file', topK: 1});
-  expect(results.map(hit => hit.content)).toEqual(plainIndexText ? [] : [content]);
-  expect(sql.mock.calls.filter(([statement]) => statement.includes('AS source_body'))).toHaveLength(plainIndexText ? 0 : 1);
- } finally {
-  await service.close();
- }
-});
-
-it('checks the selected document workspace after preview',async()=>{
- const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
- const workspaceId=randomUUID(), resourceId=randomUUID();
- const content=`Selected text <KBIMAGE uuid="${resourceId}" />`;
- const build={id:randomUUID(),source_type:'text',source_id:randomUUID(),source_revision:digest(content),
-  content_hash:digest(content),workspace_id:workspaceId,chunk_count:1};
- const chunk={point_id:'selected',ordinal:0,source_start:0,source_end:content.length,content_hash:digest(content)};
- let enabled=true;
- const sql=vi.fn(async(statement:string,values:unknown[]=[])=>{
-  if(statement.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
-  if(statement.includes('FROM workspaces WHERE')){
-   expect(values).toEqual([scope.userId,enabled?null:[workspaceId]]);
-   return {rows:enabled?[{id:workspaceId}]:[]};
-  }
-  if(statement.includes('AS chunk'))return {rows:[{...build,chunk}]};
-  if(statement.includes('AS source_body'))return {rows:[{...build,source_body:content}]};
-  if(statement.includes('SELECT b.id,b.source_type'))return {rows:[build]};
-  return {rows:[]};
- });
- const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release(){}})} as unknown as pg.Pool;
- const searchKeyword=vi.fn(async()=>[{chunkKey:chunk.point_id,content,score:1}]);
- const index:KeywordIndex={kind:'keyword',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},searchKeyword};
- const resolveImages=vi.fn<NonNullable<RagQueryDependencies['resolveImages']>>(async()=>{
-  enabled=false;
-  return new Map();
- });
- const service=new RagQueryService(pool,config(),{index:()=>index,resolveImages});
- try{
-  expect((await service.query(scope,{query:'selected',sourceType:'file',assetMode:'links',topK:1})).results).toEqual([]);
-  expect(resolveImages).toHaveBeenCalledOnce();
-  expect(searchKeyword).toHaveBeenCalledOnce();
- }finally{await service.close();}
-});
-
-it.each([{workspaceIds:[]},{workspaceIds:[randomUUID()]}])(
- 'bounds document recall by authorization and the candidate limit (%j)', async ({workspaceIds}) => {
- const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
- const candidateBatches:number[]=[];
- const sql=vi.fn(async (statement:string,values:unknown[]=[])=>{
-  if(statement.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
-  if(statement.includes('FROM workspaces WHERE'))return {rows:workspaceIds.map(id=>({id}))};
-  if(statement.includes('AS chunk')){
-   candidateBatches.push((values[3] as string[]).length);
-   return {rows:[]};
-  }
-  if(['BEGIN','COMMIT','ROLLBACK'].includes(statement)||statement.includes("set_config('statement_timeout'"))return {rows:[]};
-  throw new Error('Unexpected document lookup');
- });
- const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release(){}})} as unknown as pg.Pool;
- const searchKeyword=vi.fn(async (_query:string,options:SearchOptions):Promise<RecallHit[]>=>{
-  expect(options.scope).toEqual({userId:scope.userId,workspaceIds});
-  return Array.from({length:options.limit},(_,i)=>({chunkKey:String(i),score:options.limit-i}));
- });
- const index:KeywordIndex={kind:'keyword',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},searchKeyword};
- const factory=vi.fn(()=>index);
- const service=new RagQueryService(pool,config(),{index:factory});
- try{
-  const timing=new SearchQueryTiming();
-  const result=await service.query(scope,{query:'needle',sourceType:'file'},timing);
-  expect(result.results).toEqual([]);
-  if(!workspaceIds.length)expect(factory).not.toHaveBeenCalled();
-  const limits=workspaceIds.length?[20]:[];
-  expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual(limits);
-  expect(candidateBatches).toEqual(limits.map((limit,i)=>limit-(limits[i-1]??0)));
-  expect(timing.snapshot().recall).toMatchObject(workspaceIds.length
-   ?{scope:'workspace',rounds:1,requestedCandidates:20,stop:'window'}
-   :{scope:'empty',rounds:0,requestedCandidates:0});
  }finally{await service.close();}
 });
 

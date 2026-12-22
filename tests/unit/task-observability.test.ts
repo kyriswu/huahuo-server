@@ -12,12 +12,11 @@ import { type Attempt } from '../../src/modules/tasks/engine.js';
 import { taskLogFields, withTaskTrace } from '../../src/modules/tasks/observability.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { ParserExecutionDeferred } from '../../src/lib/document-parser-machine/index.js';
-import type { RagIngestionJobs } from '../../src/modules/rag/jobs.js';
 
 afterEach(()=>vi.useRealTimers());
 const parent={traceparent:'00-1234567890abcdef1234567890abcdef-1234567890abcdef-01',tracestate:'fixture=accepted'};
 function task():TaskRow{return {
- id:'12345678-1234-1234-1234-123456789abc',user_id:'user',workspace_id:'workspace',kind:'rag.document-ingest',queue:'extraction',input_id:null,
+ id:'12345678-1234-1234-1234-123456789abc',user_id:'user',workspace_id:'workspace',kind:'file-document.parse',queue:'extraction',input_id:null,
  state:'running',version:1,attempt_no:1,resume_count:0,max_attempts:3,lease_owner:'worker',reservation_id:null,
  trace_id:'original-correlation',trace_context:null,lease_until:new Date(Date.now()+60000),external_state:'none',result_id:null,
  error_code:null,retryable:false,event_sequence:0,created_at:new Date('2001-01-01'),updated_at:new Date(),
@@ -125,8 +124,8 @@ describe('terminal observations follow the actual committed transition',()=>{
   await expect(engine.finish(f.attempt,'committed',0)).resolves.toBe(true);expect(f.attempt.stepOutcome).toBe('recorded');
  });
  it('keeps attempt counters distinct from a deferred step and stale lease',async()=>{
-  const f=fixture(),rag={execute:async()=>{throw new ParserExecutionDeferred('external',1000);}} as unknown as RagIngestionJobs;
-  const engine=createTestTaskEngine(f.pool, 60000, { rag: rag, metrics: f.metrics });
+  const f=fixture(),rag={execute:async()=>{throw new ParserExecutionDeferred('external',1000);}};
+  const engine=createTestTaskEngine(f.pool, 60000, { fileExtraction: rag, metrics: f.metrics });
   expect(await engine.execute(f.attempt)).toBe(false);expect(f.attempt.stepOutcome).toBe('deferred');
   expect(f.recordTaskAttempt).not.toHaveBeenCalled();expect(f.recordTaskTerminal).not.toHaveBeenCalled();
   f.setLive(false);expect(await engine.finish(f.attempt,'late',0)).toBe(false);expect(f.attempt.stepOutcome).toBe('stale');

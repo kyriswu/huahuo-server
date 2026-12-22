@@ -7,7 +7,7 @@ const maxBufferedBytes = 1024 * 1024;
 const drainTimeoutMs = 30_000;
 type StreamOutcome = 'completed'|'client_abort'|'error'|'timeout'|'shutdown'|'backpressure'|'cancelled';
 export interface StateStreamObservation<T> {
-  kind?: 'node_status'|'document_trial'|'state';
+  kind?: 'node_status'|'state';
   terminalOutcome?: (value: T) => 'completed'|'error'|'cancelled';
 }
 

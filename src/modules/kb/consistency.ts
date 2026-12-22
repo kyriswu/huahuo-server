@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { digest } from '../../lib/crypto.js';
-import { assetJoins, documentJoins, visibleDocument } from './read.js';
+import { assetJoins } from './read.js';
 import { sameIndexTarget } from './repository.js';
 import { tablesForSource, type KbSnapshot, type KbSourceType } from './types.js';
 
@@ -35,15 +35,13 @@ export const auditTargetValues = ({ target, indexLayout }: KbSnapshot) => [targe
 const currentLayout = "(b.snapshot->>'indexLayout') IS NOT DISTINCT FROM $4::text";
 
 function expectedQuery(type: KbSourceType) {
-  const { builds,chunks } = tablesForSource(type), asset = type === 'content_asset';
+  const { builds,chunks } = tablesForSource(type);
   return `SELECT b.id AS build_id,c.point_id,c.ordinal,b.user_id,b.source_id,b.source_type,c.content_hash,
-    c.source_start,c.source_end,c.index_status
-    ${asset?',c.input_hash,asset.asset_kind,asset.created_at,asset.updated_at':',b.workspace_id'}
+    c.source_start,c.source_end,c.index_status,c.input_hash,asset.asset_kind,asset.created_at,asset.updated_at
     FROM ${builds} b JOIN ${chunks} c ON c.build_id=b.id AND c.index_status='ready'
     JOIN users owner ON owner.id=b.user_id AND owner.status='active' AND owner.deleted_at IS NULL
-    ${asset?assetJoins:documentJoins}
-    WHERE b.published AND b.status='ready' AND ${sameIndexTarget('b')} AND ${currentLayout}
-    ${asset?'':`AND ${visibleDocument}`}`;
+    ${assetJoins}
+    WHERE b.published AND b.status='ready' AND ${sameIndexTarget('b')} AND ${currentLayout}`;
 }
 
 /** Compare only fields the selected layout actually stores. The point ID binds the saved chunk plan. */
@@ -71,7 +69,7 @@ export async function expectedPointsById(pool: Pick<pg.Client,'query'>,type:KbSo
 }
 
 /** A bounded forward and reverse page. Observations may change between stores, so findings are confirmed once. */
-export async function auditKbPage(pool: pg.Pool, type: 'content_asset'|'file', snapshot: KbSnapshot, index: PointInspection,
+export async function auditKbPage(pool: pg.Pool, type: KbSourceType, snapshot: KbSnapshot, index: PointInspection,
   cursor: AuditCursor = {}, limit = auditMaxPageSize, signal?: AbortSignal) {
   if(!Number.isSafeInteger(limit)||limit<1||limit>auditMaxPageSize)throw new Error('KB_AUDIT_PAGE_SIZE_INVALID');
   const {builds,chunks}=tablesForSource(type),sql=expectedQuery(type),target=auditTargetValues(snapshot),key=auditPrimary(snapshot);
@@ -93,7 +91,7 @@ export async function auditKbPage(pool: pg.Pool, type: 'content_asset'|'file', s
       bool_or(greatest(b.updated_at,coalesce(t.updated_at,b.updated_at))>=now()-$6*interval '1 second') AS recent
       FROM ${chunks} c JOIN ${builds} b ON b.id=c.build_id
       LEFT JOIN tasks t ON t.id=b.task_id AND t.user_id=b.user_id
-        AND t.workspace_id IS NOT DISTINCT FROM ${type==='content_asset'?'NULL::uuid':'b.workspace_id'}
+        AND t.workspace_id IS NULL
       WHERE c.point_id=ANY($5::text[]) AND ${sameIndexTarget('b')} GROUP BY c.point_id`,[...target,ids,retirementGraceSeconds]);
     return new Map(rows.map(row=>[row.point_id,row]));
   };

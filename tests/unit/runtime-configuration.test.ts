@@ -126,7 +126,7 @@ describe('typed runtime registry (no database/cloud)',()=>{
    await vi.advanceTimersByTimeAsync(1);await request;expect(fetchDouble).toHaveBeenCalledTimes(1);
   }finally{fetchDouble.mockRestore();vi.useRealTimers();}
  });
- it.each([300_001,600_000])('accepts the configured %i ms timeout in both indexers',async timeout=>{
+ it.each([300_001,600_000])('accepts the configured %i ms timeout in the asset indexer',async timeout=>{
   const base=config();
   const current=applyValues(base,{'rag.embeddingTimeoutMs':timeout},1);
   const snapshot=snapshotForSource(current,'content_asset','markdown');
@@ -138,10 +138,6 @@ describe('typed runtime registry (no database/cloud)',()=>{
    vectorStoreAdapter:{target:snapshot.target,upsert,delete:async()=>{}},
   });
   expect(result.successCount).toBe(1);
-  const keyword=snapshotForSource(current,'text','text');
-  const resultKeyword=await indexKeywordChunks([{id:'fixture',sourceId:'source',sourceType:'text',userId:'user',content:'fixture evidence'}],
-   {upsert},keyword.indexing);
-  expect(resultKeyword[0]?.status).toBe('indexed');
  });
  it('rejects an indexing timeout over the admin bound before sending a write',async()=>{
   expect(()=>validateValues({'rag.embeddingTimeoutMs':600_001},config())).toThrow('CONFIGURATION_INVALID');

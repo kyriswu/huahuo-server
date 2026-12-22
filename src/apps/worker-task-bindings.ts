@@ -6,7 +6,7 @@ import { failInsightAttempt } from '../modules/content-assets/insight-jobs.js';
 import { withParserContinuation } from '../modules/ingestion/parser-task-continuation.js';
 import type { ManagedDocumentExtractor } from '../modules/ingestion/document-extraction.js';
 import { parkVoiceprintRetry } from '../modules/voiceprint/task-dispatch.js';
-import { agentReplyKind, chatAttachmentKind, chatKind } from '../modules/chat/model.js';
+import { agentReplyKind, chatKind } from '../modules/chat/model.js';
 import { enrollmentKind, voiceprintMatchKind } from '../modules/voiceprint/model.js';
 import {
   extractOriginalKind, fileDocumentParseKind, funAsrTaskKind, hash, initialOutlineKind, insightKind,
@@ -26,9 +26,7 @@ interface ParserTask extends OwnedTask {
 
 export interface WorkerTaskExecutors {
   storage?: OwnedTask;
-  rag?: ParserTask;
   contentAssetIndex?: TaskExecutor & { executeCleanup: TaskExecutor['execute'] };
-  textIngestion?: ParserTask;
   node?: TaskExecutor;
   asr?: ExternalTaskExecutor;
   outline?: TaskExecutor;
@@ -38,9 +36,8 @@ export interface WorkerTaskExecutors {
   fileExtraction?: ParserTask;
   voiceprints?: OwnedTask;
   positioning?: OwnedTask;
-  chat?: ParserTask;
+  chat?: OwnedTask;
   agentReply?: OwnedTask;
-  chatAttachments?: ParserTask;
 }
 
 const unavailable = (code: string): TaskHandler => (attempt, task) => task.fail(attempt, code, false);
@@ -57,7 +54,6 @@ function parserTask(executor?: ParserTask, fallback?: TaskHandler): TaskBinding 
 export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}): TaskResolver {
   const outline = jobs.outline ?? new RecordingOutlineJobs(pool);
   const boundOutline = { run: outline.execute.bind(outline), afterFailedAttempt: applyOutlineFailure };
-  const runRag = jobs.rag && withParserContinuation(jobs.rag.execute.bind(jobs.rag));
   const failAsr = jobs.asr?.fail?.bind(jobs.asr);
   const runVoiceprint = jobs.voiceprints?.execute.bind(jobs.voiceprints) ?? unavailable('VOICEPRINT_SERVICE_UNAVAILABLE');
   const storage = { run: jobs.storage?.execute.bind(jobs.storage) };
@@ -76,9 +72,8 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
       fail: (attempt, code, retryable, task) =>
         task.recordOwnedFailure(attempt, (tx, row) => failInsightAttempt(tx, row, code, retryable)),
     }],
-    [chatKind, parserTask(jobs.chat,unavailable('CHAT_WORKER_UNAVAILABLE'))],
+    [chatKind, {run:jobs.chat?.execute.bind(jobs.chat)??unavailable('CHAT_WORKER_UNAVAILABLE')}],
     [agentReplyKind, {run:jobs.agentReply?.execute.bind(jobs.agentReply)??unavailable('CHAT_WORKER_UNAVAILABLE')}],
-    [chatAttachmentKind, parserTask(jobs.chatAttachments,unavailable('CHAT_ATTACHMENT_WORKER_UNAVAILABLE'))],
     [positioningKind, { run: jobs.positioning?.execute.bind(jobs.positioning) ?? unavailable('AI_TEMPLATE_EXECUTOR_UNAVAILABLE'),
       afterFailedAttempt: applyPositioningFailure }],
     [enrollmentKind, { run: runVoiceprint }],
@@ -93,10 +88,6 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
     [extractOriginalKind, parserTask(jobs.fileExtraction,unavailable('FILE_EXTRACTION_NOT_CONFIGURED'))],
     [fileDocumentParseKind, parserTask(jobs.fileExtraction,unavailable('FILE_EXTRACTION_NOT_CONFIGURED'))],
     ['processing.node-start', { run: jobs.node && withParserContinuation(jobs.node.execute.bind(jobs.node)) }],
-    ['text.ingest', parserTask(jobs.textIngestion)],
-    ['rag.document-ingest', parserTask(jobs.rag)],
-    ['rag.toc-refresh', { run: runRag }],
-    ['rag.document-cleanup', { run: runRag }],
     ['kb.content-asset-index', { run: jobs.contentAssetIndex?.execute.bind(jobs.contentAssetIndex) }],
     ['kb.content-asset-cleanup', { run: jobs.contentAssetIndex?.executeCleanup.bind(jobs.contentAssetIndex) }],
   ]);

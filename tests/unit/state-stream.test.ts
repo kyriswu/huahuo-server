@@ -50,12 +50,12 @@ describe('state snapshot SSE backpressure (real Writable, virtual time)', () => 
   it('preserves correlation headers and records a failed terminal state independently from HTTP 200', async () => {
     const { raw, reply, app, recordStream, info } = setup(false);
     await streamState(reply, () => ({ state: 'failed' }), () => () => undefined, () => true,
-      { kind: 'document_trial', terminalOutcome: () => 'error' });
+      { kind: 'state', terminalOutcome: () => 'error' });
     await settle();
     expect(raw.writeHead).toHaveBeenCalledWith(200, expect.objectContaining({ 'x-trace-id': 'stream-correlation' }));
     expect(raw.writableFinished).toBe(true);
-    expect(recordStream).toHaveBeenCalledExactlyOnceWith('document_trial', 'error', expect.any(Number), expect.any(Number), 1);
-    expect(info).toHaveBeenCalledWith(expect.objectContaining({ event: 'stream.closed', outcome: 'error', streamKind: 'document_trial',
+    expect(recordStream).toHaveBeenCalledExactlyOnceWith('state', 'error', expect.any(Number), expect.any(Number), 1);
+    expect(info).toHaveBeenCalledWith(expect.objectContaining({ event: 'stream.closed', outcome: 'error', streamKind: 'state',
       durationMs: expect.any(Number), firstEventMs: expect.any(Number), eventCount: 1 }), expect.any(String));
     closeStateStreams(app); await settle();
     expect(recordStream).toHaveBeenCalledTimes(1); expectClean(raw);
@@ -64,9 +64,9 @@ describe('state snapshot SSE backpressure (real Writable, virtual time)', () => 
   it('distinguishes explicit business cancellation from transport disconnection', async () => {
     const cancelled = setup(false);
     await streamState(cancelled.reply, () => ({}), () => () => undefined, () => true,
-      { kind: 'document_trial', terminalOutcome: () => 'cancelled' });
+      { kind: 'state', terminalOutcome: () => 'cancelled' });
     await settle();
-    expect(cancelled.recordStream).toHaveBeenCalledWith('document_trial', 'cancelled', expect.any(Number), expect.any(Number), 1);
+    expect(cancelled.recordStream).toHaveBeenCalledWith('state', 'cancelled', expect.any(Number), expect.any(Number), 1);
     const disconnected = setup(false);
     await streamState(disconnected.reply, () => ({}), () => () => undefined, () => false);
     await settle(); disconnected.raw.destroy(); await settle();

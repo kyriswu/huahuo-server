@@ -34,7 +34,7 @@ const config = loadConfig('api-server', {
 });
 const migrationConfig = loadConfig('migrate', { APP_ENV: 'test', DATABASE_URL: migrationUrl });
 const root = poolFor(migrationConfig), pool = poolFor(config);
-const contentAssets = new ContentAssetService(pool, config.appTokenSecret!);
+const contentAssets = new ContentAssetService(pool, config.appTokenSecret!,config);
 const userIds: string[] = [], contentAssetIds: string[] = [];
 
 beforeAll(() => migrate(migrationConfig));

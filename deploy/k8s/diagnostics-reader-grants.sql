@@ -43,10 +43,6 @@ GRANT SELECT (task_id, user_id, state, accepted_at, finished_at)
   ON public.asr_transcription_logs TO huahuo_diagnostics_test_reader;
 GRANT SELECT (id, user_id, resource_id, object_version, task_id, char_count, created_at, updated_at)
   ON public.file_documents TO huahuo_diagnostics_test_reader;
-GRANT SELECT (task_id, user_id)
-  ON public.admin_document_asset_parse_files TO huahuo_diagnostics_test_reader;
-GRANT SELECT (task_id, user_id)
-  ON public.rag_ingestion_versions TO huahuo_diagnostics_test_reader;
 -- Do not change the existing business logins or PUBLIC grants. Verification
 -- fails if this login can write through a pre-existing grant.
 DO $$

@@ -18,7 +18,7 @@ function fixture(){
   dropDatabase:vi.fn(async()=>{exists=false;return success;}),
  };
  const scoped={connectPromise:Promise.resolve(),closeConnection:vi.fn(async()=>undefined),
-  showCollections:vi.fn(async()=>({status:success,data:[{name:`huahuo_test_content_asset_${runId}`},{name:`huahuo_test_document_${runId}`}]})),
+  showCollections:vi.fn(async()=>({status:success,data:[{name:`huahuo_test_content_asset_${runId}`}]})),
   dropCollection:vi.fn(async()=>success),
  };
  const factory=vi.fn((options:{database:string})=>options.database==='default'?admin:scoped);
@@ -36,7 +36,7 @@ describe('isolated cloud Milvus acceptance tooling',()=>{
   expect(()=>cloudMilvusConfig({...env,TEST_MILVUS_GRPC_PROXY:'file:///private-key'})).toThrow('TEST_CLOUD_MILVUS_PROXY_INVALID');
   expect(()=>new IsolatedCloudMilvus(connection,'default')).toThrow('TEST_CLOUD_MILVUS_RUN_ID_INVALID');
  });
- it('creates only a fresh isolated database and cleans only its two known collections',async()=>{
+ it('creates only a fresh isolated database and cleans only its known asset collection',async()=>{
   const f=fixture(),env=await f.runner.create();
   expect(f.admin.createDatabase).toHaveBeenCalledExactlyOnceWith({db_name:database});
   expect(env).toMatchObject({TEST_MILVUS_DATABASE:database,TEST_MILVUS_MODE:'cloud',TEST_MILVUS_USERNAME:connection.username,TEST_MILVUS_TLS:'true'});
@@ -45,7 +45,6 @@ describe('isolated cloud Milvus acceptance tooling',()=>{
   await f.runner.cleanup();
   expect(f.scoped.dropCollection.mock.calls).toEqual([
    [{db_name:database,collection_name:`huahuo_test_content_asset_${runId}`}],
-   [{db_name:database,collection_name:`huahuo_test_document_${runId}`}],
   ]);
   expect(f.admin.dropDatabase).toHaveBeenCalledExactlyOnceWith({db_name:database});
   expect(f.admin.listDatabases).toHaveBeenCalledTimes(2);
@@ -82,7 +81,7 @@ describe('isolated cloud Milvus acceptance tooling',()=>{
   const f=fixture(),env=await f.runner.create(),cfg=loadConfig('api-server',baseEnv);
   configureTestMilvus(cfg,env);
   expect(cfg.milvus).toMatchObject({address:connection.address,username:connection.username,password:connection.password,database,tls:true,createIfMissing:true});
-  expect(cfg.kb.contentAssetCollection).toBe(`huahuo_test_content_asset_${runId}`);expect(cfg.kb.documentCollection).toBe(`huahuo_test_document_${runId}`);
+  expect(cfg.kb.contentAssetCollection).toBe(`huahuo_test_content_asset_${runId}`);
   expect(()=>configureTestMilvus(cfg,{...env,TEST_MILVUS_DATABASE:'default'})).toThrow('ISOLATED_CLOUD_MILVUS_REQUIRED');
   expect(()=>configureTestMilvus(cfg,{...env,TEST_MILVUS_CONTENT_ASSET_COLLECTION:'business_content_assets'})).toThrow('ISOLATED_CLOUD_MILVUS_REQUIRED');
   expect(()=>configureTestMilvus(cfg,{...env,TEST_MILVUS_PASSWORD:''})).toThrow('TEST_MILVUS_CONFIG_REQUIRED');

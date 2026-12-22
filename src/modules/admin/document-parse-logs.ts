@@ -19,26 +19,21 @@ export function registerDocumentParseLogAdminRoute(app: FastifyInstance, pool: p
     const { userId, state, period } = req.query;
     const { rows } = await pool.query<DocumentParseLog>(`
       WITH records AS (
-        SELECT t.id AS "taskId", t.user_id AS "userId", coalesce(file.file_name, rag.source_file_name) AS "fileName",
+        SELECT t.id AS "taskId", t.user_id AS "userId", resource.file_name AS "fileName",
           t.created_at AS "createdAt", t.error_code AS "errorCode",
           CASE
             WHEN t.state IN ('succeeded','failed','cancelled') THEN t.state
             WHEN t.state='cancel_requested' THEN 'cancelling'
             WHEN t.state='retry_scheduled' THEN 'queued'
-            WHEN assignment.started OR rag.current_stage IN ('PARSED','SEGMENTING') THEN 'processing'
+            WHEN t.state IN ('running','reconciling') OR (t.state='waiting_external' AND (t.external_reference LIKE 'xberg-job:%' OR t.external_reference LIKE 'xberg-complete:%')) THEN 'processing'
             ELSE 'queued'
           END AS state
         FROM tasks t
-        LEFT JOIN admin_document_asset_parse_files file ON file.task_id=t.id AND file.user_id=t.user_id
-          AND t.kind='content-asset.extract-original'
-        LEFT JOIN rag_ingestion_versions rag ON rag.task_id=t.id AND rag.user_id=t.user_id
-          AND rag.workspace_id=t.workspace_id AND t.kind='rag.document-ingest'
-        LEFT JOIN processing_node_assignments assignment ON assignment.request_id=
-          CASE WHEN t.external_reference IS JSON OBJECT THEN t.external_reference::json->>'requestId' END
+        LEFT JOIN file_documents file ON file.task_id=t.id AND file.user_id=t.user_id
+        LEFT JOIN resources resource ON resource.user_id=t.user_id AND resource.resource_id=file.resource_id
         WHERE ($1::uuid IS NULL OR t.user_id=$1)
           AND t.user_id IS NOT NULL
-          AND t.kind IN ('content-asset.extract-original','rag.document-ingest')
-          AND (file.task_id IS NOT NULL OR t.kind='rag.document-ingest')
+          AND t.kind='file-document.parse'
           AND ($3::integer IS NULL OR t.created_at>=now()-$3*interval '1 day')
       )
       SELECT * FROM records WHERE ($2::text IS NULL OR state=$2)

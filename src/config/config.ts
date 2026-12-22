@@ -66,7 +66,7 @@ export interface AppConfig {
   milvus: MilvusConfig;
   manticore?: { url: string; token: string };
   rag: RagConfig;
-  kb: { contentAssetEnabled: boolean; contentAssetCollection: string; documentCollection: string; indexLayout: 'bm25' | 'sparse-v1' };
+  kb: { contentAssetEnabled: boolean; contentAssetCollection: string };
 }
 export interface MilvusConfig {
   address?: string;
@@ -212,18 +212,11 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if (rag.rerankProvider === 'http' && (!rag.rerankBaseUrl || !rag.rerankApiKey)) fail('RAG_RERANK_CONFIG');
   if(rag.embeddingModel!==CONTENT_ASSET_EMBEDDING_MODEL||rag.embeddingProfile!==CONTENT_ASSET_EMBEDDING_PROFILE)fail('RAG_EMBEDDING_PROFILE');
   if(rag.rerankProvider==='http'&&rag.rerankModel!==CONTENT_ASSET_RERANK_MODEL)fail('RAG_RERANK_MODEL');
-  const indexLayout = env.KB_INDEX_LAYOUT?.trim() || 'bm25';
-  if(indexLayout!=='bm25'&&indexLayout!=='sparse-v1')return fail('KB_INDEX_LAYOUT');
   const kb: AppConfig['kb'] = {
-    indexLayout,
     contentAssetEnabled: false,
     contentAssetCollection: env.KB_CONTENT_ASSET_HYBRID_COLLECTION?.trim() || DEFAULT_CONTENT_ASSET_COLLECTION,
-    documentCollection: env.KB_DOCUMENT_KEYWORD_COLLECTION?.trim() || 'huahuo_kb_keyword_chunks',
   };
-  if(kb.contentAssetCollection===kb.documentCollection||![kb.contentAssetCollection,kb.documentCollection].every(v=>/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(v)))fail('KB_COLLECTIONS');
-  const documentIndexName=kb.documentCollection+(indexLayout==='sparse-v1'?'_sparse_v1':'');
-  if(kb.contentAssetCollection===documentIndexName||documentIndexName.length>255)fail('KB_COLLECTIONS');
-  if(indexLayout==='sparse-v1'&&kb.documentCollection.endsWith('_sparse_v1'))fail('KB_COLLECTIONS');
+  if(!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(kb.contentAssetCollection))fail('KB_COLLECTIONS');
   let manticore: AppConfig['manticore'];
   const endpoint = env.MANTICORE_URL?.trim(), token = env.MANTICORE_TOKEN?.trim();
   if (endpoint || token) {

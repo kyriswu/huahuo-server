@@ -11,7 +11,6 @@ import { BillingService } from '../modules/billing/service.js';
 import { PositioningJobs } from '../modules/basic-positioning/jobs.js';
 import { cleanDeletedChats } from '../modules/chat/cleanup.js';
 import { cleanUnreferencedFileDocuments } from '../modules/file-documents/cleanup.js';
-import { ChatAttachmentJobs } from '../modules/chat/attachment-jobs.js';
 import { ChatJobs } from '../modules/chat/jobs.js';
 import { AgentReplyJobs } from '../modules/chat/agent-reply-jobs.js';
 import { InsightJobs } from '../modules/content-assets/insight-jobs.js';
@@ -37,15 +36,13 @@ import { TaskEngine } from '../modules/tasks/engine.js';
 import type { ExternalTaskExecutor } from '../modules/tasks/execution.js';
 import { TaskWorkers, type TaskWorkerOptions } from '../modules/tasks/queue.js';
 import { VideoTranscriptionJobs } from '../modules/tasks/video-transcription-jobs.js';
-import { TextIngestionJobs } from '../modules/text-ingestion/jobs.js';
 import { VoiceprintDispatch } from '../modules/voiceprint/dispatch.js';
 import { releaseFinishedVoiceprintSamples, type VoiceprintJobs } from '../modules/voiceprint/jobs.js';
 import type { Dependencies } from '../plugins/dependencies.js';
 import type { TaskMetrics } from '../plugins/metrics.js';
-import { bindWorkerTasks, type BindWorkerTasks, type WorkerTaskExecutors } from './worker-task-bindings.js';
+import { bindWorkerTasks, type BindWorkerTasks } from './worker-task-bindings.js';
 
 interface WorkerServices {
-  rag: NonNullable<WorkerTaskExecutors['rag']> & { close(): Promise<void> };
   storage?: StoragePort;
   billing?: BillingService;
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> };
@@ -58,7 +55,7 @@ interface WorkerServices {
 
 export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: WorkerServices,
   metrics?: TaskMetrics, logger?: FastifyBaseLogger) {
-  const { rag, asr, documentAck, voiceprints, cache } = services;
+  const { asr, documentAck, voiceprints, cache } = services;
   const storage = services.storage ?? storageFor(config);
   const billing = services.billing ?? new BillingService(pool,config);
   const prepareAudio = services.prepareAudio ?? prepareAudioObject;
@@ -75,19 +72,17 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const links = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const chat = new ChatJobs(pool,new StorageService(pool,config,storage,uploads));
-  const chatAttachments = extraction ? new ChatAttachmentJobs(pool,config,storage) : undefined;
   const agent = new AiTemplateAgentClient(config.agentBaseUrl);
   const linkImages = audioStorage && (config.workerQueues.includes('generation') || maintenance)
     ? new LinkImageInterpretations(new StorageService(pool,config,storage,uploads)) : undefined;
   const outline = new RecordingOutlineJobs(pool,agent.available ? new AgentOutlineProvider(agent) : undefined,assets,linkImages,
     PublishedTemplates.forService(config, cache, logger));
   const node = new ProcessingNodeJobs(pool,config);
-  const textIngestion = new TextIngestionJobs(pool,config,{},storage);
   const binding = (services.bind ?? bindWorkerTasks)(pool,{
-    storage:new StorageJobs(pool,storage,config),rag,contentAssetIndex:new ContentAssetIndexJobs(pool,config),
-    textIngestion,node,asr,outline,links,video,fileExtraction,voiceprints:voiceprints?.jobs,
+    storage:new StorageJobs(pool,storage,config),contentAssetIndex:new ContentAssetIndexJobs(pool,config),
+    node,asr,outline,links,video,fileExtraction,voiceprints:voiceprints?.jobs,
     insight:new InsightJobs(pool,agent,assets),
-    positioning:new PositioningJobs(pool,agent),chat,chatAttachments,agentReply:new AgentReplyJobs(pool,config.agentBaseUrl),
+    positioning:new PositioningJobs(pool,agent),chat,agentReply:new AgentReplyJobs(pool,config.agentBaseUrl),
   });
   const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,
     finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
@@ -154,7 +149,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     } : undefined,
     async close() {
       const results = await Promise.allSettled([
-        uploads.close(),voiceprints?.close(),rag.close(),textIngestion.close(),fileExtraction.close(),chat.close(),chatAttachments?.close(),node.close(),
+        uploads.close(),voiceprints?.close(),fileExtraction.close(),chat.close(),node.close(),
       ]);
       const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
       if (failures.length) throw new AggregateError(failures,'WORKER_DEPENDENCY_CLOSE_FAILED');

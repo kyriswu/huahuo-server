@@ -5,14 +5,13 @@ import type { Attempt } from '../tasks/execution.js';
 import { DomainError,transaction } from '../identity/store.js';
 import type { EmbeddingAdapter } from '../../lib/rag-indexing/index.js';
 import { writeKnowledgePoints } from './write-points.js';
-import { requireIndexKind } from '../../lib/search-index/factory.js';
-import { SearchIndexError, type HybridIndex, type KeywordIndex } from '../../lib/search-index/types.js';
+import { SearchIndexError, type HybridIndex } from '../../lib/search-index/types.js';
 import { milvusOperationGate } from '../../integrations/search-index/milvus.js';
 import { createMilvusInspection } from '../../integrations/search-index/milvus-inspection.js';
 import { splitKnowledgeContent } from './split.js';
 import { CHUNK_RULE_VERSION } from '../../lib/document-processing/source-spans.js';
 import { kbTokenizer,kbEmbedding,knowledgeIndex,type IndexFactory } from './profile.js';
-import { createBuild,persistedPlanState,sameIndexTarget,sourceContent,sourceState } from './repository.js';
+import { persistedPlanState,sameIndexTarget,sourceContent,sourceState } from './repository.js';
 import { identifyChunks,matchesStoredChunk,type StoredChunk } from './plan.js';
 import { tablesForSource,type KbBuild,type KbSource,type KbSnapshot,type KbSourceType } from './types.js';
 import type { TokenCounter } from '../../lib/document-processing/types.js';
@@ -27,11 +26,11 @@ const chunkWriteBatchSize=256;
 export class KnowledgeIndexJobs {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){}
  async close():Promise<void>{}
- private index(snapshot:KbSnapshot):HybridIndex|KeywordIndex{return this.dependencies.index?.(snapshot)??knowledgeIndex(this.config,snapshot,undefined,this.pool);}
+ private index(snapshot:KbSnapshot):HybridIndex{return this.dependencies.index?.(snapshot)??knowledgeIndex(this.config,snapshot,undefined,this.pool);}
  private inspect(snapshot:KbSnapshot):PointReader|undefined{
   return this.dependencies.inspect?.(snapshot)??(!this.dependencies.index&&this.config.milvus.address?createMilvusInspection(this.config.milvus,snapshot,milvusOperationGate(this.config)):undefined);
  }
- private async restoreAcknowledged(build:KbBuild,source:KbSource,index:HybridIndex|KeywordIndex,pending:ReturnType<typeof identifyChunks>,signal:AbortSignal){
+ private async restoreAcknowledged(build:KbBuild,source:KbSource,index:HybridIndex,pending:ReturnType<typeof identifyChunks>,signal:AbortSignal){
   const inspection=pending.length?this.inspect(build.snapshot):undefined;
   const recovered=new Set<string>();
   if(!inspection)return recovered;
@@ -72,19 +71,6 @@ export class KnowledgeIndexJobs {
  private async lease(tx:pg.Client,attempt:Attempt){
   if(!await this.ownsLease(tx,attempt))throw new KbJobError('KB_LEASE_LOST');
  }
- async indexSource(source:KbSource,attempt:Attempt,snapshot:KbSnapshot):Promise<{digest:string;bytes:number}>{
-  return withKbSourceLock(this.pool,source.type,source.id,attempt.signal,async lock=>{
-   const build=await lock.transaction(async tx=>{
-    await this.lease(tx,attempt);
-    const s=await sourceState(tx,{source_type:source.type,source_id:source.id,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId}:{})},true,'status');
-    if(s.deleted||s.revision!==source.revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
-    const built=await createBuild(tx,source,attempt.task.id,snapshot);
-    await this.lease(tx,attempt);
-    return built;
-   });
-   return this.executeLockedBuild(build,attempt,lock);
-  });
- }
  async refreshContentAssetMetadata(id:string,attempt:Attempt){
   const type='content_asset',userId=attempt.task.user_id!,{builds}=tablesForSource(type);
   return withKbSourceLock(this.pool,type,id,attempt.signal,async lock=>{
@@ -92,14 +78,14 @@ export class KnowledgeIndexJobs {
     await this.lease(tx,attempt);
     const state=await sourceState(tx,{source_type:type,source_id:id,user_id:userId},true,'status');
     await this.lease(tx,attempt);
-    if(state.deleted||!state.assetMetadata)return;
+    if(state.deleted||!state.assetMetadata||state.assetMetadata.assetKind==='file')return;
     const build=(await tx.query<KbBuild>(`SELECT * FROM ${builds} WHERE user_id=$1 AND source_id=$2
      AND source_revision=$3 AND published AND status='ready' AND snapshot->>'assetMetadata'='true'`,[userId,id,state.revision])).rows[0];
     if(build)return {build,metadata:{...state.assetMetadata,buildId:build.id}};
    });
    if(current){
     const index=this.index(current.build.snapshot);
-    try{await this.updateMetadata(requireIndexKind(index,'hybrid'),current.build.id,current.metadata,lock.signal);}
+    try{await this.updateMetadata(index,current.build.id,current.metadata,lock.signal);}
     finally{await index.close();}
    }
    return {digest:digest(id),bytes:0};
@@ -122,8 +108,7 @@ export class KnowledgeIndexJobs {
  }
  async executeBuild(id:string,attempt:Attempt,sourceType:KbSourceType){
   const {builds}=tablesForSource(sourceType);
-  const document=sourceType!=='content_asset';
-  const owned=`FROM ${builds} WHERE id=$1 AND user_id=$2 AND task_id=$4 AND source_type=$5 AND ${document?'workspace_id=$3':'$3::uuid IS NULL'}`;
+  const owned=`FROM ${builds} WHERE id=$1 AND user_id=$2 AND task_id=$4 AND source_type=$5 AND $3::uuid IS NULL`;
   const values=[id,attempt.task.user_id,attempt.task.workspace_id,attempt.task.id,sourceType];
   const target=(await this.pool.query<{source_id:string}>(`SELECT source_id ${owned}`,values)).rows[0];
   if(!target)throw new KbJobError('KB_BUILD_NOT_FOUND',false);
@@ -139,7 +124,8 @@ export class KnowledgeIndexJobs {
   const {builds,chunks}=tablesForSource(sourceType);
   const {mode}=build.snapshot;
    let source:KbSource;
-   try{source=await sourceContent(this.pool,this.config,build,signal);}catch(e){if(e instanceof DomainError)throw new KbJobError(e.code,false);throw e;}
+   try{source=await sourceContent(this.pool,build,signal);}catch(e){if(e instanceof DomainError)throw new KbJobError(e.code,false);throw e;}
+   if(source.assetMetadata?.assetKind==='file')throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
    // After publication, a retry can finish the task without reopening its writer.
    const index=build.published?undefined:this.index(build.snapshot);
    const check=async(tx:pg.Client)=>{
@@ -148,17 +134,17 @@ export class KnowledgeIndexJobs {
     const owner=(await tx.query(`SELECT task_id FROM ${builds} WHERE id=$1 FOR UPDATE`,[id])).rows[0];
     if(owner?.task_id!==attempt.task.id)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
     const newer=await tx.query(`SELECT 1 FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND source_revision=$4 AND (created_at,id)>(SELECT created_at,id FROM ${builds} WHERE id=$3) LIMIT 1`,[build.source_type,build.source_id,id,build.source_revision]);
-    if(state.deleted||state.revision!==build.source_revision||newer.rowCount)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
+    if(state.deleted||state.assetMetadata?.assetKind==='file'||state.revision!==build.source_revision||newer.rowCount)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
     await this.lease(tx,attempt);
    };
    try{
     if(index){
      if(build.snapshot.rules.version!==CHUNK_RULE_VERSION)throw new KbJobError('KB_PROFILE_CHANGED',false);
      const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:id}:undefined;
-     const tokenizer=mode==='hybrid'?await(this.dependencies.tokenizer?.(build.snapshot)??kbTokenizer(build.snapshot)):undefined;
-     const {chunks:drafts,structure,emptyReason:empty}=await splitKnowledgeContent(source.content,mode,{format:source.format,assetKind:source.assetMetadata?.assetKind,signal,rules:build.snapshot.rules,...(tokenizer?{tokenizer}:{})});
+     const tokenizer=await(this.dependencies.tokenizer?.(build.snapshot)??kbTokenizer(build.snapshot));
+     const {chunks:drafts,structure,emptyReason:empty}=await splitKnowledgeContent(source.content,mode,{format:source.format,assetKind:source.assetMetadata?.assetKind,signal,rules:build.snapshot.rules,tokenizer});
      // A zero-row build needs positive evidence from the source after model input normalization.
-     const emptyReason=sourceType==='content_asset'?empty??null:null;
+     const emptyReason=empty??null;
      if(!drafts.length&&!emptyReason)throw new KbJobError('KB_PLAN_INCOMPLETE',false);
      const plan=identifyChunks(build,drafts);
      const retired=build.status==='deleted'||build.cleanup_status==='ready';
@@ -174,33 +160,32 @@ export class KnowledgeIndexJobs {
         // EXISTS keeps both the lookup input and result bounded even when many
         // historical builds reference the same reusable point.
         // An unpublished asset build may already have lost points to cleanup.
-        const assetProof=sourceType==='content_asset'?" AND b.published AND b.status='ready' AND c.input_hash=requested.input_hash":'';
-        const reusable=new Set((mode==='hybrid'||build.snapshot.indexLayout==='sparse-v1')?(await tx.query<{point_id:string}>(`SELECT requested.point_id
+        const reusable=new Set((await tx.query<{point_id:string}>(`SELECT requested.point_id
          FROM unnest($1::text[],$5::text[],$6::text[]) AS requested(point_id,content_hash,input_hash)
          WHERE EXISTS(SELECT 1 FROM ${chunks} c JOIN ${builds} b ON b.id=c.build_id
           WHERE c.point_id=requested.point_id AND c.index_status='ready' AND b.source_id=$2 AND b.user_id=$3 AND b.config_hash=$4
-           AND b.cleanup_status<>'ready' AND c.content_hash=requested.content_hash${assetProof})`,
-         [batch.map(row=>row.pointId),source.id,source.userId,build.config_hash,batch.map(row=>row.draft.contentHash),batch.map(row=>row.draft.inputHash)])).rows.map(row=>row.point_id):[]);
+           AND b.cleanup_status<>'ready' AND c.content_hash=requested.content_hash AND b.published AND b.status='ready' AND c.input_hash=requested.input_hash)`,
+         [batch.map(row=>row.pointId),source.id,source.userId,build.config_hash,batch.map(row=>row.draft.contentHash),batch.map(row=>row.draft.inputHash)])).rows.map(row=>row.point_id));
         reusedChunkCount+=reusable.size;
         const values:unknown[]=[];
         const records=batch.map(({draft,pointId})=>{
-         const fields=[id,draft.ordinal,pointId,draft.start,draft.end,draft.contentHash,draft.charCount,reusable.has(pointId)?'ready':'pending',...(sourceType==='content_asset'?[draft.coreStart,draft.coreEnd,draft.sectionId,draft.inputHash,draft.tokenCount]:[])];
+         const fields=[id,draft.ordinal,pointId,draft.start,draft.end,draft.contentHash,draft.charCount,reusable.has(pointId)?'ready':'pending',draft.coreStart,draft.coreEnd,draft.sectionId,draft.inputHash,draft.tokenCount];
          const start=values.length;values.push(...fields);return '('+fields.map((_,i)=>'$'+(start+i+1)).join(',')+')';
         });
-        const inserted=await tx.query(`INSERT INTO ${chunks}(build_id,ordinal,point_id,source_start,source_end,content_hash,char_count,index_status${sourceType==='content_asset'?',core_start,core_end,section_id,input_hash,token_count':''}) VALUES ${records.join(',')} ON CONFLICT(build_id,ordinal) DO NOTHING`,values);
+        const inserted=await tx.query(`INSERT INTO ${chunks}(build_id,ordinal,point_id,source_start,source_end,content_hash,char_count,index_status,core_start,core_end,section_id,input_hash,token_count) VALUES ${records.join(',')} ON CONFLICT(build_id,ordinal) DO NOTHING`,values);
         if(inserted.rowCount!==batch.length)throw new KbJobError('KB_PLAN_INCOMPLETE',false);
        }
-       await tx.query(`UPDATE ${builds} SET planned=true,chunk_count=$2,status='indexing',cleanup_status='pending',toc=$3::jsonb,toc_status='ready',updated_at=now()${sourceType==='content_asset'?',empty_plan_reason=NULL':''} WHERE id=$1`,[id,plan.length,JSON.stringify(structure?.toc??[])]);
+       await tx.query(`UPDATE ${builds} SET planned=true,chunk_count=$2,status='indexing',cleanup_status='pending',toc=$3::jsonb,toc_status='ready',updated_at=now(),empty_plan_reason=NULL WHERE id=$1`,[id,plan.length,JSON.stringify(structure?.toc??[])]);
       });
-      if(sourceType==='content_asset')logAssetIndexPlan(plan.length,reusedChunkCount,attempt.task.trace_id);
+      logAssetIndexPlan(plan.length,reusedChunkCount,attempt.task.trace_id);
      }
      // Ready rows are part of a resumed plan's evidence, including reused points.
-     const rows=(await this.pool.query<StoredChunk>(`SELECT ordinal,point_id,source_start,source_end,content_hash,index_status${sourceType==='content_asset'?',input_hash':''}
+     const rows=(await this.pool.query<StoredChunk>(`SELECT ordinal,point_id,source_start,source_end,content_hash,index_status,input_hash
       FROM ${chunks} WHERE build_id=$1 ${resuming?'':"AND index_status<>'ready'"} ORDER BY ordinal LIMIT $2`,[id,plan.length+1])).rows;
      if(resuming&&rows.length!==plan.length)throw new KbJobError('KB_PLAN_INCOMPLETE',false);
      const pending=rows.flatMap(row=>{
       const expected=plan[row.ordinal];
-      if(!expected||!matchesStoredChunk(row,expected,mode==='hybrid'))throw new KbJobError('KB_PLAN_CHANGED',false);
+      if(!expected||!matchesStoredChunk(row,expected))throw new KbJobError('KB_PLAN_CHANGED',false);
       return row.index_status==='ready'?[]:[expected];
      });
      await lock.transaction(check);
@@ -217,13 +202,13 @@ export class KnowledgeIndexJobs {
       }
      });
      const failed=items.filter(item=>item.status==='failed');
-     if(failed.length)throw new KbJobError('KB_INDEX_PARTIAL_FAILURE',mode==='keyword'||failed.every(item=>item.retryable));
+     if(failed.length)throw new KbJobError('KB_INDEX_PARTIAL_FAILURE',failed.every(item=>item.retryable));
      if(assetMetadata){
       const state=await transaction(this.pool,tx=>sourceState(tx,build,false,'status'));
       if(state.deleted||state.revision!==build.source_revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
       if(state.assetMetadata&&(pending.length!==plan.length||build.planned
        ||state.assetMetadata.updatedAt!==assetMetadata.updatedAt||state.assetMetadata.assetKind!==assetMetadata.assetKind)){
-       await this.updateMetadata(requireIndexKind(index,'hybrid'),id,{...state.assetMetadata,buildId:id},signal);
+       await this.updateMetadata(index,id,{...state.assetMetadata,buildId:id},signal);
       }
      }
      await lock.transaction(async tx=>{await check(tx);
@@ -233,7 +218,7 @@ export class KnowledgeIndexJobs {
        ||(plan.length>0&&(persisted.first!==0||persisted.last!==plan.length-1)))throw new KbJobError('KB_PLAN_INCOMPLETE',false);
       if(persisted.ready!==plan.length)throw new KbJobError('KB_INDEX_INCOMPLETE');
       await tx.query(`UPDATE ${builds} SET published=false,status='superseded',updated_at=now() WHERE source_type=$1 AND source_id=$2 AND published AND id<>$3`,[source.type,source.id,id]);
-      await tx.query(`UPDATE ${builds} SET published=true,status='ready',cleanup_status='pending',error_code=NULL,updated_at=now()${sourceType==='content_asset'?',empty_plan_reason=$2':''} WHERE id=$1`,sourceType==='content_asset'?[id,emptyReason]:[id]);
+      await tx.query(`UPDATE ${builds} SET published=true,status='ready',cleanup_status='pending',error_code=NULL,updated_at=now(),empty_plan_reason=$2 WHERE id=$1`,[id,emptyReason]);
       await this.lease(tx,attempt);
      });
     }else await lock.transaction(check);
@@ -264,10 +249,9 @@ export class KnowledgeIndexJobs {
   const state=await lock.transaction(async tx=>{
    await this.lease(tx,attempt);
    const s=await sourceState(tx,scope,true,'status');
-   const changed=type==='content_asset'?' AND (published OR status IS DISTINCT FROM $4)':'';
    await tx.query(`UPDATE ${builds} SET published=false,status=$4 WHERE source_type=$1 AND source_id=$2 AND user_id=$3
-    AND ${type==='content_asset'?'$7::uuid IS NULL':'workspace_id=$7'} AND (source_revision<>$5 OR $6)${changed}`,
-    [type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted||Boolean(s.fileDocumentId),scope.workspace_id]);
+    AND $7::uuid IS NULL AND (source_revision<>$5 OR $6) AND (published OR status IS DISTINCT FROM $4)`,
+    [type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted||Boolean(s.fileDocumentId)||s.assetMetadata?.assetKind==='file',scope.workspace_id]);
    await this.lease(tx,attempt);
    return s;
   });
@@ -275,9 +259,9 @@ export class KnowledgeIndexJobs {
   for(;;){
    lock.signal.throwIfAborted();
    const retired:KbBuild[]=(await this.pool.query<KbBuild>(`SELECT * FROM ${builds} WHERE source_type=$1 AND source_id=$2
-    AND user_id=$3 AND ${type==='content_asset'?'$4::uuid IS NULL':'workspace_id=$4'} AND NOT published
+    AND user_id=$3 AND $4::uuid IS NULL AND NOT published
     AND cleanup_status<>'ready' AND (source_revision<>$5 OR $6 OR status='superseded')
-    AND ($7::uuid IS NULL OR id>$7) ORDER BY id LIMIT 32`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted||Boolean(state.fileDocumentId),after])).rows;
+    AND ($7::uuid IS NULL OR id>$7) ORDER BY id LIMIT 32`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted||Boolean(state.fileDocumentId)||state.assetMetadata?.assetKind==='file',after])).rows;
    for(const build of retired)await this.cleanRetiredBuild(build,attempt,lock);
    if(retired.length<32)return;
    after=retired.at(-1)!.id;
@@ -287,7 +271,7 @@ export class KnowledgeIndexJobs {
  private async cleanRetiredBuild(build:KbBuild,attempt:Attempt,lock:KbSourceLock){
   const {builds,chunks}=tablesForSource(build.source_type),{signal}=lock;
   const target=build.snapshot.target;
-  let index:HybridIndex|KeywordIndex|undefined,after=-1;
+  let index:HybridIndex|undefined,after=-1;
   try{
    for(;;){
     const page=await lock.transaction(async tx=>{

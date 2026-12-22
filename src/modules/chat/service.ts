@@ -7,7 +7,7 @@ import { assertScope, DomainError, lock, transaction, type Scope } from '../iden
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
 import { enqueueIntent, event, terminal } from '../tasks/model.js';
-import { agentReplyKind, chatKind, maxChatPdfBytes, maxMaterialChars, type ChatInput } from './model.js';
+import { agentReplyKind, chatKind, type ChatInput } from './model.js';
 import { ownsHuoxThread } from './agent.js';
 
 // Keep the phase on failed/reconciling runs so App can distinguish extraction from generation.
@@ -155,14 +155,8 @@ export class ChatService {
           await this.claims.ensure(tx, scope, undefined, [input.resourceId],undefined,undefined,'chat');
           const { rows: [r] } = await tx.query('SELECT file_name,mime_type,size_bytes FROM resources WHERE resource_id=$1 AND user_id=$2',
             [input.resourceId, scope.userId]);
-          if (input.type === 'image') {
-            if (!/^image\/(?:jpeg|png|webp|gif)$/u.test(r.mime_type)) throw new DomainError(400, 'CHAT_IMAGE_FORMAT_UNSUPPORTED');
-            if (Number(r.size_bytes) > maxInterpretationImageBytes) throw new DomainError(413, 'CHAT_IMAGE_TOO_LARGE');
-          } else if (r.mime_type !== 'application/pdf' && r.mime_type !== 'text/plain') {
-            throw new DomainError(400, 'CHAT_FILE_FORMAT_UNSUPPORTED');
-          }
-          if (input.type === 'file' && Number(r.size_bytes) > (r.mime_type === 'application/pdf' ? maxChatPdfBytes : maxMaterialChars * 4))
-            throw new DomainError(413, 'CHAT_FILE_TOO_LARGE');
+          if (!/^image\/(?:jpeg|png|webp|gif)$/u.test(r.mime_type)) throw new DomainError(400, 'CHAT_IMAGE_FORMAT_UNSUPPORTED');
+          if (Number(r.size_bytes) > maxInterpretationImageBytes) throw new DomainError(413, 'CHAT_IMAGE_TOO_LARGE');
           fileName = r.file_name;
           await attachResource(tx, scope.userId, input.resourceId, 'chat_message', messageId);
         }
@@ -189,7 +183,7 @@ export class ChatService {
       if (!(await tx.query('SELECT 1 FROM chat_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE', [id, scope.userId])).rowCount)
         throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       const { rows } = await tx.query(`SELECT m.run_id,m.turn_no,m.message_id,m.assistant_id,m.input_type,m.input_text,m.resource_id,m.file_name,m.answer,t.state,t.error_code,${phaseSql} FROM chat_turns m JOIN tasks t ON t.id=m.run_id
-        WHERE conversation_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND ($3::int IS NULL OR turn_no<$3)
+        WHERE conversation_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND m.input_type IN ('text','image') AND ($3::int IS NULL OR turn_no<$3)
         ORDER BY turn_no DESC LIMIT $4`, [id, scope.userId, before, limit + 1]);
       const turns = rows.slice(0, limit).reverse();
       return { nextCursor: rows.length > limit ? turns[0]!.turn_no : null, items: turns.flatMap(row => {
@@ -206,7 +200,7 @@ export class ChatService {
     return this.authorized(scope, async tx => {
       const { rows: [row] } = await tx.query(`SELECT m.run_id AS "runId",conversation_id AS "conversationId",
         message_id AS "messageId",assistant_id AS "assistantMessageId",answer,t.state,${phaseSql},t.error_code AS "errorCode"
-        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations c ON c.id=m.conversation_id WHERE c.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL`, [id, scope.userId]);
+        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations c ON c.id=m.conversation_id WHERE c.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND m.input_type IN ('text','image')`, [id, scope.userId]);
       if (!row) throw new DomainError(404, 'CHAT_RUN_NOT_FOUND');
       return row;
     });

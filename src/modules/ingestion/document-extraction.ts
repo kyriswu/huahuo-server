@@ -20,7 +20,6 @@ import {SearchIndexError} from '../../lib/search-index/types.js';
 import type { Attempt, TaskEngine } from '../tasks/engine.js';
 import type { StoragePort } from '../storage/port.js';
 import {DocumentPreparationError,validateSourceUri, type DocumentSource} from '../rag/document-preparation.js';
-import type { DocumentParserSnapshot } from '../rag/processing-profile.js';
 import {DocumentCallbacks} from './document-callbacks.js';
 import {decodeDocumentReference,encodeDocumentReference,identifiedParserIntent,type DocumentParseState as ParseState} from './document-reference.js';
 import {ownedObjectKey} from '../storage/object-locator.js';
@@ -29,6 +28,7 @@ import { deferParserAttempt,sharedDocumentReceipt,sharedReceiptRecoveryExhausted
 import {lightweightFormat, probeDocument} from './lightweight-document.js';
 import {stageExternalDocument} from './external-document.js';
 import {currentApplicationMetrics, observeTaskMetrics, type DocumentStage} from '../../plugins/metrics.js';
+interface DocumentParserSnapshot { sourceResourceId: string; parseRunId: string; }
 export interface SavedExtraction {
   response:ExtractionResponse; content:string; contentHash:string; artifactUri:string; canonicalUri:string; manifestUri:string;
   requestId:string; fingerprint:string;

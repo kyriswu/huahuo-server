@@ -1,8 +1,8 @@
 import type { VectorTarget } from '../../lib/rag-indexing/index.js';
-import type { AssetIndexMetadata, IndexKind } from '../../lib/search-index/types.js';
+import type { AssetIndexMetadata } from '../../lib/search-index/types.js';
 import type { ChunkRules } from '../../lib/document-processing/source-spans.js';
-export type IndexMode=Exclude<IndexKind,'vector'>;
-export type KbSourceType='content_asset'|'file'|'text';
+export type IndexMode='hybrid';
+export type KbSourceType='content_asset';
 export interface KbSnapshot {
   mode:IndexMode; providerMode:'live'|'mock'|'disabled'; format:'markdown'|'text';
   businessStore:string; rules:ChunkRules;
@@ -22,6 +22,7 @@ export interface KbBuild {
  task_id:string;content_hash:string;config_hash:string;snapshot:KbSnapshot;status:string;published:boolean;
  cleanup_status:string;chunk_count:number;planned:boolean;toc_status:'pending'|'ready'|'failed';toc:import('../../lib/document-processing/types.js').TocItem[]|null;
 }
-export const tablesForSource=(sourceType:KbSourceType)=>sourceType==='content_asset'
- ? {builds:'kb_content_asset_hybrid_builds',chunks:'kb_content_asset_hybrid_chunks'} as const
- : {builds:'kb_document_keyword_builds',chunks:'kb_document_keyword_chunks'} as const;
+export function tablesForSource(sourceType:KbSourceType){
+ if(sourceType!=='content_asset')throw new Error('KB_SOURCE_TYPE_INVALID');
+ return {builds:'kb_content_asset_hybrid_builds',chunks:'kb_content_asset_hybrid_chunks'} as const;
+}

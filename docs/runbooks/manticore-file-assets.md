@@ -32,7 +32,7 @@ Agent `readChatMaterials` 逐次选择摘要、范围、全文或关键词，正
 
 文件资产的关键词查找走 Manticore，使用中文单字索引及短语匹配。授权条件由 PostgreSQL 核实账号、资产当前正文引用、有效状态和筛选范围。直接从首页的 `GET /api/v1/content-assets?keyword=...` 可查文件全文的关键词，保留标题、标签、文件名匹配及既有分页顺序。列表预览从摘要生成，详情和原文分栏可按现有响应契约读取正文。
 
-`POST /api/v1/content-assets/search` 按资产返回，`POST /api/v1/kb/content-assets/query` 和资产来源的 `/api/v1/rag/query` 返回正文片段。只查文件时使用 `keyword`，显式 `dense` 仅查非文件资产。其它资产继续使用 Milvus `hybrid` 索引，文件与其它资产混搜时各引擎的排名用 RRF 合并。单独的 `/api/v1/rag/ingestions` 与文本资料导入仍是工作区资料入口。
+`POST /api/v1/content-assets/search` 按资产返回，`POST /api/v1/kb/content-assets/query` 和资产来源的 `/api/v1/rag/query` 返回正文片段。只查文件时使用 `keyword`，显式 `dense` 仅查非文件资产。其它资产继续使用 Milvus `hybrid` 索引，文件与其它资产混搜时各引擎的排名用 RRF 合并。独立资料导入及其查询接口已退役，文件统一经资产和聊天附件入口关联共享文档。
 
 ## 测试环境接入
 
@@ -45,7 +45,7 @@ Agent `readChatMaterials` 逐次选择摘要、范围、全文或关键词，正
    ```
 
    Worker 账户使用同样的分片表权限。将账户创建时返回的 Bearer 令牌分别存入 `huahuo-api-env`、`huahuo-worker-env` 的 `MANTICORE_TOKEN`。两角色的 `MANTICORE_URL=http://huahuo-manticore.ns-applications.svc.cluster.local:9308`。生产环境使用其独立地址和独立业务账户。集群内网络策略开放 API、Worker 及其发布验证 Job。
-3. 先发布兼容既有接口的 Agent，再完成 PostgreSQL 0065 和 API、Worker、Scheduler、Admin 的维护发布。测试用新上传文档验证，不执行历史正文迁移。未配置 Manticore 的部署保留既有读取和索引配置。
+3. 先发布兼容既有接口的 Agent，再完成 PostgreSQL 0065 和 API、Worker、Scheduler、Admin 的维护发布。测试用新上传文档验证，不执行历史正文迁移。文件解析要求部署可用的 Manticore 连接，缺少配置时返回服务不可用。
 4. 使用合成文档验证 Agent 附件准备、同一原件保存为资产、摘要和章节范围、长文续读、关键词检索、消息引用及账号隔离。
 
 ## 本地验证

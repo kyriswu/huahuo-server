@@ -16,7 +16,7 @@ async function excerpts(source:string,assetKind:'image'|'link'){
  const candidates:RankedCandidate[]=chunks.map((chunk,i)=>({build,row:{point_id:String(i),ordinal:i,
    source_start:chunk.start,source_end:chunk.end,content_hash:chunk.contentHash},hit:{chunkKey:String(i),score:1}}));
  const budget=new RagRequestBudget(performance.now(),defaultRagQueryLimits,undefined,new AbortController().signal);
- try{return await readQueryExcerpts(candidates,'chunk',true,settings,budget,async()=>[build],read=>read());}
+ try{return await readQueryExcerpts(candidates,'chunk',true,budget,async()=>[build],read=>read());}
  finally{budget.dispose();}
 }
 it('associates a later interpretation excerpt with its originating photo even outside the tag range',async()=>{

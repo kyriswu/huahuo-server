@@ -18,22 +18,19 @@ describe('knowledge base character rules and conservative hosted-model input bud
   expect(await tokenizer.count('Hello world')).toBe(27);
   expect(await tokenizer.count('中文😀')).toBe(Buffer.byteLength('中文😀','utf8')+16);
  });
- it.each(['hybrid','keyword'] as const)('prefers Chinese sentence boundaries without requiring a following space in %s',async mode=>{
-  const max=mode==='hybrid'?800:2000;
+ it('prefers Chinese sentence boundaries without a following space',async()=>{
+  const max=800;
   const body='甲'.repeat(max-30)+'。'+'乙'.repeat(100);
-  const {chunks}=await splitKnowledgeContent(body,mode,{tokenizer});
+  const {chunks}=await splitKnowledgeContent(body,'hybrid',{tokenizer});
   expect(chunks[0]!.end).toBe(max-29);
   expect(chunks[0]!.content.endsWith('。')).toBe(true);
   expect(chunks.map(c=>body.slice(c.coreStart,c.coreEnd)).join('')).toBe(body);
  });
- it.each(['中文句子。'.repeat(180),'hello world! '.repeat(200),'😀中文🧑‍💻'.repeat(200),'x'.repeat(8000),'同一段。\n\n'.repeat(500),'```ts\n'+('const a=1;\n'.repeat(180))+'```','|a|b|\n|-|-|\n'+('|1|2|\n'.repeat(500))])('covers the original with exact offsets and caps in both modes',async content=>{
-  for(const mode of ['hybrid','keyword'] as const){
-   const {chunks}=await splitKnowledgeContent(content,mode,{tokenizer});
+ it.each(['中文句子。'.repeat(180),'hello world! '.repeat(200),'😀中文🧑‍💻'.repeat(200),'x'.repeat(8000),'同一段。\n\n'.repeat(500),'```ts\n'+('const a=1;\n'.repeat(180))+'```','|a|b|\n|-|-|\n'+('|1|2|\n'.repeat(500))])('covers the original with exact offsets and caps',async content=>{
+   const {chunks}=await splitKnowledgeContent(content,'hybrid',{tokenizer});
    expect(chunks.length).toBeGreaterThan(0);let previous=0;
-   for(const c of chunks){expect(content.slice(c.start,c.end)).toBe(c.content);expect(c.charCount).toBeLessThanOrEqual(mode==='hybrid'?800:2000);expect(c.coreStart).toBe(previous);expect(c.coreEnd).toBeGreaterThan(c.coreStart);expect(c.tokenCount).toBeLessThanOrEqual(128000);previous=c.coreEnd;}
+   for(const c of chunks){expect(content.slice(c.start,c.end)).toBe(c.content);expect(c.charCount).toBeLessThanOrEqual(800);expect(c.coreStart).toBe(previous);expect(c.coreEnd).toBeGreaterThan(c.coreStart);expect(c.tokenCount).toBeLessThanOrEqual(128000);previous=c.coreEnd;}
    expect(chunks.map(c=>content.slice(c.coreStart,c.coreEnd)).join('')).toBe(content);
-   if(mode==='keyword')expect(chunks.every(c=>c.start===c.coreStart&&c.tokenCount===0)).toBe(true);
-  }
  });
  it('keeps a 700-character paragraph in one chunk and parameterizes the same splitter for evaluation',async()=>{
   const body='甲'.repeat(700);
@@ -70,12 +67,6 @@ describe('knowledge base character rules and conservative hosted-model input bud
   expect(chunks.at(-1)!.embeddingText).not.toContain('asset://images/abc.png');
   expect(chunks.at(-1)!.embeddingText).toContain('数据库 OCR');
  });
- it('never calls an injected model tokenizer in document keyword mode',async()=>{
-  const broken={...tokenizer,count(){throw new Error('TOKENIZER_CALLED');}};
-  const {chunks}=await splitKnowledgeContent('保留 空格\n\nnext','keyword',{tokenizer:broken});
-  expect(chunks.map(c=>c.content).join('')).toBe('保留 空格\n\nnext');
- });
- it('empty input produces no index records',async()=>{expect((await splitKnowledgeContent(' \n\t','keyword')).chunks).toEqual([]);});
  it('consolidates related short paragraphs and keeps explicitly marked answers with their questions',async()=>{
   const body=Array.from({length:8},(_,i)=>'青桐港第'+i+'份。'+'计划说明'.repeat(23)).join('\n\n');
   expect((await splitKnowledgeContent(body,'hybrid',{tokenizer})).chunks).toHaveLength(2);

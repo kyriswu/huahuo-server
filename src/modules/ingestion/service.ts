@@ -34,7 +34,7 @@ export class ContentAssetIndexService {
   const state=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId},true);
   if(state.defaultAssetUnedited)return;
   if(state.deleted||!state.revision||state.fileDocumentId||state.pendingFileDocumentId
-    ||(state.assetMetadata?.assetKind==='file'&&this.config.manticore)){
+    ||state.assetMetadata?.assetKind==='file'){
    await this.scheduleCleanup(tx,scope,contentAssetId);return;
   }
   const content=state.content??'';

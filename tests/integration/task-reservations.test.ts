@@ -13,7 +13,6 @@ import { enqueueIntent, hash } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
-import { TextIngestionService } from '../../src/modules/text-ingestion/service.js';
 import { lockOwnedAttemptTx } from '../../src/modules/tasks/lifecycle.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import type { TaskRow, TaskState } from '../../src/modules/tasks/model.js';
@@ -99,20 +98,6 @@ it('cancels a queued task and releases its reservation in the same mutation', as
   const first = await tasks.mutate(f.scope, f.id, 'cancel', key, {});
   expect((await tasks.mutate(f.scope, f.id, 'cancel', key, {}))).toEqual(first);
   await tasks.mutate(f.scope, f.id, 'cancel', randomUUID(), {});
-  expect(await snapshot(f)).toMatchObject({ task: { state: 'cancelled' }, reservation: { status: 'released' }, releases: 1 });
-});
-
-it('releases the replaced text task through the same cancellation primitive', async () => {
-  const owner = await fixture(), cfg = config('api-server');
-  const text = new TextIngestionService(api, { ...cfg, rag: { ...cfg.rag, enabled: true } });
-  const source = await text.create(owner.scope, { source_type: 'MANUAL_INPUT', raw_content: 'original' }, randomUUID());
-  const id = (await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [source.id])).rows[0]!.current_task_id;
-  const reservation = await billing.reserveCredits({ userId: owner.userId, taskId: id, requestedCredits: 5n, reservationKey: `task:${id}` });
-  await root.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1', [id, reservation.reservationId]);
-  const before = await text.get(owner.scope, source.id), key = randomUUID();
-  const updated = await text.update(owner.scope, source.id, { raw_content: 'replacement' }, key, before.etag);
-  expect(await text.update(owner.scope, source.id, { raw_content: 'replacement' }, key, before.etag)).toEqual(updated);
-  const f = { ...owner, id, reservationId: reservation.reservationId };
   expect(await snapshot(f)).toMatchObject({ task: { state: 'cancelled' }, reservation: { status: 'released' }, releases: 1 });
 });
 
@@ -389,7 +374,6 @@ it('keeps concurrent user attempts and billing isolated across a live configurat
   const publisher = new QueuePublisher(workerConfig);
   const actualScheduler = createTaskScheduler(schedulerPool, publisher);
   const workers = assembleTaskWorkers(worker,workerConfig,{
-    rag: { async execute() { throw new Error('UNEXPECTED_INDEX_TASK'); }, async close() {} },
     bind(pool, executors) {
       const bindings = bindWorkerTasks(pool, executors);
       return { ...bindings, resolveTask: kind => kind !== 'demo.digest' ? bindings.resolveTask(kind) : {

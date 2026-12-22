@@ -94,40 +94,30 @@ const asrSql = `
     AND t.created_at>=$2 AND t.created_at<$3
   ORDER BY t.created_at DESC,t.id DESC LIMIT $4`;
 
-// Current shared parsed documents carry an explicit source/version and task.
-// The pre-shared-document metadata view exposes legacy task ownership without
-// granting this login access to task_inputs or document bodies.
+// Shared parsed documents carry an explicit source/version and task.
 const documentSql = `
-  SELECT * FROM (
-    SELECT d.id,t.id AS "taskId",link.asset_id AS "assetId",r.resource_id AS "resourceId",
-      COALESCE(t.created_at,d.created_at) AS at,COALESCE(t.updated_at,d.updated_at) AS "updatedAt",
-      COALESCE(t.state,CASE WHEN d.char_count IS NOT NULL THEN 'succeeded' END) AS state,
-      t.error_code AS "errorCode",t.trace_id AS "traceId",
-      COALESCE(r.status='ready',false) AS "resourceReady",(link.asset_id IS NOT NULL) AS linked,
-      r.size_bytes AS bytes,NULL::timestamptz AS "acceptedAt",NULL::timestamptz AS "finishedAt",NULL::text AS "logState"
-    FROM public.file_documents d
-    LEFT JOIN public.tasks t ON t.id=d.task_id AND t.user_id=d.user_id AND t.kind='file-document.parse'
-    LEFT JOIN public.resources r ON r.resource_id=d.resource_id AND r.user_id=d.user_id AND r.object_version=d.object_version
-    LEFT JOIN LATERAL (
-      SELECT a.content_asset_id AS asset_id
-      FROM public.content_asset_parts p
-      JOIN public.content_assets a ON a.content_asset_id=p.content_asset_id AND a.user_id=d.user_id AND a.state='active' AND a.asset_kind='file'
-      WHERE p.part='raw' AND (p.file_document_id=d.id OR p.pending_file_document_id=d.id)
-        AND EXISTS(SELECT 1 FROM public.content_asset_resource_refs ref
-          WHERE ref.content_asset_id=a.content_asset_id AND ref.resource_id=r.resource_id AND ref.usage='original')
-      ORDER BY a.created_at DESC,a.content_asset_id DESC LIMIT 1
-    ) link ON true
-    WHERE d.user_id=$1 AND d.resource_id IS NOT NULL
-      AND COALESCE(t.created_at,d.created_at)>=$2 AND COALESCE(t.created_at,d.created_at)<$3
-      AND (d.task_id IS NULL OR t.id IS NOT NULL)
-    UNION ALL
-    SELECT t.id,t.id,NULL::uuid,NULL::uuid,t.created_at,t.updated_at,t.state,t.error_code,t.trace_id,
-      false,false,NULL::bigint,NULL::timestamptz,NULL::timestamptz,NULL::text
-    FROM public.tasks t
-    WHERE t.user_id=$1 AND t.created_at>=$2 AND t.created_at<$3 AND
-      ((t.kind='content-asset.extract-original' AND EXISTS(SELECT 1 FROM public.admin_document_asset_parse_files f WHERE f.task_id=t.id AND f.user_id=t.user_id))
-      OR (t.kind='rag.document-ingest' AND EXISTS(SELECT 1 FROM public.rag_ingestion_versions v WHERE v.task_id=t.id AND v.user_id=t.user_id)))
-  ) candidates ORDER BY at DESC,id DESC LIMIT $4`;
+  SELECT d.id,t.id AS "taskId",link.asset_id AS "assetId",r.resource_id AS "resourceId",
+    COALESCE(t.created_at,d.created_at) AS at,COALESCE(t.updated_at,d.updated_at) AS "updatedAt",
+    COALESCE(t.state,CASE WHEN d.char_count IS NOT NULL THEN 'succeeded' END) AS state,
+    t.error_code AS "errorCode",t.trace_id AS "traceId",
+    COALESCE(r.status='ready',false) AS "resourceReady",(link.asset_id IS NOT NULL) AS linked,
+    r.size_bytes AS bytes,NULL::timestamptz AS "acceptedAt",NULL::timestamptz AS "finishedAt",NULL::text AS "logState"
+  FROM public.file_documents d
+  LEFT JOIN public.tasks t ON t.id=d.task_id AND t.user_id=d.user_id AND t.kind='file-document.parse'
+  LEFT JOIN public.resources r ON r.resource_id=d.resource_id AND r.user_id=d.user_id AND r.object_version=d.object_version
+  LEFT JOIN LATERAL (
+    SELECT a.content_asset_id AS asset_id
+    FROM public.content_asset_parts p
+    JOIN public.content_assets a ON a.content_asset_id=p.content_asset_id AND a.user_id=d.user_id AND a.state='active' AND a.asset_kind='file'
+    WHERE p.part='raw' AND (p.file_document_id=d.id OR p.pending_file_document_id=d.id)
+      AND EXISTS(SELECT 1 FROM public.content_asset_resource_refs ref
+        WHERE ref.content_asset_id=a.content_asset_id AND ref.resource_id=r.resource_id AND ref.usage='original')
+    ORDER BY a.created_at DESC,a.content_asset_id DESC LIMIT 1
+  ) link ON true
+  WHERE d.user_id=$1 AND d.resource_id IS NOT NULL
+    AND COALESCE(t.created_at,d.created_at)>=$2 AND COALESCE(t.created_at,d.created_at)<$3
+    AND (d.task_id IS NULL OR t.id IS NOT NULL)
+  ORDER BY at DESC,d.id DESC LIMIT $4`;
 
 const queries = { upload: uploadSql, transcription: asrSql, document: documentSql };
 
