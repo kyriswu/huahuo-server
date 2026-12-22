@@ -11,6 +11,7 @@ import { createCanvasSky } from './sphere-canvas.js';
 import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sphere-detail.js';
 import { entrance, flightProgress, flyTo, focusScale, maxFocusScale, returnFlight, enlarge, isSlowMotionFrame } from './sphere-motion.js';
 import { createLights } from './sphere-lights.js';
+import { echoFlight, nextEchoEdge, paintEcho, paintExploreLabels, revealPoints } from './sphere-explore.js';
 
 const { URL, setTimeout, clearTimeout, performance } = globalThis;
 const minScale = .6;
@@ -108,6 +109,88 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   let selectionBottom = 0;
   const reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   let focusEdges = [], focusNeighbors = new Set();
+  let exploreMode = null, revealed = [], revealDirty = false, revealTimes = new Map();
+  let echo = null, beforeEcho = null, echoRequest = 0;
+  const seenEchoes = new Set();
+  const bounds = () => ({ width, base, centerY, radius, bottom:height-34 });
+
+  function setExploreMode(mode, loading = false) {
+    exploreMode = mode;
+    revealed = [];
+    revealTimes.clear();
+    revealDirty = mode === 'reveal';
+    echo = null;
+    echoRequest++;
+    events.exploration?.(mode,loading);
+    labelBoxes = [];
+    region = null;
+    lights?.pause();
+    schedule();
+  }
+
+  function clearExploration() {
+    if (!exploreMode) return;
+    beforeEcho = null;
+    setExploreMode(null);
+  }
+
+  function reveal() {
+    interrupt();
+    const next = exploreMode === 'reveal' ? null : 'reveal';
+    weight = 0;
+    beforeEcho = null;
+    setExploreMode(next);
+  }
+
+  async function nextEcho() {
+    if (!edgeCount || disposed) return;
+    interrupt();
+    if (exploreMode !== 'echo') beforeEcho = {...pose(),weight:0};
+    setExploreMode('echo',true);
+    const request = echoRequest;
+    let failed=false;
+    // 删除或隐藏中的资产从候选中移除；只读取当前一组的两个标题。
+    for (let attempt=0; attempt<3; attempt++) {
+      let edge = nextEchoEdge(topology,stars,hidden,seenEchoes);
+      if (edge === null && seenEchoes.size) {
+        seenEchoes.clear();
+        edge = nextEchoEdge(topology,stars,hidden,seenEchoes);
+      }
+      if (edge === null) break;
+      seenEchoes.add(edge);
+      let a = ends[edge*2], b = ends[edge*2+1];
+      const loaded = await onLabels?.([ids[a],ids[b]]);
+      if (disposed || echoRequest !== request) return;
+      if (loaded === false) { failed=true; break; }
+      const first = metadata?.get(ids[a]), second = metadata?.get(ids[b]);
+      if (hidden.has(a) || hidden.has(b)) continue;
+      if (!first || !second) break;
+      // 即使嵌入方提供的节点顺序不是时间顺序，也以真实创建时间确定回声方向。
+      if (Date.parse(first.createdAt) < Date.parse(second.createdAt) ||
+          (Date.parse(first.createdAt) === Date.parse(second.createdAt) && a<b)) [a,b] = [b,a];
+      echo = { edge, a, b, clock:{duration:1700} };
+      events.exploration?.('echo',false);
+      region = null;
+      animate(echoFlight(pose(),stars[a],stars[b],bounds()));
+      return;
+    }
+    closeEcho();
+    events.exploreNotice?.(failed ? '回声加载失败，请重试' : '暂无可展示的回声');
+  }
+
+  function closeEcho() {
+    if (exploreMode !== 'echo') return;
+    interrupt();
+    const target = beforeEcho;
+    clearExploration();
+    if (target) {
+      const flight=returnFlight(pose(),target);
+      flight.duration=600;
+      animate(flight);
+    } else weight=0;
+  }
+  function echoPoint(i) { return echo && (i === echo.a || i === echo.b); }
+
   function updateFocusEdges() {
     focusEdges = [];
     focusNeighbors = new Set();
@@ -128,7 +211,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       focusNeighbors.add(neighbor);
     }
   }
-  const nodeOpacity = i => i === selected || focusNeighbors.has(i) ? 1 : visibility(data.levels[i],region.zoom);
+  const nodeOpacity = i => i === selected || focusNeighbors.has(i) || echoPoint(i) ? 1 : visibility(data.levels[i],region.zoom);
   const nodeRadius = i => 2 + stars[i].degree/(stars[i].degree+6)*3 + scale*.4;
 
   function schedule() {
@@ -201,6 +284,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     else schedule();
   }
   function fit() {
+    clearExploration();
     returnTo = null;
     animate(returnFlight(pose(),panorama),{closing:true});
   }
@@ -309,7 +393,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       const i = star.id;
       if (hidden.has(i)) continue;
       if (i === selected || data.levels[i] >= level) visible.push(i);
-      if (i === selected || focusNeighbors.has(i) || i === latest || data.levels[i] >= background) points.push(star);
+      if (i === selected || focusNeighbors.has(i) || echoPoint(i) || i === latest || data.levels[i] >= background) points.push(star);
     }
     visible.sort((a,b) => data.levels[b]-data.levels[a]);
     // 覆盖整个球面的关联预算，保留 regionEdges 原有的分层、优先级和选中上限。
@@ -318,6 +402,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     if (selected !== null) {
       edges = focusEdges.concat(edges.filter(e => ends[e*2] !== selected && ends[e*2+1] !== selected));
     }
+    if (echo) edges = edges.filter(edge => edge !== echo.edge);
     region = { level, background, zoom, points, visible, edges };
   }
 
@@ -373,7 +458,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     for (const s of drawn) {
       const kind = weight && s.id === selected ? 3 : weight && tips.has(s.id) ? 2 :
         s.hub ? 1 : s.id === latest ? -1 : 0;
-      if (economical && kind === 0 && s.id % (s.view[2]<0 && drawn.length>1200 ? stride*2 : stride)) continue;
+      if (economical && !echoPoint(s.id) && kind === 0 && s.id % (s.view[2]<0 && drawn.length>1200 ? stride*2 : stride)) continue;
       packed[j++] = s.px;
       packed[j++] = s.py;
       packed[j++] = s.view[2];
@@ -496,6 +581,51 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     if (missing.length) onLabels?.(missing);
     if (fading) schedule();
   }
+  function paintExploration(time, changed) {
+    labelBoxes = [];
+    if (exploreMode === 'reveal') {
+      revealDirty ||= changed;
+      if (moving || touching || animation) return;
+      if (revealDirty) {
+        revealDirty = false;
+        revealed = revealPoints(drawn,bounds(),nodeOpacity);
+        revealTimes = new Map(revealed.filter(id => revealTimes.has(id)).map(id=>[id,revealTimes.get(id)]));
+        void onLabels?.(revealed.map(id=>ids[id]));
+      }
+      const entries = [];
+      for (const id of revealed) {
+        if (hidden.has(id)) continue;
+        const asset=metadata?.get(ids[id]);
+        if (!asset) continue;
+        const start=revealTimes.get(id) ?? time;
+        revealTimes.set(id,start);
+        const alpha=reduced?.matches ? 1 : clamp((time-start)/360,0,1);
+        entries.push({p:stars[id],asset,alpha});
+        if (alpha<1) schedule();
+      }
+      labelBoxes=paintExploreLabels(ctx,entries,bounds());
+      return;
+    }
+    if (!echo || animation) return;
+    const a=stars[echo.a], b=stars[echo.b];
+    const t=echo.finished || reduced?.matches ? 1 : flightProgress(echo.clock,time);
+    echo.finished=t===1;
+    const alpha=paintEcho(ctx,a,b,{width,centerY,radius},t);
+    labelBoxes=paintExploreLabels(ctx,[a,b].map((p,i)=>({p,asset:metadata?.get(ids[p.id]),alpha:alpha[i]})),
+      {...bounds(),echo:true});
+    if (t<1) schedule();
+  }
+
+  let awayFromHome = false;
+  function updateHomeControl() {
+    if (animation?.entering) return;
+    const angle = Math.abs(orientation.reduce((sum,v,i)=>sum+v*panorama.orientation[i],0));
+    const away = Math.abs(scale-1)>.015 || angle<.9998;
+    if (away!==awayFromHome) {
+      awayFromHome=away;
+      events.homeChanged?.(away);
+    }
+  }
   function draw(time) {
     frame = null;
     if (disposed || suspended || !stars || !width || !height || doc.hidden) return;
@@ -533,6 +663,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       region.orientation = orientation;
       region.radius = radius;
       region.weight = weight;
+      updateHomeControl();
     }
     ctx.clearRect(0,0,width,height);
     const simple = economicalMotion && Boolean(moving || animation);
@@ -545,8 +676,9 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     }
     simpleFrame = simple;
     paintEdges();
-    paintLabels(time);
-    if (visible && !animation && !moving && !touching && !reduced?.matches) {
+    if (exploreMode) paintExploration(time,changed);
+    else paintLabels(time);
+    if (!exploreMode && visible && !animation && !moving && !touching && !reduced?.matches) {
       if (selected === null && scale<=1.7) {
         lights?.resume(drawn,visibleNeighbors,width,height,density);
       } else if (selected !== null && !selectionGuide(stars[selected],width,selectionBottom,centerY)) {
@@ -578,7 +710,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       if (s.view[2] <= 0 || hidden.has(s.id)) continue;
       const d = Math.hypot(x-s.x,y-s.y);
       const recent = s.id === latest && s.view[2] > .48 && selected === null;
-      if (d < lightDistance && (recent || s.id === selected || tips.has(s.id) || labelBoxes.some(box => box.id === s.id) || (s.hub && s.view[2] > .32))) {
+      if (d < lightDistance && (recent || s.id === selected || echoPoint(s.id) || revealed.includes(s.id) || tips.has(s.id) || labelBoxes.some(box => box.id === s.id) || (s.hub && s.view[2] > .32))) {
         bright = s;
         lightDistance = d;
       }
@@ -597,7 +729,11 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     get scale() { return scale; },
     dragThreshold:type => type === 'mouse' ? 4 : 8,
     hitNode, hitEdge, selectEdges, zoom, pinch,
-    press() { touching = true; interrupt(); },
+    press() {
+      touching = true;
+      interrupt();
+      if (echo) echo.finished=true;
+    },
     idle() { touching = false; schedule(); },
     move(_,dx,dy) {
       orientation = turn(orientation,dx/radius,dy/radius);
@@ -655,6 +791,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   if (gl) gpu.addEventListener('webglcontextlost',lost,{once:true});
   events.stats({count,links:topology.totalEdges ?? edgeCount});
+  events.echoAvailable?.(edgeCount>0);
   setPositions(layout);
   if (intro && !reduced?.matches) animate(entrance(panorama),{entering:true});
   if (frame !== null) {
@@ -665,6 +802,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     if (disposed || suspended === value) return;
     suspended = value;
     if (suspended) {
+      if (echo) echo.clock.lastFrame=null;
       lights?.pause();
       if (frame !== null) globalThis.cancelAnimationFrame(frame);
       frame = null;
@@ -675,8 +813,14 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   return {
     associationCount: id => hidden.size ? null : stars[id].degree,
-    fit, resize, setPositions, setSuspended,
+    fit, resize, setPositions, setSuspended, reveal, nextEcho, closeEcho,
     select(i,force=false) {
+      if (exploreMode) {
+        interrupt();
+        clearExploration();
+        // 关闭探索后维持手上的视角。新选点沿用现有聚焦过渡。
+        if (!Number.isInteger(i)) weight=0;
+      }
       const recenter = force && i===selected && !animation?.closing && !animation?.landing;
       if (i !== selected) {
         labelIds = [];
@@ -711,12 +855,20 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
         orientation:target.orientation, scale:target.scale, returnTo };
     },
     redraw:schedule,
-    remove(i) { hidden.add(i); updateFocusEdges(); lights?.pause(); region = null; schedule(); },
+    remove(i) {
+      hidden.add(i);
+      if (echoPoint(i)) closeEcho();
+      updateFocusEdges();
+      lights?.pause();
+      region = null;
+      schedule();
+    },
     slider:value => zoom(minScale*Math.exp(value/100*Math.log(maxScale/minScale))),
     change:factor => zoom(scale*factor),
     destroy() {
       if (disposed) return;
       disposed = true;
+      echoRequest++;
       observer.disconnect();
       intersection?.disconnect();
       reduced?.removeEventListener?.('change',onMotionPreference);

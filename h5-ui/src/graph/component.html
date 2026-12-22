@@ -16,6 +16,7 @@
         <div><i aria-hidden="true"></i>资产<strong id="asset-count"></strong></div>
         <div><i class="link" aria-hidden="true"></i>关联<strong id="link-count"></strong></div>
         <div id="partial" hidden>当前局部<button id="more" hidden>下一页</button></div>
+        <button id="refresh" hidden>刷新图谱</button>
       </section>
     </div>
   </header>
@@ -24,6 +25,7 @@
     <canvas id="graph" aria-label="拖动节点或平移画布，双指缩放。可通过搜索查找资产。"></canvas>
     <div class="sphere-fade" aria-hidden="true"></div>
     <button id="recenter" aria-label="还原关系图" hidden><i class="target" aria-hidden="true"></i></button>
+    <button id="fit" aria-label="回到全景" hidden><i class="target" aria-hidden="true"></i><span>回到全景</span></button>
     <span id="guide" aria-hidden="true" hidden></span>
     <div id="status" role="status">
       <span id="message">正在加载图谱…</span>
@@ -55,14 +57,19 @@
     </div>
   </div>
   <footer hidden>
-    <button id="refresh" aria-label="刷新图谱"><i class="refresh"></i></button>
+    <button id="reveal" class="explore-button" aria-label="显影" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/></svg><span>显影</span>
+    </button>
     <output id="percent" for="zoom" hidden></output>
     <div class="zoom-bar">
       <button id="minus" aria-label="缩小"><i class="minus"></i></button>
       <input id="zoom" type="range" min="0" max="100" step="0.01" aria-label="缩放图谱">
       <button id="plus" aria-label="放大"><i class="plus"></i></button>
     </div>
-    <button id="fit" aria-label="居中显示全部"><i class="target"></i></button>
+    <button id="echo" class="explore-button" aria-label="回声" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.6"/><path d="M10 8q4 4 0 8m4-11q7 7 0 14m4-17q10 10 0 20"/></svg><span id="echo-label">回声</span>
+    </button>
+    <button id="echo-exit" hidden>收起回声 ×</button>
   </footer>
   <div id="overlay" hidden></div>
   <dialog id="finder" aria-label="搜索资产">
