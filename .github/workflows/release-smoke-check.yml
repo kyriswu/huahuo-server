@@ -187,7 +187,7 @@ jobs:
         run: |
           docker pull postgres:17.9-bookworm & pg=$!
           docker pull redis:7.4.8-bookworm & redis=$!
-          docker pull "$(cat deploy/k8s/manticore/environments/test/image.lock)" & manticore=$!
+          docker pull "$(cat infra/manticore/test-image.lock)" & manticore=$!
           npm install --global pnpm@10.15.1
           pnpm install --frozen-lockfile
           wait "$pg"

@@ -1,15 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import type { AppConfig } from '../../config/config.js';
 import { idempotent } from '../../lib/idempotency.js';
 import { resolveTraceId } from '../../lib/trace.js';
 import { maxInterpretationImageBytes } from '../image-interpretations/service.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
-import { isReadyFileDocument, prepareResourceDocument } from '../file-documents/repository.js';
 import { enqueueIntent, event, terminal } from '../tasks/model.js';
-import { agentReplyKind, chatKind, maxChatPdfBytes, maxMaterialChars, type ChatInput } from './model.js';
+import { agentReplyKind, chatKind, type ChatInput } from './model.js';
 import { ownsHuoxThread } from './agent.js';
 
 // Keep the phase on failed/reconciling runs so App can distinguish extraction from generation.
@@ -19,7 +17,7 @@ const phaseSql = `CASE WHEN t.state='succeeded' THEN 'completed'
 
 export class ChatService {
   constructor(private readonly pool: pg.Pool, private readonly secret: string,
-    private readonly claims: ResourceClaims, private readonly config: AppConfig) {}
+    private readonly claims: ResourceClaims, private readonly agentOrigin?: string) {}
 
   private authorized<T>(scope: Scope, action: (tx: pg.PoolClient) => Promise<T>, threadId?:string) {
     return transaction(this.pool, async tx => {
@@ -68,8 +66,8 @@ export class ChatService {
       return this.markDeleted(tx, scope, id);
     });
     if (pending !== undefined) return pending;
-    if (!this.config.agentBaseUrl) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
-    const owned = await ownsHuoxThread(this.config.agentBaseUrl, scope, id).catch(() => {
+    if (!this.agentOrigin) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
+    const owned = await ownsHuoxThread(this.agentOrigin, scope, id).catch(() => {
       throw new DomainError(503, 'CHAT_AGENT_UNAVAILABLE');
     });
     if (!owned) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
@@ -153,41 +151,27 @@ export class ChatService {
         if (last && !terminal(last.state)) throw new DomainError(409, 'CHAT_REPLY_IN_PROGRESS');
         const runId = randomUUID(), messageId = randomUUID();
         let fileName: string | null = null;
-        const dependencies: string[] = [];
         if (input.type !== 'text') {
           await this.claims.ensure(tx, scope, undefined, [input.resourceId],undefined,undefined,'chat');
-          const { rows: [r] } = await tx.query('SELECT file_name,mime_type,size_bytes,object_version FROM resources WHERE resource_id=$1 AND user_id=$2',
+          const { rows: [r] } = await tx.query('SELECT file_name,mime_type,size_bytes FROM resources WHERE resource_id=$1 AND user_id=$2',
             [input.resourceId, scope.userId]);
-          if (input.type === 'image') {
-            if (!/^image\/(?:jpeg|png|webp|gif)$/u.test(r.mime_type)) throw new DomainError(400, 'CHAT_IMAGE_FORMAT_UNSUPPORTED');
-            if (Number(r.size_bytes) > maxInterpretationImageBytes) throw new DomainError(413, 'CHAT_IMAGE_TOO_LARGE');
-          } else if (r.mime_type !== 'application/pdf' && r.mime_type !== 'text/plain') {
-            throw new DomainError(400, 'CHAT_FILE_FORMAT_UNSUPPORTED');
-          }
-          if (input.type === 'file' && Number(r.size_bytes) > (r.mime_type === 'application/pdf' ? maxChatPdfBytes : maxMaterialChars * 4))
-            throw new DomainError(413, 'CHAT_FILE_TOO_LARGE');
+          if (!/^image\/(?:jpeg|png|webp|gif)$/u.test(r.mime_type)) throw new DomainError(400, 'CHAT_IMAGE_FORMAT_UNSUPPORTED');
+          if (Number(r.size_bytes) > maxInterpretationImageBytes) throw new DomainError(413, 'CHAT_IMAGE_TOO_LARGE');
           fileName = r.file_name;
           await attachResource(tx, scope.userId, input.resourceId, 'chat_message', messageId);
-          if (input.type==='file') {
-            const document = await prepareResourceDocument(tx,scope,{
-              resourceId:input.resourceId,objectVersion:r.object_version,fileName:r.file_name,
-              mimeType:r.mime_type,sizeBytes:Number(r.size_bytes),
-            },this.config,true);
-            if (!isReadyFileDocument(document) && document.task_id) dependencies.push(document.task_id);
-          }
         }
         const text = input.type === 'text' ? input.text.trim() : null;
         await tx.query(`INSERT INTO chat_turns(run_id,conversation_id,user_id,message_id,assistant_id,turn_no,
-          session_id,auth_method,input_type,input_text,resource_id,file_name,attachment_task_ids)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, [
+          session_id,auth_method,input_type,input_text,resource_id,file_name)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [
           runId, conversationId, scope.userId, messageId, randomUUID(), conversation.next_turn, scope.sessionId,
-          scope.authMethod ?? 'bearer', input.type, text, input.type === 'text' ? null : input.resourceId, fileName, dependencies,
+          scope.authMethod ?? 'bearer', input.type, text, input.type === 'text' ? null : input.resourceId, fileName,
         ]);
         await tx.query(`UPDATE chat_conversations SET next_turn=next_turn+1,updated_at=clock_timestamp(),
           title=CASE WHEN next_turn=1 AND NOT title_edited THEN left($2,48) ELSE title END WHERE id=$1`, [conversationId, text ?? fileName]);
         await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts)
-          VALUES ($1,$2,$3,'generation',$4,$5,2)`, [runId,scope.userId,chatKind,dependencies.length?'waiting_external':'queued',resolveTraceId(scope.traceId)]);
-        if (!dependencies.length) await enqueueIntent(tx, runId);
+          VALUES ($1,$2,$3,'generation','queued',$4,2)`, [runId, scope.userId, chatKind, resolveTraceId(scope.traceId)]);
+        await enqueueIntent(tx, runId);
         await event(tx, runId);
         return { conversationId, runId, messageId };
       });
@@ -199,7 +183,7 @@ export class ChatService {
       if (!(await tx.query('SELECT 1 FROM chat_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE', [id, scope.userId])).rowCount)
         throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       const { rows } = await tx.query(`SELECT m.run_id,m.turn_no,m.message_id,m.assistant_id,m.input_type,m.input_text,m.resource_id,m.file_name,m.answer,t.state,t.error_code,${phaseSql} FROM chat_turns m JOIN tasks t ON t.id=m.run_id
-        WHERE conversation_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND ($3::int IS NULL OR turn_no<$3)
+        WHERE conversation_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND m.input_type IN ('text','image') AND ($3::int IS NULL OR turn_no<$3)
         ORDER BY turn_no DESC LIMIT $4`, [id, scope.userId, before, limit + 1]);
       const turns = rows.slice(0, limit).reverse();
       return { nextCursor: rows.length > limit ? turns[0]!.turn_no : null, items: turns.flatMap(row => {
@@ -216,7 +200,7 @@ export class ChatService {
     return this.authorized(scope, async tx => {
       const { rows: [row] } = await tx.query(`SELECT m.run_id AS "runId",conversation_id AS "conversationId",
         message_id AS "messageId",assistant_id AS "assistantMessageId",answer,t.state,${phaseSql},t.error_code AS "errorCode"
-        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations c ON c.id=m.conversation_id WHERE c.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL`, [id, scope.userId]);
+        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations c ON c.id=m.conversation_id WHERE c.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND m.input_type IN ('text','image')`, [id, scope.userId]);
       if (!row) throw new DomainError(404, 'CHAT_RUN_NOT_FOUND');
       return row;
     });

@@ -23,7 +23,7 @@ const ragDiff = process.argv.includes('--rag-diff');
 const ragAcceptance = process.argv.includes('--rag-acceptance');
 const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
-const MANTICORE_IMAGE=readFileSync(join(root,'deploy/k8s/manticore/environments/test/image.lock'),'utf8').trim();
+const MANTICORE_IMAGE=readFileSync(join(root,'infra/manticore/test-image.lock'),'utf8').trim();
 const MANTICORE_CONFIG='/etc/manticoresearch/huahuo-test.conf';
 const runId = randomBytes(16).toString('hex');
 const database = `huahuo_test_${runId}`;

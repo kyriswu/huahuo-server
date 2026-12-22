@@ -134,7 +134,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
  registerClientLogRoute(app,storageService,resourceClaims);
- const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config);
+ const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl);
  registerChatRoutes(app, chat);
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
  const imageLinks=new RagImageLinks(storageService);

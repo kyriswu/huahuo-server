@@ -102,7 +102,7 @@ beforeAll(async () => {
   const address = agent.address();
   if (!address || typeof address === 'string') throw Error('FIXTURE_ADDRESS_REQUIRED');
   agentOrigin = 'http://127.0.0.1:' + address.port;
-  const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'generation,extraction,maintenance', REDIS_QUEUE_URL:redis,
+  const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'generation,maintenance', REDIS_QUEUE_URL:redis,
     REDIS_CACHE_URL:process.env.REDIS_CACHE_URL, REDIS_KEY_PREFIX:'chat-' + randomUUID(),
     APP_TOKEN_SECRET:'chat-fixture'.repeat(4), APP_PUBLIC_BASE_URL:'http://api.test', HUAHUO_AGENT_BASE_URL:'http://127.0.0.1:' + address.port };
   api = await buildApiServer({config:mockOssUploadConfig(loadTestConfig('api-server', {...env, DATABASE_URL:process.env.TEST_DATABASE_API_URL}))});
@@ -152,7 +152,7 @@ async function resource(user:string,mime:string,bytes:Buffer) {
   const id = randomUUID();
   objects.set(id,bytes);
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
-    VALUES($1,$2,$3,$4,$5,$6,$7,'aliyun-oss',$8,'ready')`,[id,user,mime==='text/plain'?'附件.txt':'附件',mime,bytes.length,id,'oss-version:' + id,testOssConfig.bucket]);
+    VALUES($1,$2,$3,$4,$5,$6,$7,'aliyun-oss',$8,'ready')`,[id,user,'附件',mime,bytes.length,id,'oss-version:' + id,testOssConfig.bucket]);
   await root.query(`INSERT INTO storage_reservations(reservation_id,user_id,resource_key,requested_bytes,confirmed_bytes,status,expires_at)
     VALUES($1,$2,$3,$4,$4,'confirmed',now())`,[randomUUID(),user,'resource:'+id,bytes.length]);
   await root.query('UPDATE users SET storage_used_bytes=storage_used_bytes+$2 WHERE id=$1',[user,bytes.length]);
@@ -267,17 +267,10 @@ describe('chat', () => {
     const saved=await a.post('/api/v1/content-assets',{sourceKind:'ai_chat',title:'已保存的资产',parts:{raw:'![图](asset://'+png+')'}});
     expect(saved.statusCode,saved.body).toBe(200);
     const assetId=saved.json().data.contentAssetId;
-    const send=async(input:object)=>{
-      const res=await a.post(url,{input});
-      expect(res.statusCode,res.body).toBe(202);
-      const runId=res.json().data.runId;
-      const {rows:[turn]}=await root.query('SELECT attachment_task_ids FROM chat_turns WHERE run_id=$1',[runId]);
-      for(const dependency of turn.attachment_task_ids)await deliver(dependency,'succeeded');
-      return runId;
-    };
+    const send=async(input:object) => (await a.post(url,{input})).json().data.runId;
     await deliver(await send({type:'image',resourceId:png}),'succeeded');
-    const txt=await resource(a.user,'text/plain',Buffer.from('仅聊天引用'));
-    await deliver(await send({type:'file',resourceId:txt}),'succeeded');
+    const temporaryImage=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
+    await deliver(await send({type:'image',resourceId:temporaryImage}),'succeeded');
     const other=await a.create();
     const otherRun=(await a.post(base+'/'+other+'/messages',{input:{type:'text',text:'另一会话'}})).json().data.runId;
     await deliver(otherRun,'succeeded');
@@ -317,12 +310,12 @@ describe('chat', () => {
     expect(threads.get(a.user+'/'+other)).toBe('另一会话');
     expect((await a.get('/api/v1/content-assets/'+assetId)).json().data).toMatchObject({title:'已保存的资产',resourceRefs:[{resourceId:png}]});
     expect((await root.query('SELECT reference_count,status FROM resources WHERE resource_id=$1',[png])).rows[0]).toEqual({reference_count:'1',status:'ready'});
-    expect((await root.query('SELECT reference_count,status FROM resources WHERE resource_id=$1',[txt])).rows[0]).toEqual({reference_count:'0',status:'deleting'});
-    const storage=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[txt]);
+    expect((await root.query('SELECT reference_count,status FROM resources WHERE resource_id=$1',[temporaryImage])).rows[0]).toEqual({reference_count:'0',status:'deleting'});
+    const storage=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[temporaryImage]);
     expect(storage.rowCount).toBe(1);
     await deliver(storage.rows[0].task_id,'succeeded');
-    expect(objects.has(txt)).toBe(false);
-    expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1',[txt])).rowCount).toBe(0);
+    expect(objects.has(temporaryImage)).toBe(false);
+    expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1',[temporaryImage])).rowCount).toBe(0);
     expect(objects.get(png)).toEqual(Buffer.from('89504e470d0a1a0a','hex'));
     expect((await a.get('/api/v1/media/resources/'+png+'/playback')).statusCode).toBe(200);
     expect((await root.query('SELECT 1 FROM chat_conversations WHERE id=$1',[id])).rowCount).toBe(0);
@@ -387,55 +380,27 @@ describe('chat', () => {
     const dbCheck = await root.query("SELECT count(*) FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace");
     expect(dbCheck.rows[0].count).toBe('0');
   });
-  it('sends one interpreted image or one UTF-8 file and rejects mixed or foreign input', async () => {
-    const a = await account(), b = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';
-    const png = await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
+  it('interprets direct image messages and leaves documents to the current Agent attachment flow', async () => {
+    const a=await account(),b=await account(),thread=await a.create(),url=base+'/'+thread+'/messages';
+    const png=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
+    const txt=await resource(a.user,'text/plain',Buffer.from('测试文件正文'));
     const initialImageCalls=imageCalls;
-    const bytes = Buffer.from('测试文件正文');
-    const receipt = await uploads.admit({userId:a.user,fileName:'材料.txt',mimeType:'text/plain',sizeBytes:bytes.length,
-      storageBucket:testOssConfig.bucket,storageDriver:'aliyun-oss'},randomUUID());
-    const txt = receipt.id;
-    await uploads.save({...receipt,status:'completed',object:{bytes:bytes.length,contentType:'text/plain',etag:'fixture',
-      version:'oss-version:'+txt,uploadSessionId:txt}});
-    objects.set(txt,bytes);
-    for (const input of [{type:'text',text:123},{type:'text',text:' '},{type:'text',text:'含\0字'},
-      {type:'file',resourceId:[txt]},{type:'image',resourceId:png,text:'混合'},{type:'file',resourceId:[txt,txt]},
-      [{type:'image',resourceId:png},{type:'file',resourceId:txt}],{type:'file',resourceId:png}])
+    for(const input of [{type:'text',text:123},{type:'text',text:' '},{type:'text',text:'含\0字'},
+      {type:'file',resourceId:txt},{type:'file',resourceId:[txt]},{type:'image',resourceId:png,text:'混合'},
+      [{type:'image',resourceId:png},{type:'file',resourceId:txt}]])
       expect((await a.post(url,{input})).statusCode).toBe(400);
-    const denied = await b.post(base+'/'+await b.create()+'/messages',{input:{type:'file',resourceId:txt}});
-    expect(denied.statusCode).toBe(404);
-    for (const [type,id,expected] of [['image',png,'图中有三颗蓝莓'],['file',txt,'测试文件正文']] as const) {
-      const res = await a.post(url,{input:{type,resourceId:id}});
-      expect(res.statusCode,res.body).toBe(202);
-      const runId=res.json().data.runId;
-      if (type==='file') {
-        const {rows:[parent]}=await root.query('SELECT attachment_task_ids FROM chat_turns WHERE run_id=$1',[runId]);
-        expect(parent.attachment_task_ids).toHaveLength(1);
-        expect((await root.query('SELECT state FROM tasks WHERE id=$1',[runId])).rows[0].state).toBe('waiting_external');
-        await deliver(parent.attachment_task_ids[0],'succeeded');
-        expect((await root.query('SELECT material_text FROM chat_turns WHERE run_id=$1',[runId])).rows[0].material_text).toBeNull();
-      }
-      await deliver(runId,'succeeded');
-      expect(calls.at(-1)?.text).toContain(expected);
-      expect(calls.at(-1)?.text).not.toContain('https://');
-      const question = await a.post(url,{input:{type:'text',text:'这份材料中写了什么？'}});
-      await deliver(question.json().data.runId,'succeeded');
-      expect((await a.get('/api/v1/chat/runs/'+question.json().data.runId)).json().data.answer).toContain(expected);
-    }
+    expect((await b.post(base+'/'+await b.create()+'/messages',{input:{type:'image',resourceId:png}})).statusCode).toBe(404);
+    const res=await a.post(url,{input:{type:'image',resourceId:png}});
+    expect(res.statusCode,res.body).toBe(202);
+    await deliver(res.json().data.runId,'succeeded');
+    expect(calls.at(-1)?.text).toContain('图中有三颗蓝莓');
+    expect(calls.at(-1)?.text).not.toContain('https://');
+    const question=await a.post(url,{input:{type:'text',text:'这份材料中写了什么？'}});
+    await deliver(question.json().data.runId,'succeeded');
+    expect((await a.get('/api/v1/chat/runs/'+question.json().data.runId)).json().data.answer).toContain('图中有三颗蓝莓');
     expect(imageCalls).toBe(initialImageCalls+1);
-    expect((await root.query('SELECT reference_count FROM resources WHERE resource_id=$1',[txt])).rows[0].reference_count).toBe('1');
+    expect((await root.query('SELECT 1 FROM chat_turns WHERE resource_id=$1',[txt])).rowCount).toBe(0);
     expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[a.user])).rowCount).toBe(0);
-    const invalid = await resource(a.user,'text/plain',Buffer.from([0xff,0xff]));
-    const bad = await a.post(url,{input:{type:'file',resourceId:invalid}});
-    const badRun=bad.json().data.runId;
-    const {rows:[parent]}=await root.query('SELECT attachment_task_ids FROM chat_turns WHERE run_id=$1',[badRun]);
-    expect(parent.attachment_task_ids).toHaveLength(1);
-    // Simulate terminal failure of the shared parse task and let the scheduler repair the handoff.
-    await root.query("UPDATE tasks SET state='failed',error_code='DOCUMENT_EXTRACTION_INPUT_INVALID' WHERE id=$1",[parent.attachment_task_ids[0]]);
-    const {createTaskScheduler}=await import('../../src/apps/task-workflows.js');
-    await createTaskScheduler(schedulerPool,publisher).recover();
-    await deliver(badRun,'failed');
-    expect((await a.get('/api/v1/chat/runs/'+bad.json().data.runId)).json().data.errorCode).toBe('CHAT_FILE_UNREADABLE');
   });
   it('does not automatically repeat a dispatched turn after a truncated response', async () => {
     const a = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';

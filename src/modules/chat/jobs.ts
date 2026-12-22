@@ -2,8 +2,6 @@ import type pg from 'pg';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { createImageInterpretations } from '../image-interpretations/service.js';
 import { StorageService } from '../storage/service.js';
-import { isReadyFileDocument, type FileDocument } from '../file-documents/repository.js';
-import { readFileIntent } from '../file-documents/reader.js';
 import type { TaskEngine, Attempt } from '../tasks/engine.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
@@ -114,14 +112,7 @@ export class ChatJobs {
 
   private async prepare(a: Attempt, row: Turn, scope: Scope) {
     if (row.input_type === 'text') return row.input_text!;
-    if (row.input_type === 'file') {
-      const document=(await this.pool.query<FileDocument>(`SELECT * FROM file_documents
-        WHERE user_id=$1 AND resource_id=$2 AND object_version=$3`,[scope.userId,row.resource_id,row.object_version])).rows[0];
-      if (!isReadyFileDocument(document)) throw new DomainError(422,'CHAT_FILE_UNREADABLE');
-      const prepared=await readFileIntent(this.storage.config,document,{mode:document.char_count<=20_000?'full':'summary'});
-      return '请概括文档的主要内容和要点。仅依据以下引用材料，用中文回答。\n' +
-        JSON.stringify({source:'文档正文',name:row.file_name,content:prepared.text});
-    }
+    if (row.input_type !== 'image') throw new DomainError(400,'CHAT_ATTACHMENT_FORMAT_UNSUPPORTED');
     let prepared = row.material_text;
     let preparationError = row.material_error;
     if (prepared === null && !preparationError) {

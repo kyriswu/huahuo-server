@@ -21,7 +21,7 @@ const envelope = (fields: Parameters<typeof Type.Object>[0]) => Envelope(Type.Ob
 const nullableText = Type.Union([Type.String(),Type.Null()]);
 const runView = {runId:Id,conversationId:Id,messageId:Id,assistantMessageId:Id,state:Type.String(),phase:Type.String(),errorCode:nullableText,answer:nullableText};
 const historyInput = Type.Union([Type.Object({type:Type.Literal('text'),text:Type.String()}),
-  Type.Object({type:Type.Union([Type.Literal('image'),Type.Literal('file')]),resourceId:Id,fileName:Type.String()})]);
+  Type.Object({type:Type.Literal('image'),resourceId:Id,fileName:Type.String()})]);
 const historyItem = Type.Object({runId:Id,messageId:Id,role:Type.Union([Type.Literal('user'),Type.Literal('assistant')]),
   state:Type.String(),phase:Type.String(),errorCode:nullableText,input:Type.Optional(historyInput),text:Type.Optional(Type.String())});
 const errors = {400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,413:ErrorSchema,503:ErrorSchema};

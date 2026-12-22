@@ -4,7 +4,7 @@
 
 App 上传原件到 OSS 后提交 Resource ID。首页由资产创建或原件替换接口登记文件，聊天由 Agent 的附件准备和消息提交入口登记文件。两者使用同一账号、Resource ID 和对象版本的 `file_documents` 记录及 `file-document.parse` 任务。支持 PDF、DOCX、XLSX、PPTX、TXT、MD、CSV、HTML 和 HTM。
 
-解析结果发布到 Manticore 分片表，PostgreSQL 保存摘要、章节范围、版本及任务引用。完整正文和关键词读取方式见[共享文件解析](manticore-file-assets.md)。旧独立 URL 导入和独立文本导入入口均已退役。
+解析结果发布到 Manticore 分片表，PostgreSQL 保存摘要、章节范围、版本及任务引用。完整正文和关键词读取方式见[共享文件解析](manticore-file-assets.md)。旧独立 URL 导入、独立文本导入以及旧聊天单文件提交模式均已退役。聊天文档使用 Agent 附件入口。
 
 ## 处理节点与任务
 

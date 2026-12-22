@@ -660,4 +660,4 @@ Note索引依赖功能开关；只改outline/germination不会按raw变化重建
 
 ## 2026-12-22 · 独立导入退役
 
-文件统一通过共享 `file-document.parse` 任务处理；资产与聊天附件复用原件版本的 Manticore 分片。旧独立导入 API、文档专用查询 API、对应 Worker 任务与关键词集合退役。普通资产查询继续提供 Milvus 混合检索。Admin 删除解析试用面板及其临时 API，文档日志读取共享文件解析任务。已执行的 PostgreSQL 迁移和历史原始业务记录保留。
+文件统一通过共享 `file-document.parse` 任务处理；资产与聊天附件复用原件版本的 Manticore 分片。旧独立导入 API、文档专用查询 API、对应 Worker 任务与关键词集合退役。旧聊天消息提交接口仅保留文字与图片，文档进入现有 Agent 附件链路。普通资产查询继续提供 Milvus 混合检索。Admin 删除解析试用面板及其临时 API，文档日志读取共享文件解析任务。已执行的 PostgreSQL 迁移和历史原始业务记录保留。
