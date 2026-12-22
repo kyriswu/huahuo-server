@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { readFile, realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
@@ -118,3 +120,44 @@ describe('world ingestion tables and runtime grants', () => {
     }
   });
 });
+
+// Simulate the shared ACK login and platform inheritance only inside this run's disposable database.
+const ownedRun = /^\/huahuo_test_([0-9a-f]{32})$/.exec(new URL(process.env.TEST_DATABASE_MIGRATION_URL!).pathname)?.[1];
+it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingestion runtime rights', async () => {
+  const container = 'huahuo-test-postgres-' + ownedRun;
+  const label = (name:string) => execFileSync('docker', [
+    'inspect', '--format', '{{index .Config.Labels "huahuo.test.' + name + '"}}', container,
+  ], { encoding:'utf8' }).trim();
+  expect(label('purpose')).toBe('integration');
+  expect(label('run')).toBe(ownedRun);
+  expect(label('owner')).toBe(await realpath(process.cwd()));
+  const sql=(await readFile('scripts/release/changes/20261222-external-world/verify-db.sql','utf8')).trim().replace(/;$/, '');
+  const checkAs=(role:string, name:string)=>`SET LOCAL ROLE ${role};
+    SELECT '${name}',bool_and(ok) FROM (${sql}) checks; RESET ROLE;`;
+  const input=`BEGIN;
+    CREATE ROLE huahuo_normal NOLOGIN;
+    GRANT huahuo_worker,huahuo_scheduler,huahuo_api TO huahuo_normal;
+    GRANT huahuo_migrator TO huahuo_admin;
+    ${checkAs('huahuo_normal','shared login')}
+    ${checkAs('huahuo_admin','platform admin as runtime')}
+    GRANT SELECT ON public.world_ingest_items TO huahuo_admin;
+    ${checkAs('huahuo_normal','explicit admin read')}
+    REVOKE SELECT ON public.world_ingest_items FROM huahuo_admin;
+    GRANT UPDATE(pending_plan) ON public.world_ingest_items TO PUBLIC;
+    ${checkAs('huahuo_normal','public column grant')}
+    REVOKE UPDATE(pending_plan) ON public.world_ingest_items FROM PUBLIC;
+    REVOKE huahuo_scheduler FROM huahuo_normal;
+    ${checkAs('huahuo_normal','missing source inserts')}
+    GRANT huahuo_scheduler TO huahuo_normal;
+    GRANT UPDATE(source_key) ON public.world_ingest_items TO huahuo_normal;
+    ${checkAs('huahuo_normal','immutable source change')}
+    REVOKE UPDATE(source_key) ON public.world_ingest_items FROM huahuo_normal;
+    ${checkAs('huahuo_normal','restored')}
+    ROLLBACK;`;
+  const result=execFileSync('docker',['exec','-i',container,'psql','-XqAt','-v','ON_ERROR_STOP=1',
+    '-U','huahuo_bootstrap','-d','huahuo_test_'+ownedRun],{input,encoding:'utf8',timeout:15000});
+  expect(result.trim().split('\n')).toEqual([
+    'shared login|t','platform admin as runtime|f','explicit admin read|f','public column grant|f',
+    'missing source inserts|f','immutable source change|f','restored|t',
+  ]);
+},20000);
