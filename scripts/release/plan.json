@@ -1,22 +1,81 @@
 {
   "version": 1,
-  "id": "20261222-graph-top3-keyword1",
-  "baseRevision": "c947472c9607db5146668c04c73f01317b4a3e03",
+  "id": "20261222-readonly-diagnostics",
+  "baseRevision": "521ef98a7557192c51a1ca434636385e3325e136",
   "services": [
-    "worker"
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261222-readonly-diagnostics/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "建图任务复用现有来源、短摘、Manticore 索引和推荐存储。仅调整候选及复判，沿用原事务，不补算历史关系。"
+      "reason": "新增管理员查询接口仅读取当前业务表的指定列。独立 PostgreSQL 查询账号按测试环境授权流程准备，业务 Schema 和存量数据无变更。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "DIAGNOSTICS_ENABLED",
+        "operation": "add",
+        "roles": [
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "DIAGNOSTICS_DATABASE_URL",
+        "operation": "add",
+        "roles": [
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "DIAGNOSTICS_HARNESS_ORIGIN",
+        "operation": "add",
+        "roles": [
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "DIAGNOSTICS_SIGNING_KEY",
+        "operation": "add",
+        "roles": [
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "DIAGNOSTICS_LOKI_ORIGIN",
+        "operation": "add",
+        "roles": [
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "DIAGNOSTICS_LOKI_TOKEN",
+        "operation": "add",
+        "roles": [
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      "src/modules/diagnostics/config.ts",
+      "deploy/k8s/config/admin.env.example"
+    ],
+    "verifyFile": "scripts/release/changes/20261222-readonly-diagnostics/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +90,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 恢复短摘关键词召回并选取向量前 3 项及最多 1 项额外双路命中。深层独立最多 3 项，Jev 共享重合证据及 E 问题，D 独立通过阈值为 0.95。任务载荷、来源校验、推荐表和展示契约沿用既有格式。API、Admin、Scheduler 和 H5 无运行改动。",
-    "steps": "以已成功发布的 test 提交 c947472c 为基准，通过 Server CI 后按既有流程滚动 Worker，核对实际镜像、任务交接和认证冒烟。新的建图任务读取现有索引及来源，已有关系继续正常展示。",
-    "recovery": "发布中断时核对实际镜像和发布回执，再按现有发布路径恢复。无需数据库变更、配置修改或历史回填。"
+    "impact": "仅更新 Admin。既有用户日志下载与后台权限继续使用原契约。新的排障入口由测试环境显式启用。",
+    "steps": "核对本期真实部署基准 #439 的成功回执。完成独立 Harness 诊断服务、专用查询账号和测试配置后，沿用测试发布流程滚动 Admin。发布后运行 verify-diagnostics.mjs 逐项核对只读数据库、Harness 和 Loki。",
+    "recovery": "关闭测试 Admin 的诊断开关即可停止新增入口。查询失败只影响本次排障，不修改业务任务或数据。"
   },
   "smoke": "authenticated"
 }

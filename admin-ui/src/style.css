@@ -720,3 +720,9 @@
   :root .ant-select:not(.ant-select-sm, .ant-select-lg) { min-height: var(--input-height); }
   :root .ant-input-affix-wrapper > input.ant-input { min-height: auto; }
 }
+
+/* The launcher is available before the lazily loaded chat panel. */
+.diagnostics-launcher { position: fixed; right: var(--space-4); bottom: calc(var(--bottom-chrome) + var(--space-4)); z-index: 40; box-shadow: var(--shadow-popover); }
+@media (max-width: 640px) {
+  .diagnostics-launcher { right: var(--space-2); bottom: calc(var(--bottom-chrome) + var(--space-2)); }
+}
