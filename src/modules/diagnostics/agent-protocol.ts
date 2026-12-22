@@ -62,6 +62,8 @@ export const ReadCall = Type.Union([
       strict,
     ),
   ),
+  call('onlineSearch', Type.Object({query:Type.String({minLength:1,maxLength:180}),count:Type.Integer({minimum:1,maximum:5})},strict)),
+  call('urlFetch', Type.Object({url:Type.String({minLength:1,maxLength:1000}),offset:Type.Integer({minimum:0,maximum:500000})},strict)),
   call('readServiceLogs', Type.Object({ material, terms }, strict)),
   call(
     'searchRequests',
@@ -84,6 +86,7 @@ export interface StepRecord {
 export interface StepInput {
   draft?: string;
   codeGraph?: boolean;
+  webTools?: boolean;
   visualAnswer?: boolean;
   question: string;
   history: { question: string; answer: string }[];

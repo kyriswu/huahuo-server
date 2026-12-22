@@ -6,7 +6,7 @@ import type { AdminScope } from '../admin/service.js';
 import { retention } from './attachments.js';
 import type { InvestigationTools } from './agent-tools.js';
 import type { ReadCall, StepRecord } from './agent-protocol.js';
-import { redact } from './log-text.js';
+import { conversationUrls, redact, redactConversation } from './log-text.js';
 import type { CodePins } from './code-index.js';
 
 type Owner = Pick<AdminScope, 'adminId' | 'sessionId'>;
@@ -31,6 +31,8 @@ const progress: Record<ReadCall['tool'], string> = {
   searchCode: '正在查代码…',
   readCode: '正在读代码…',
   exploreCode: '正在核对代码关系…',
+  onlineSearch: '正在搜索公开资料…',
+  urlFetch: '正在读取网页…',
   readBusiness: '正在核对测试库…',
   queryMetadata: '正在查测试库…',
   readServiceLogs: '正在查服务日志…',
@@ -124,7 +126,7 @@ export class InvestigationThreads {
       state.turns = state.turns.slice(-47);
       state.turns.push({
         id: input.id,
-        question: redact(input.question) || '[已隐藏]',
+        question: redactConversation(input.question) || '[已隐藏]',
         progress: '正在思考…',
       });
       state.job = { id: input.id, started: Date.now(), rounds: 0, steps: [], calls: [], failures: 0 };
@@ -187,7 +189,11 @@ export class InvestigationThreads {
       let delay = 0;
       const finish = (answer: string, flow?: string[]) => {
         state.receipts = [...(state.receipts ?? []).slice(-2), { id: turn.id, steps: job.steps }];
-        turn.answer = answer.split('\n').map(redact).join('\n').trim() || '查不到。';
+        const allowedUrls = new Set([
+          ...state.turns.flatMap(t => conversationUrls(t.question + '\n' + (t.answer ?? ''))),
+          ...job.steps.filter(s => s.tool === 'onlineSearch' || s.tool === 'urlFetch').flatMap(s => conversationUrls(s.result)),
+        ]);
+        turn.answer = answer.split('\n').map(line => redactConversation(line,allowedUrls)).join('\n').trim() || '查不到。';
         const steps=flow?.map(step=>redact(step).slice(0,80)).filter(Boolean);
         if(steps&&steps.length>=2)turn.flow=steps;
         delete turn.progress;
@@ -227,6 +233,7 @@ export class InvestigationThreads {
           const decision = await this.tools.model.step(
             {
               codeGraph: true,
+              webTools: true,
               visualAnswer: true,
               question: turn.question,
               history: state.turns

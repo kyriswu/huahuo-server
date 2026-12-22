@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261222-diagnostics-codegraph-share",
-  "baseRevision": "0afd54934e828617a6264d2a7d0a5dbeb077d546",
+  "baseRevision": "48d9ba45c61e0781c8bba70bc5b2a1aeadee19f5",
   "services": [
     "admin"
   ],
@@ -33,8 +33,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "测试 Admin 按需调用后端 CodeGraph 索引并核对源码版本；排查结果采用简明对话和可复制的流程图。",
-    "steps": "先发布已兼容旧接口的 Harness 诊断进程，再单独滚动 Admin。验证真实测试库、登记日志、Loki、后端源码关系、问答及图示导出。",
+    "impact": "测试 Admin 按需调用后端 CodeGraph 索引及公开搜索和网页阅读，核对源码版本；排查结果采用简明对话和可复制的流程图。",
+    "steps": "先发布兼容旧协议的 Harness 诊断进程并核对现有公开网页服务，再单独滚动 Admin。验证测试库、登记日志、Loki、后端代码关系、公开链接阅读、问答与图示导出。",
     "recovery": "按既有流程独立回滚 Admin；旧 Harness 协议仍可使用，保留已选附件和既有对话。"
   },
   "smoke": "authenticated"

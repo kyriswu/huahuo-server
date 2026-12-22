@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readMetadata } from '../../../src/modules/diagnostics/metadata.js';
-import { redact } from '../../../src/modules/diagnostics/log-text.js';
+import { conversationUrls, redact, redactConversation } from '../../../src/modules/diagnostics/log-text.js';
 import { parseImage } from '../../../src/modules/diagnostics/agent-protocol.js';
 import { InvestigationTools } from '../../../src/modules/diagnostics/agent-tools.js';
 import type { DiagnosticService } from '../../../src/modules/diagnostics/service.js';
@@ -188,4 +188,27 @@ it('pins a private CodeGraph revision, follows relations and reads earlier snaps
   expect(global).toContain('server@bbbbbbbbbbbb');
   expect(reads.some(key=>key.includes('/app/'))).toBe(false);
   expect(reads.some(key=>key.includes('/harness/'))).toBe(false);
+});
+
+it('keeps public conversation links while suppressing sensitive URLs and unverified citations', () => {
+  const publicUrl = 'https://example.com/docs?q=HTTP+400';
+  expect(redactConversation('帮我看 ' + publicUrl + '。')).toContain(publicUrl);
+  const question = 'https://test-api.hzkeyouxiang.cn/admin https://example.com?token=private https://user:pw@example.com/path';
+  expect(redactConversation(question)).not.toContain('https://');
+  expect(redact('日志 URL=' + publicUrl)).not.toContain(publicUrl);
+  const allowed = new Set(conversationUrls('公开资料：' + publicUrl));
+  const answer = redactConversation('[官方文档](' + publicUrl + ') 和 https://example.com/unknown',allowed);
+  expect(answer).toContain('[官方文档](' + publicUrl + ')');
+  expect(answer).not.toContain('https://example.com/unknown');
+});
+
+it('dispatches public reads through Harness and keeps private records out of the request', async () => {
+  const web = vi.fn().mockResolvedValue('公开来源 https://example.com/docs，文档提到 HTTP 400。');
+  const model = { web, step:vi.fn(), image:vi.fn() };
+  const tools = new InvestigationTools({} as DiagnosticService,{} as CodeIndex,model);
+  const scope = {} as AdminScope, signal = AbortSignal.timeout(3000);
+  expect(await tools.execute({tool:'onlineSearch',args:{query:'HTTP 400 RFC',count:3}},scope,[],'',signal)).toContain('https://example.com/docs');
+  await tools.execute({tool:'onlineSearch',args:{query:'token=fixture',count:2}},scope,[],'',signal);
+  await tools.execute({tool:'urlFetch',args:{url:'https://example.com/?token=fixture',offset:0}},scope,[],'',signal);
+  expect(web).toHaveBeenCalledTimes(1);
 });

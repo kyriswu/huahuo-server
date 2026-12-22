@@ -5,7 +5,8 @@ import type { CodeIndex, CodePins } from './code-index.js';
 import type { HarnessComposer } from './remote.js';
 import type { DiagnosticService } from './service.js';
 import type { LogReferenceHint } from './database.js';
-import { fields, redact } from './log-text.js';
+import { fields, redact, redactConversation } from './log-text.js';
+import { publicSearchQuery, publicWebUrl } from './public-web-safety.js';
 import { readEvidence } from './search.js';
 import { DomainError } from '../../lib/domain-error.js';
 
@@ -13,7 +14,7 @@ export class InvestigationTools {
   constructor(
     private readonly service: DiagnosticService,
     private readonly code: CodeIndex,
-    readonly model: Pick<HarnessComposer, 'step' | 'image'>,
+    readonly model: Pick<HarnessComposer, 'step' | 'image'> & Partial<Pick<HarnessComposer,'web'>>,
   ) {}
   private async referencedLog(
     hint: LogReferenceHint,
@@ -68,6 +69,14 @@ export class InvestigationTools {
     if (call.tool === 'exploreCode') {
       const {repo,symbol,pathPrefix,direction,snapshot}=call.args;
       return this.code.explore(repo,symbol,pathPrefix,direction,codePins,signal,snapshot);
+    }
+    if (call.tool === 'onlineSearch' || call.tool === 'urlFetch') {
+      if (!this.model.web) return '公开网页查询暂未配置。';
+      const valid = call.tool === 'onlineSearch'
+        ? publicSearchQuery(call.args.query) && redact(call.args.query) === call.args.query
+        : publicWebUrl(call.args.url);
+      if (!valid) return '该输入可能含有内部或私密信息，未发送至公开网页服务。';
+      return redactConversation(await this.model.web(call,signal));
     }
     if (call.tool === 'searchRequests')
       return (
