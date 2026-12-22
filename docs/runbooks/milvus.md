@@ -27,7 +27,7 @@
 ## 实现与数据边界
 
 - lib/document-processing/structure 独立生成正文 TOC 与临时章节范围；临时章节不是业务实体。
-- modules/kb/split 按索引模式保留 UTF-16 原文范围。资产每段最多 500 码点、目标重叠 50 码点。独立导入的资料每段最多 2000 码点、零重叠。
+- modules/kb/split 按索引模式保留 UTF-16 原文范围。资产新构建每段最多 800 码点、目标重叠 50 码点。独立导入的资料每段最多 2000 码点、零重叠。
 - lib/rag-indexing/index 与 lib/search-index/keyword-indexing 负责已准备记录的批次写入。
 - modules/kb/profile 按业务来源固定存储目标、模型与构建快照。modules/kb/jobs、ingestion、rag/jobs、text-ingestion/jobs 负责各自授权、租约、发布和清理。
 - PostgreSQL 保存正文身份、修订、构建、范围、哈希、点ID与状态；向量写 Milvus。非文件资产正文由 PostgreSQL 保存。共享文件正文由 Manticore 保存，PG 记录摘要及版本引用。原生 BM25 文档集合另存其索引文本。

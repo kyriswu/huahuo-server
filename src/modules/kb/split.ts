@@ -2,7 +2,11 @@ import { digest } from '../../lib/crypto.js';
 import { analyzeDocumentStructure } from '../../lib/document-processing/structure.js';
 import type { DocumentStructure, TokenCounter } from '../../lib/document-processing/types.js';
 
-import type { IndexMode } from './types.js';
+import type { IndexMode, KbSnapshot } from './types.js';
+
+export function knowledgeChunkRules(mode: IndexMode): KbSnapshot['rules'] {
+  return {maxChars:mode==='hybrid'?800:2000,overlapChars:mode==='hybrid'?50:0,version:'paragraph-sections'};
+}
 
 export interface KbDraft {
   ordinal: number; start: number; end: number; coreStart: number; coreEnd: number;
@@ -41,9 +45,10 @@ export function embeddingText(content: string, headings: string[]): string {
 /** Both modes preserve original UTF-16 positions. Keyword never receives a tokenizer. */
 export async function splitKnowledgeContent(content: string, mode: IndexMode, options: {
   format?:'text'|'markdown'; structure?:DocumentStructure; tokenizer?:TokenCounter; signal?:AbortSignal;
+  rules?: KbSnapshot['rules'];
 } = {}): Promise<{chunks:KbDraft[];structure?:DocumentStructure}> {
   options.signal?.throwIfAborted();
-  const max=mode==='hybrid'?500:2000;
+  const {maxChars:max,overlapChars}=options.rules??knowledgeChunkRules(mode);
   const structure=mode==='hybrid' ? options.structure ?? await analyzeDocumentStructure(content,{format:options.format??'markdown'}) : undefined;
   const ranges=structure?.toc.length ? structure.ranges : paragraphs(content,0,content.length);
   const chunks:KbDraft[]=[];
@@ -61,7 +66,7 @@ export async function splitKnowledgeContent(content: string, mode: IndexMode, op
       let start=cursor;
       if(mode==='hybrid'&&previous&&previous.coreEnd===cursor&&previous.coreStart>=range.sourceStart){
         const overlap=boundaries(content,previous.coreStart,cursor);
-        start=overlap[Math.max(0,overlap.length-1-50)]!;
+        start=overlap[Math.max(0,overlap.length-1-overlapChars)]!;
       }
       const points=boundaries(content,start,range.sourceEnd,max);
       let end=cut(content,cursor,points[Math.min(max,points.length-1)]!,range.sourceEnd);

@@ -39,7 +39,7 @@ export async function repairKbSource(pool:pg.Pool,config:AppConfig,source:KbSour
     });
     const tokenizer=initial.snapshot.mode==='hybrid'?await kbTokenizer(initial.snapshot):undefined;
     const {chunks}=await splitKnowledgeContent(canonical.content,initial.snapshot.mode,
-      {format:canonical.format,signal,...(tokenizer?{tokenizer}:{})});
+      {format:canonical.format,signal,rules:initial.snapshot.rules,...(tokenizer?{tokenizer}:{})});
     const plan=identifyChunks(initial,chunks);
     const persisted=await persistedPlanState(pool,source.type,initial.id);
     if(!persisted?.planned||persisted.chunk_count!==plan.length||persisted.total!==plan.length||persisted.ready!==plan.length
