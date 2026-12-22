@@ -67,14 +67,14 @@ export function registerDiagnosticRoutes(app: FastifyInstance, guard: AdminRoute
     }, async (req, reply) => {
       const { scope, signal } = admitted.get(req)!;
       if (!Buffer.isBuffer(req.body)) throw new DomainError(400, 'DIAGNOSTICS_ARCHIVE_INVALID');
-      const result = await service!.attach(scope, req.body, signal);
+      const result = await service!.attach(scope, req.body, signal, req.headers['x-log-format'] === 'text' ? 'text' : 'jsonl');
       await recheck(req, scope);
       signal.throwIfAborted();
       req.log.info({ event: 'diagnostics.attachment.read', adminId: scope.adminId }, 'Diagnostic attachment read');
       return reply.header('Cache-Control', 'private, no-store').send(success(result, req.id));
     });
     router.post<{ Body: DiagnosticTurn }>(root + '/turn', {
-      onRequest: preflight, bodyLimit: 8192, schema: {
+      onRequest: preflight, bodyLimit: 64 * 1024, schema: {
         querystring: Type.Object({}, Strict), body: DiagnosticTurn, response: { 200: Envelope(DiagnosticResult), ...errors },
       },
     }, async (req, reply) => {

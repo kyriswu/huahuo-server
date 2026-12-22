@@ -17,7 +17,13 @@ export interface PlanInput { question: string; previous: DiagnosticScenario; clu
 export interface ReportInput extends Plan {
   finding: Finding; resource: ResourceState; clientIssue: ClientIssue; loki: LokiState; truncated: boolean;
 }
+export interface SearchInput { question: string; history: { question: string; answer: string }[] }
+export interface ChatInput extends SearchInput { facts: string[] }
 export interface DiagnosticComposer {
+  search(data: SearchInput, signal: AbortSignal): Promise<string[][]>;
+  chat(data: ChatInput, signal: AbortSignal): Promise<string>;
+}
+interface LegacyComposer {
   plan(data: PlanInput, signal: AbortSignal): Promise<Plan>;
   report(data: ReportInput, signal: AbortSignal): Promise<DiagnosticReport>;
 }
@@ -54,10 +60,10 @@ const focuses = ['status', 'cause', 'advice', 'evidence', 'reply', 'action'];
 const confidence = ['confirmed', 'partial', 'needs-info'];
 const isOneOf = (value: unknown, allowed: readonly string[]): value is string => typeof value === 'string' && allowed.includes(value);
 
-export class HarnessComposer implements DiagnosticComposer {
+export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
   constructor(private readonly settings: DiagnosticSettings, private readonly request = fetch) {}
 
-  private async send(route: 'plan' | 'report', payload: unknown, signal: AbortSignal) {
+  private async send(route: 'plan' | 'report' | 'chat' | 'search', payload: unknown, signal: AbortSignal) {
     const path = '/v1/diagnostics/' + route;
     const body = JSON.stringify(payload);
     const timestamp = String(Date.now()), nonce = randomBytes(16).toString('hex');
@@ -66,7 +72,7 @@ export class HarnessComposer implements DiagnosticComposer {
       .update(['POST', path, environment, timestamp, nonce, createHash('sha256').update(body).digest('hex')].join('\n')).digest('hex');
     try {
       return await readJsonResponse(await this.request(harnessOrigin + path, {
-        method: 'POST', body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(9000)]),
+        method: 'POST', body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(route === 'chat' ? 25_000 : 9000)]),
         headers: {
           'Content-Type': 'application/json', 'x-diagnostics-environment': environment,
           'x-diagnostics-timestamp': timestamp, 'x-diagnostics-nonce': nonce, 'x-diagnostics-signature': signature,
@@ -75,6 +81,21 @@ export class HarnessComposer implements DiagnosticComposer {
     } catch {
       throw new DomainError(503, 'DIAGNOSTICS_HARNESS_UNAVAILABLE');
     }
+  }
+
+  async search(payload: SearchInput, signal: AbortSignal): Promise<string[][]> {
+    const result = object(await this.send('search', payload, signal));
+    const groups = result?.groups;
+    if (!Array.isArray(groups) || groups.length > 4 || !groups.every(group => Array.isArray(group) && group.length > 0 &&
+        group.length <= 8 && group.every(s => typeof s === 'string' && s.length >= 2 && s.length <= 80))) return [];
+    return groups as string[][];
+  }
+
+  async chat(payload: ChatInput, signal: AbortSignal): Promise<string> {
+    const result = object(await this.send('chat', payload, signal));
+    if (!result || typeof result.answer !== 'string' || !result.answer.trim() || result.answer.length > 1800)
+      throw new DomainError(503, 'DIAGNOSTICS_HARNESS_INVALID');
+    return result.answer;
   }
 
   async plan(payload: PlanInput, signal: AbortSignal): Promise<Plan> {

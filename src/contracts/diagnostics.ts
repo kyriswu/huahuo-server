@@ -10,7 +10,10 @@ const uuid = Type.String({ format: 'uuid' });
 export const DiagnosticTurn = Type.Object({
   logId: Type.Optional(uuid),
   attachmentId: Type.Optional(uuid),
-  question: Type.String({ maxLength: 500 }),
+  question: Type.String({ minLength: 1, maxLength: 1500 }),
+  history: Type.Optional(Type.Array(Type.Object({
+    question: Type.String({ maxLength: 1500 }), answer: Type.String({ maxLength: 1500 }),
+  }, strict), { maxItems: 4 })),
   previous: Type.Optional(DiagnosticScenario),
   choice: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
 }, strict);
@@ -39,6 +42,7 @@ export type DiagnosticReport = Static<typeof Report>;
 export const DiagnosticResult = Type.Object({
   environment: Type.Union([Type.Literal('test'), Type.Literal('production')]),
   scenario: DiagnosticScenario,
+  answer: Type.String(),
   report: Report,
   choices: Type.Array(Choice, { maxItems: 12 }),
   selectedChoice: Type.Optional(Type.String()),

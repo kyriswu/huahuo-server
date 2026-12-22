@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../../../../dist/config/config.js';
 import { diagnosticSettings } from '../../../../dist/modules/diagnostics/config.js';
-import { assertReadOnlyConnection, diagnosticPool } from '../../../../dist/modules/diagnostics/database.js';
+import { assertReadOnlyConnection, diagnosticPool, PostgresBusinessReader } from '../../../../dist/modules/diagnostics/database.js';
 import { HarnessComposer } from '../../../../dist/modules/diagnostics/remote.js';
 import { LokiReader } from '../../../../dist/modules/diagnostics/loki.js';
 
@@ -27,11 +27,12 @@ try {
   console.log('DIAGNOSTICS_READONLY_DB_OK');
   const signal = AbortSignal.timeout(15_000);
   const composer = new HarnessComposer(settings);
-  const planned = await composer.plan({ question: '文档解析', previous: 'unknown', clues: ['document'] }, signal);
-  assert.equal(planned.scenario, 'document');
-  const report = await composer.report({ ...planned, finding: 'no-match', resource: 'unknown', clientIssue: 'none',
-    loki: 'unscoped', truncated: false }, signal);
-  assert.equal(report.confidence, 'needs-info');
+  const answer = await composer.chat({question:'日志里何时断开', history:[], facts:[]}, signal);
+  assert.equal(answer, '现有记录里查不到。');
+  const reader = new PostgresBusinessReader(pool, settings.databaseUrl);
+  const missingUser = randomUUID(), now = Date.now();
+  assert.deepEqual(await reader.registeredCopies({userId:missingUser,logDate:new Date(now).toISOString().slice(0,10)}, 1, signal), []);
+  assert.deepEqual(await reader.tasksByTrace(missingUser, now-30_000, now, [randomUUID()], signal), []);
   console.log('DIAGNOSTICS_HARNESS_OK');
   const nonexistent = randomUUID();
   const log = await new LokiReader(settings).related({ id: nonexistent, resourceId: null, assetId: null, taskId: nonexistent,
