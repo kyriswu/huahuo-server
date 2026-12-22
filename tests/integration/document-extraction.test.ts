@@ -1138,7 +1138,12 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await redis.get(legacyCounter)).toBe('1000000000');
    const snapshot=await graph();
    expect(snapshot.nodes).toHaveLength(4);
-   expect(snapshot.edges).toHaveLength(2);
+   // The fixture reviewer selects deep-only relationships. The overview
+   // exposes a deep edge only when both endpoints are still uncovered.
+   expect(snapshot.edges).toHaveLength(1);
+   expect(snapshot.edges[0]).toMatchObject({displayPriority:1});
+   expect((await root.query(`SELECT least(src,dst),greatest(src,dst)
+     FROM asset_graph_recommendations WHERE user_id=$1 GROUP BY 1,2`,[s.scope.userId])).rowCount).toBe(2);
    if(process.env.TEST_GRAPH_EXPORT==='1'){
     await writeFile('.local/asset-graph-window.json',JSON.stringify(snapshot));
     await writeFile('.local/asset-graph-focus.json',JSON.stringify(await graph(a.contentAssetId)));
