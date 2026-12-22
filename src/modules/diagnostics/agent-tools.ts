@@ -1,7 +1,7 @@
 import type { AdminScope } from '../admin/service.js';
 import type { InvestigationSource } from '../../contracts/investigation.js';
 import type { ReadCall } from './agent-protocol.js';
-import type { CodeIndex } from './code-index.js';
+import type { CodeIndex, CodePins } from './code-index.js';
 import type { HarnessComposer } from './remote.js';
 import type { DiagnosticService } from './service.js';
 import type { LogReferenceHint } from './database.js';
@@ -58,12 +58,17 @@ export class InvestigationTools {
     sources: InvestigationSource[],
     question: string,
     signal: AbortSignal,
+    codePins: CodePins = {},
   ): Promise<string> {
     if (call.tool === 'searchCode') {
-      const { repo, term, pathPrefix, offset } = call.args;
-      return this.code.search(repo, term, pathPrefix, offset);
+      const { repo, term, pathPrefix, offset,snapshot } = call.args;
+      return this.code.search(repo, term, pathPrefix, offset, codePins, signal,snapshot);
     }
-    if (call.tool === 'readCode') return this.code.read(call.args.repo, call.args.path, call.args.line);
+    if (call.tool === 'readCode') return this.code.read(call.args.repo, call.args.path, call.args.line, codePins, signal,call.args.snapshot);
+    if (call.tool === 'exploreCode') {
+      const {repo,symbol,pathPrefix,direction,snapshot}=call.args;
+      return this.code.explore(repo,symbol,pathPrefix,direction,codePins,signal,snapshot);
+    }
     if (call.tool === 'searchRequests')
       return (
         (await this.service.monitor.countRequests?.(call.args.route, call.args.status, call.args.at, signal)) ??

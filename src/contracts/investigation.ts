@@ -29,6 +29,7 @@ export const ThreadView = Type.Object(
           id: uuid,
           question: Type.String(),
           answer: Type.Optional(Type.String()),
+          flow: Type.Optional(Type.Array(Type.String({minLength:1,maxLength:80}),{minItems:2,maxItems:5})),
           progress: Type.Optional(Type.String()),
         },
         strict,

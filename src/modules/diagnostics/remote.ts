@@ -85,7 +85,14 @@ export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
   }
 
   async step(payload: StepInput, signal:AbortSignal) {
-    return readDecision(await this.send('step',payload,signal));
+    try { return readDecision(await this.send('step',payload,signal)); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (!payload.codeGraph && !payload.visualAnswer) throw error;
+      const { codeGraph, visualAnswer, ...legacy } = payload;
+      void codeGraph; void visualAnswer;
+      return readDecision(await this.send('step',legacy,signal));
+    }
   }
   async image(data:string,mime:'image/png'|'image/jpeg',focus:string,signal:AbortSignal) {
     try {

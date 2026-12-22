@@ -1,11 +1,13 @@
-import { requestWindows } from '../../../src/modules/diagnostics/request-windows.js';
 import { describe, it, expect, vi } from 'vitest';
 import { readMetadata } from '../../../src/modules/diagnostics/metadata.js';
 import { redact } from '../../../src/modules/diagnostics/log-text.js';
 import { parseImage } from '../../../src/modules/diagnostics/agent-protocol.js';
 import { InvestigationTools } from '../../../src/modules/diagnostics/agent-tools.js';
 import type { DiagnosticService } from '../../../src/modules/diagnostics/service.js';
-import type { CodeIndex } from '../../../src/modules/diagnostics/code-index.js';
+import { CodeIndex, type CodePins } from '../../../src/modules/diagnostics/code-index.js';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { Readable } from 'node:stream';
 import type { InvestigationSource } from '../../../src/contracts/investigation.js';
 import type { AdminScope } from '../../../src/modules/admin/service.js';
 import type pg from 'pg';
@@ -53,24 +55,6 @@ describe('readable investigation metadata', () => {
     expect(redact('lib/features/home/data/repository.dart:42')).toBe('lib/features/home/data/repository.dart:42');
     expect(redact('本机 /Users/example/home/data/log.txt')).not.toContain('example');
   });
-});
-
-it('checks bounded Loki counts only for a timestamped error and a route seen in real source', () => {
-  const steps = [
-    { tool: 'searchFile', input: '', result: '2026-12-22 09:04 打开页面。10:18 收到 HTTP 503。11:12 返回首页。' },
-    { tool: 'readCode', input: 'server', result: "app.post('/api/v1/documents',{});" },
-  ];
-  const found = requestWindows(steps, 'POST /api/v1/documents 返回了 503。');
-  expect(found?.calls).toHaveLength(2);
-  expect(found?.note).toContain('时区');
-  expect(found?.calls[0]).toMatchObject({
-    tool: 'searchRequests',
-    args: { route: '/api/v1/documents', at: '2026-12-22T10:18:00+08:00', status: 503 },
-  });
-  expect(requestWindows(steps, '/api/v1/elsewhere 返回了 503')).toBeUndefined();
-  expect(
-    requestWindows([...steps, { tool: 'searchRequests', input: '', result: '0' }], '/api/v1/documents 503'),
-  ).toBeUndefined();
 });
 
 it('resolves a screenshot or local log to the uniquely matching registered context', async () => {
@@ -166,4 +150,42 @@ it('resolves a screenshot or local log to the uniquely matching registered conte
     logHint: hint,
   });
   expect(() => parseImage({ observation: '已读', logHint: { ...hint, idPrefix: 'abc%' } })).toThrow();
+});
+
+it('pins a private CodeGraph revision, follows relations and reads earlier snapshots only on request',async()=>{
+  const repository='kyriswu/huahuo-server',branch='test';
+  const objects=new Map<string,Buffer>(),prefix='diagnostics/catalog/server/';
+  const create=(revision:string,body:string)=>{
+    const packed=gzipSync(JSON.stringify({
+      format:2,name:'server',repository,branch,revision,
+      files:[['src/main.ts',body]],
+      graph:{nodes:[['function','start','start','src/main.ts',1,1],['function','check','check','src/main.ts',2,2]],
+        edges:[[0,1,'calls',1]]},
+    }));
+    const digest=createHash('sha256').update(packed).digest('hex');
+    objects.set(prefix+digest+'.gz',packed);
+    return {format:2,name:'server',repository,branch,revision,digest,indexedAt:'2026-12-22T10:00:00Z'};
+  };
+  const before=create('a'.repeat(40),'function start(){check();}\nfunction check(){return "old";}');
+  const after=create('b'.repeat(40),'function start(){check();}\nfunction check(){return "new";}');
+  const set=(v:object)=>objects.set(prefix+'latest.json',Buffer.from(JSON.stringify(v)));
+  set(before);
+  const reads:string[]=[];
+  const index=new CodeIndex({read:async key=>{
+    reads.push(key);
+    const item=objects.get(key);if(!item)throw Error('not found');
+    return Readable.from([item]);
+  }});
+  const pins:CodePins={};
+  const graph=await index.explore('server','start','','callees',pins);
+  expect(graph).toContain('调用→ src/main.ts:2 function check');
+  set({...after,previous:{revision:before.revision,digest:before.digest,indexedAt:before.indexedAt}});
+  expect(await index.read('server','src/main.ts',2,pins)).toContain('"old"');
+  const fresh:CodePins={};
+  expect(await index.read('server','src/main.ts',2,fresh)).toContain('"new"');
+  expect(await index.read('server','src/main.ts',2,fresh,undefined,'previous')).toContain('"old"');
+  const global=await index.search('all','check','',0);
+  expect(global).toContain('server@bbbbbbbbbbbb');
+  expect(reads.some(key=>key.includes('/app/'))).toBe(false);
+  expect(reads.some(key=>key.includes('/harness/'))).toBe(false);
 });

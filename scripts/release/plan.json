@@ -1,26 +1,23 @@
 {
   "version": 1,
-  "id": "20261222-creative-asset-chat-images",
-  "baseRevision": "48d9ba45c61e0781c8bba70bc5b2a1aeadee19f5",
+  "id": "20261222-diagnostics-codegraph-share",
+  "baseRevision": "0afd54934e828617a6264d2a7d0a5dbeb077d546",
   "services": [
-    "api-server"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "读取现有自由创作原文与已归属的图片资源。无需迁移或回填。"
+      "reason": "排障通过现有只读工具查询测试库、Loki 和私有源码索引，沿用原有对话存储，无业务数据写入、数据库迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
     "reviewedFiles": [
-      "src/modules/content-assets/service.ts",
-      "src/modules/content-assets/internal-routes.ts",
-      "src/modules/ai-templates/asset-source.ts",
-      "src/apps/api-server.ts"
+      "src/modules/diagnostics/config.ts"
     ]
   },
   "dependencies": [],
@@ -36,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅内部资产读取新增自由创作图文内容，原文本回执及外部 App 契约兼容。原图由现有 OSS 解析签名能力提供，无新任务载荷。",
-    "steps": "先发布支持图文回执的 Agent，再滚动 API，验证纯图和混排的真实问答。",
-    "recovery": "如有异常按实际成功镜像恢复 API，保留现有资产及聊天数据。"
+    "impact": "测试 Admin 按需调用后端 CodeGraph 索引并核对源码版本；排查结果采用简明对话和可复制的流程图。",
+    "steps": "先发布已兼容旧接口的 Harness 诊断进程，再单独滚动 Admin。验证真实测试库、登记日志、Loki、后端源码关系、问答及图示导出。",
+    "recovery": "按既有流程独立回滚 Admin；旧 Harness 协议仍可使用，保留已选附件和既有对话。"
   },
   "smoke": "authenticated"
 }

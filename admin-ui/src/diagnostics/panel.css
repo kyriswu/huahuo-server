@@ -26,6 +26,12 @@
 }
 
 .diagnostics-answer { white-space: normal; line-height: 1.65; }
+.diagnostics-flow { list-style: none; padding: 0; margin: 12px 0; }
+.diagnostics-flow li { position: relative; background: var(--primary-soft); color: var(--primary-hover); border: 1px solid #e9d8cb; border-radius: 8px; padding: 9px 12px; font-size: 13px; }
+.diagnostics-flow li:not(:last-child) { margin-bottom: 20px; }
+.diagnostics-flow li:not(:last-child)::after { content: '↓'; position: absolute; top: 100%; left: 50%; transform: translateX(-50%); color: var(--primary); }
+.diagnostics-share { display: flex; align-items: center; gap: var(--space-1); color: var(--text-secondary); font-size: 12px; margin-top: 8px; }
+.diagnostics-share .ant-btn { color: var(--text-secondary); }
 .diagnostics-answer > :first-child { margin-top: 0; }
 .diagnostics-answer > :last-child { margin-bottom: 0; }
 .diagnostics-answer p { margin-block: 0.55em; }

@@ -1,7 +1,9 @@
 import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 const strict = { additionalProperties: false } as const;
-const repo = Type.Union([Type.Literal('app'), Type.Literal('server')]);
+const repo = Type.Union([Type.Literal('app'), Type.Literal('server'), Type.Literal('agent'), Type.Literal('auth'),
+  Type.Literal('doc-parse'), Type.Literal('funasr'), Type.Literal('monitor'), Type.Literal('parse'), Type.Literal('harness')]);
+const snapshot=Type.Optional(Type.Union([Type.Literal('latest'),Type.Literal('previous')]));
 const word = Type.String({ minLength: 1, maxLength: 120 }),
   path = Type.String({ maxLength: 260 });
 const material = Type.Integer({ minimum: 1, maximum: 12 }),
@@ -11,9 +13,13 @@ const call = <N extends string, P extends ReturnType<typeof Type.Object>>(tool: 
 export const ReadCall = Type.Union([
   call(
     'searchCode',
-    Type.Object({ repo, term: word, pathPrefix: path, offset: Type.Integer({ minimum: 0, maximum: 300 }) }, strict),
+    Type.Object({ repo:Type.Union([repo,Type.Literal('all')]), term: word, pathPrefix: path, offset: Type.Integer({ minimum: 0, maximum: 300 }),snapshot }, strict),
   ),
-  call('readCode', Type.Object({ repo, path, line: Type.Integer({ minimum: 1, maximum: 100000 }) }, strict)),
+  call('readCode', Type.Object({ repo, path, line: Type.Integer({ minimum: 1, maximum: 100000 }),snapshot }, strict)),
+  call('exploreCode',Type.Object({
+    repo,symbol:word,pathPrefix:path,snapshot,
+    direction:Type.Union([Type.Literal('both'),Type.Literal('callers'),Type.Literal('callees'),Type.Literal('references')]),
+  },strict)),
   call(
     'searchFile',
     Type.Object(
@@ -77,6 +83,8 @@ export interface StepRecord {
 }
 export interface StepInput {
   draft?: string;
+  codeGraph?: boolean;
+  visualAnswer?: boolean;
   question: string;
   history: { question: string; answer: string }[];
   materials: string[];
@@ -84,7 +92,8 @@ export interface StepInput {
   finishOnly: boolean;
 }
 const decision = Type.Union([
-  Type.Object({ answer: Type.String({ minLength: 1, maxLength: 3500 }) }, strict),
+  Type.Object({ answer: Type.String({ minLength: 1, maxLength: 3500 }),
+    flow:Type.Optional(Type.Array(Type.String({minLength:1,maxLength:80}),{minItems:2,maxItems:5})) }, strict),
   Type.Object({ calls: Type.Array(ReadCall, { minItems: 1, maxItems: 3 }) }, strict),
 ]);
 export function readDecision(raw: unknown) {

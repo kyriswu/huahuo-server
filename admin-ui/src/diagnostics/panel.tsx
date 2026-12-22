@@ -7,6 +7,7 @@ import type { InvestigationSource, ThreadView } from '../../../src/contracts/inv
 import { Icon } from '../icons';
 import { AdminApiError, adminRequest } from '../session';
 import type { DockPosition } from './launcher';
+import { copyDiagnosticShare } from './share-image';
 import './panel.css';
 
 interface Props {
@@ -18,6 +19,27 @@ interface Props {
   onSessionExpired: () => void;
 }
 const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true }).disable(['link', 'image', 'autolink']);
+function DiagnosticAnswer({answer,flow}:{answer:string;flow?:string[]}) {
+  const [sharing,setSharing]=useState(false),[notice,setNotice]=useState('');
+  return (
+    <div className="diagnostics-answer">
+      <div dangerouslySetInnerHTML={{__html:markdown.render(answer)}} />
+      {!!flow?.length&&<ol className="diagnostics-flow" aria-label="排查流程">
+        {flow.map((step,i)=><li key={i}>{step}</li>)}
+      </ol>}
+      <div className="diagnostics-share">
+        <Button type="text" size="small" icon={<Icon name="copy" size={14}/>} disabled={sharing}
+          onClick={async()=>{
+            setSharing(true);
+            try {setNotice(await copyDiagnosticShare(answer,flow));}
+            catch {setNotice('暂时无法生成图示');}
+            finally {setSharing(false);}
+          }}>复制图示</Button>
+        {notice&&<span role="status">{notice}</span>}
+      </div>
+    </div>
+  );
+}
 const blank: ThreadView = { sources: [], turns: [] };
 const roles = {
   user: {
@@ -244,7 +266,7 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
       key: 'a' + t.id,
       role: 'ai',
       content: t.answer ? (
-        <div className="diagnostics-answer" dangerouslySetInnerHTML={{ __html: markdown.render(t.answer) }} />
+        <DiagnosticAnswer answer={t.answer} flow={t.flow} />
       ) : (
         (t.progress ?? '正在查…')
       ),
