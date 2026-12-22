@@ -34,9 +34,10 @@ SELECT 'world_runtime_grants',
   AND NOT has_table_privilege('huahuo_api','public.world_changes','DELETE')
   AND NOT has_any_column_privilege('huahuo_api','public.world_ingest_items','SELECT,INSERT,UPDATE')
   -- On test the platform administrator inherits the migrator role. The app
-  -- connects as huahuo_normal. Keep effective denials for dedicated logins.
+  -- connects as huahuo_normal. Its separate migration verification runs as
+  -- huahuo_migrator. Dedicated application logins still require effective denials.
   AND (NOT has_any_column_privilege('huahuo_admin','public.world_ingest_items','SELECT,INSERT,UPDATE')
-       OR (current_user='huahuo_normal'
+       OR (current_user IN ('huahuo_normal','huahuo_migrator')
            AND pg_has_role('huahuo_admin','huahuo_migrator','USAGE')))
 UNION ALL
 SELECT 'world_no_admin_or_public_grants', NOT EXISTS (
