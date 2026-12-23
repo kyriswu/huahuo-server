@@ -7,6 +7,8 @@ import { createRelatedList } from './related-list.js';
 import { createSearchViewport } from './search-viewport.js';
 import { createOverviewLayout } from './layout.js';
 import { createLargeCanvas, prepareLayout, smallTopology } from './large-canvas.js';
+import { createFlatCanvas } from './flat-canvas.js';
+import { prepareFlatLayout } from './flat-layout.js';
 
 const { document, clearTimeout, setTimeout, URL } = globalThis;
 const stylesheetUrl = new URL('./component.css', import.meta.url).href;
@@ -83,6 +85,24 @@ export function createAssetGraphView(container, {
   }
   const selection = element('selection'), fit = element('fit'), guide = element('guide');
   const reveal = element('reveal'), browseButton = element('browse'), browseExit = element('browse-exit');
+  const projection = element('projection'), plane = element('plane'), globe = element('globe');
+  const growth = element('growth');
+  let preferFlat = false, switchTo, cancelFlat;
+  const preparedFlats = new WeakMap();
+  const removed = new Set();
+  function showProjection(flat) {
+    root.classList.toggle('planar', flat);
+    plane.setAttribute('aria-pressed', String(flat));
+    globe.setAttribute('aria-pressed', String(!flat));
+    growth.hidden = !flat;
+    browseButton.hidden = flat;
+  }
+  plane.onclick = () => switchTo?.(true);
+  globe.onclick = () => switchTo?.(false);
+  growth.onclick = () => {
+    select(null);
+    view?.toggleGrowth?.();
+  };
   const preference = 'huahuo.graph.titles';
   let titlesVisible = true;
   try { titlesVisible = globalThis.localStorage?.getItem(preference)!=='off'; }
@@ -109,7 +129,7 @@ export function createAssetGraphView(container, {
   }
   const overlay = element('overlay');
   const header = root.querySelector('header'), footer = root.querySelector('footer');
-  const controls = [header, element('stage'), element('dock'), footer];
+  const controls = [header, projection, element('stage'), element('dock'), footer];
   const info = element('info'), stats = element('stats'), title = element('title');
   const related = createRelatedList(element, assetRow, select, onMore);
   const drawer = element('asset-drawer');
@@ -151,7 +171,7 @@ export function createAssetGraphView(container, {
         rows.forEach(rememberAsset);
         for(const id of keys)if(!received.has(id)){
           const index=assetIndex.get(id);
-          if(index!==undefined)view?.remove(index);
+          if(index!==undefined){ removed.add(index); view?.remove(index); }
           if(selected===index)select(null);
         }
         if(selected!==null){element('inspect').textContent=nodeAt(selected)?.title??'';open.disabled=!nodeAt(selected);}
@@ -286,6 +306,11 @@ export function createAssetGraphView(container, {
 
   const events = {
     selectEdges: !appNavigation,
+    play(playing, done) {
+      growth.classList.toggle('playing',playing);
+      growth.lastElementChild.textContent = playing ? '暂停' : done ? '生长' : '继续';
+      growth.setAttribute('aria-label',playing ? '暂停生长动画' : done ? '播放生长动画' : '继续生长动画');
+    },
     landing(pending) {
       selection.classList.toggle('landing',pending);
     },
@@ -422,6 +447,12 @@ export function createAssetGraphView(container, {
   }
 
   function reset(hasGraph, local = false, keepSearch = false) {
+    cancelFlat?.();
+    switchTo = cancelFlat = null;
+    projection.hidden = true;
+    plane.removeAttribute('aria-busy');
+    removed.clear();
+    showProjection(false);
     stage.classList.remove('preparing', 'arriving');
     root.classList.remove('catalog');
     catalog.hidden = true;
@@ -495,6 +526,19 @@ export function createAssetGraphView(container, {
       });
     }
     if (signal.aborted || destroyed) return;
+    // 换图前准备当前视图的坐标。刷新中旧图保持可操作，不闪回球面。
+    const target = preferFlat && !topology ? compactGraph(page) : topology;
+    if (preferFlat && !sameGraph(target,largeTopology)) {
+      const layout = topology?.layout ?? smallTopology(page,createOverviewLayout(buildGraph(page),cachedLayout).layout.nodes).layout;
+      await new Promise((resolve,reject) => {
+        const stop = prepareFlatLayout(target,layout,model => {
+          preparedFlats.set(page,model);
+          resolve();
+        });
+        signal.addEventListener('abort',() => { stop(); reject(signal.reason); },{once:true});
+      });
+      if (signal.aborted || destroyed) return;
+    }
     // 全景只带首屏标题。额外核对当前在看的少量资产，避免编辑原件后仍显示旧名。
     if (topology && onMetadata) {
       const ids=new Set([snapshot().selectedId,...(view?.titleIds?.() ?? [])]);
@@ -535,6 +579,8 @@ export function createAssetGraphView(container, {
     }
     // 首屏完整或只拿到局部数据时都沿用相同的球面、镜头和手势。
     const partial = !page.topology && (page.nodesTruncated || page.edgesTruncated || page.hasMore);
+    const prepared = preparedFlats.get(page);
+    preparedFlats.delete(page);
     if (!page.topology && page.nodes.length) {
       const overview = createOverviewLayout(buildGraph(page), cachedLayout);
       cachedLayout = overview.snapshot;
@@ -551,7 +597,9 @@ export function createAssetGraphView(container, {
       const samePage=saved?.refresh || stage.classList.contains('preparing') ||
         (center===null&&!largeTopology&&nodes.length===page.nodes.length&&
           nodes.every((node,i)=>node===page.nodes[i]&&indexes.has(node.assetId)));
+      let positions;
       function show(layout){
+        positions = layout;
         if(largeTopology===topology){view.setPositions(layout);return;}
         const restore=samePage&&!saved?.refresh&&!saved?.camera?.large?snapshot():saved;
         const showingStats = samePage && !stats.hidden;
@@ -567,17 +615,76 @@ export function createAssetGraphView(container, {
         query.placeholder='搜索全部资产标题';
         query.setAttribute('aria-label',query.placeholder);
         const intro = !enteredSphere && !restore?.selectedId && !restore?.camera?.large;
-        view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
-          latest:indexes.get(page.latestAssetId),intro,titlesVisible,additions:saved?.additions,
-          initiallySuspended:shouldSuspend(),
-          onLabels:fetchMetadata});
+        // 同一份授权拓扑有两套独立的镜头和坐标。切换不重跑会话，也不刷新接口。
+        let model = prepared;
+        let flat = preferFlat && !!model;
+        let flatCamera = restore?.camera?.flat ? restore.camera : null;
+        let globeCamera = flatCamera ? null : restore?.camera;
+        const options = () => ({layout:positions, metadata, titlesVisible,
+          initiallySuspended:shouldSuspend(), onLabels:fetchMetadata});
+        function mount(first) {
+          showProjection(flat);
+          events.play(false,true);
+          if (flat) return createFlatCanvas(canvas,topology,events,{...options(),model,camera:flatCamera});
+          const sphere = createLargeCanvas(canvas,topology,events,{
+            ...options(), camera:globeCamera, latest:indexes.get(page.latestAssetId),
+            intro:first && intro, additions:first ? saved?.additions : undefined,
+            initiallySuspended:shouldSuspend() || removed.size > 0,
+          });
+          if (sphere && removed.size) {
+            for (const i of removed) sphere.remove(i);
+            sphere.setSuspended(shouldSuspend());
+          }
+          return sphere;
+        }
+        view = mount(true);
         if(!view){canDraw=false;presentDetails(page,null,restore);return;}
+        projection.hidden = false;
+        function swap(next) {
+          if (next === flat) return;
+          if (flat) flatCamera = view.snapshot();
+          else {
+            if (exploration === 'browse') view.closeBrowse();
+            globeCamera = view.snapshot();
+          }
+          view.destroy();
+          flat = next;
+          stage.classList.remove('arriving');
+          events.landing(false);
+          events.indicate(null);
+          events.homeChanged(false);
+          setExploration(null);
+          const camera = flat ? flatCamera : globeCamera;
+          view = mount(false);
+          if (!view) { canDraw=false; presentDetails(page,null,snapshot()); return; }
+          if (flat) for (const i of removed) view.remove(i);
+          if (selected !== null) select(selected,camera?.selectedId !== topology.ids[selected]);
+        }
+        switchTo = next => {
+          preferFlat = next;
+          if (!next) {
+            cancelFlat?.();
+            cancelFlat = null;
+            plane.removeAttribute('aria-busy');
+          }
+          if (next === flat || cancelFlat) return;
+          if (!next || model) { swap(next); return; }
+          // 初次排布时原画布仍能操作。切回球形、换图或离开页面都会终止排布。
+          plane.setAttribute('aria-busy','true');
+          cancelFlat = prepareFlatLayout(topology,positions,result => {
+            if (destroyed || topology !== largeTopology || !preferFlat) return;
+            cancelFlat = null;
+            plane.removeAttribute('aria-busy');
+            model = result;
+            swap(true);
+          });
+        };
         if (intro && appNavigation) stage.classList.add('arriving');
         enteredSphere = true;
         if (showingStats) showStats(true);
         const browseId=indexes.get(restore?.camera?.browseId);
         const id=indexes.get(restore?.selectedId);
-        if(browseId!==undefined) view.nextBrowse(browseId,restore.camera.beforeBrowse);
+        if(browseId!==undefined && !preferFlat) view.nextBrowse(browseId,restore.camera.beforeBrowse);
         else if(id!==undefined) {
           // 首屏搜索早于全景到达。原卡片留在屏上，只补定位和可核实的总数。
           const keepCard = result && result.assetId === topology.ids[id];
@@ -585,6 +692,7 @@ export function createAssetGraphView(container, {
           select(id,!restore?.camera?.large);
           if (keepCard) events.landing(false);
         }
+        if (preferFlat) switchTo(true);
       }
       if(topology.layout)show(topology.layout);
       else{
@@ -859,6 +967,8 @@ export function createAssetGraphView(container, {
     viewport?.removeEventListener('resize',fitSearchToKeyboard);
     if (appNavigation) globalThis.removeEventListener('resize',fitSearchToKeyboard);
     searchViewport?.destroy();
+    cancelFlat?.();
+    switchTo = cancelFlat = null;
     cancelLayout?.();
     resolveReady(false);
     clearTimeout(noticeTimer);
