@@ -38,6 +38,7 @@ import type { DiagnosticService } from '../diagnostics/service.js';
 import { registerAsrLogAdminRoutes } from './asr-logs.js';
 import { registerDocumentParseLogAdminRoute } from './document-parse-logs.js';
 import { registerWorkloadPodAdminRoutes } from './workload-pods.js';
+import { registerKubernetesDashboardRoutes } from './kubernetes-routes.js';
 import { DefaultAssetAdmin, registerDefaultAssetAdminRoutes } from '../default-content-assets/admin.js';
 declare module 'fastify' { interface FastifyRequest { adminScope?:AdminScope; } }
 export interface AdminRouteGuard {
@@ -77,6 +78,7 @@ export function registerAdminRoutes(
  registerAsrLogAdminRoutes(app,tasks.pool,auth);
  registerDocumentParseLogAdminRoute(app,tasks.pool,auth);
  registerWorkloadPodAdminRoutes(app,auth,undefined,tasks.pool);
+ registerKubernetesDashboardRoutes(app,{auth,csrf,scope},tasks.pool,config.appEnv);
  const adminSchema=Type.Object({canReadClientLogs:Type.Optional(Type.Boolean()),adminId:Id,username:Type.String(),role:Type.Union([Type.Literal('operator'),Type.Literal('superadmin')])});
  const errors={400:ErrorSchema,401:ErrorSchema,403:ErrorSchema,404:ErrorSchema,409:ErrorSchema,429:ErrorSchema};
  const feishuClient = 'huahuo-admin', callbackPath = '/admin/api/v1/feishu/callback';

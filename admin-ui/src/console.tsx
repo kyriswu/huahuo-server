@@ -18,6 +18,7 @@ import { useAdminRead, type AdminIdentity } from './session';
 import type { ClientLogItem } from '../../src/contracts/client-logs';
 import type { DiagnosticConfigView } from '../../src/contracts/diagnostics';
 const DiagnosticsPanel = lazy(() => import('./diagnostics/panel'));
+const KubernetesDashboardPage = lazy(() => import('./kubernetes-dashboard').then(module => ({ default: module.KubernetesDashboardPage })));
 import { UserManagement } from './users';
 import { SystemTagsPage } from './system-tags';
 import { CollectionConfigPage } from './collection-config';
@@ -38,6 +39,7 @@ const pages = {
   'asr-pods': { label: 'Pod 调度', icon: 'logs' },
   'document-parse-logs': { label: '文档解析', icon: 'logs' },
   'document-parse-pods': { label: 'Pod 调度', icon: 'logs' },
+  'kubernetes': { label: 'Kubernetes 运维', icon: 'operations' },
 } as const;
 
 type AdminPage = keyof typeof pages;
@@ -52,6 +54,7 @@ const categories = [
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes'] },
   { id: 'external', label: '外部世界', icon: 'world', pages: ['system-tags', 'collection-config'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs', 'client-logs'] },
+  { id: 'infrastructure', label: '运维', icon: 'operations', pages: ['kubernetes'] },
   { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'default-content-assets', 'link-providers', 'ai-templates'] },
 ] as const;
 
@@ -76,6 +79,7 @@ const documentTabs = [
 
 function canOpenPage(page: AdminPage, canManageCodes: boolean, canReadLogs: boolean) {
   if (page === 'client-logs') return canReadLogs;
+  if (page === 'kubernetes') return canManageCodes;
   return page !== 'redemption-codes' || canManageCodes;
 }
 
@@ -306,6 +310,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
 
         {error && <Alert type="error" showIcon title={error} />}
         {page === 'client-logs' && <ClientLogs onSessionExpired={onSessionExpired} onAnalyze={canDiagnose ? openDiagnostics : undefined} />}
+        {page === 'kubernetes' && <Suspense fallback={<p role="status">正在打开 Kubernetes 运维…</p>}><KubernetesDashboardPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} /></Suspense>}
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
         {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'system-tags' && <SystemTagsPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
