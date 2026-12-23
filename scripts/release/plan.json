@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261223-realtime-speech",
-  "baseRevision": "c58cd3d90ae7c7ba7969211bac961dbc8ec1fca4",
+  "id": "20261223-speech-sts-proxy",
+  "baseRevision": "b582fd84d8b71e440fe34f4db1b62e7265e88e28",
   "services": [
     "api-server"
   ],
@@ -17,39 +17,12 @@
     "mode": "candidate",
     "changes": [
       {
-        "key": "TENCENT_ASR_ENABLED",
+        "key": "TENCENT_ASR_PROXY_URL",
         "operation": "add",
         "roles": [
           "api-server"
         ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "TENCENT_ASR_APP_ID",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "TENCENT_ASR_SECRET_ID",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "TENCENT_ASR_SECRET_KEY",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
+        "required": false,
         "hasDefault": false
       }
     ],
@@ -63,7 +36,7 @@
       "src/config/config.ts",
       "src/config/speech.ts"
     ],
-    "verifyFile": "scripts/release/changes/20261223-realtime-speech/verify-config.mjs"
+    "verifyFile": "scripts/release/changes/20261223-speech-sts-proxy/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -78,8 +51,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "新增受现有登录鉴权保护的 POST /api/v1/speech/credentials；不改变既有接口、任务和存储格式。仅 API 读取腾讯云配置。",
-    "steps": "以测试环境成功回执 c58cd3d9 为基准；私有配置准备并核验真实 STS 后，经 CI 与发布检查仅滚动 API，核对各角色镜像、健康与鉴权边界。",
+    "impact": "修复测试 API 无公网直连导致 STS 5 秒超时；仅语音签发器显式使用专用代理，公开接口不变。",
+    "steps": "配置专用 STS 代理并在测试 API 容器内验证真实签发，经 CI 后仅滚动 API，发布后再次从新容器验证签发及接口响应。",
     "recovery": "先核对实际发布回执和 API 镜像；故障时按原发布流程恢复 API，保留数据库与其他角色，临时凭证最多 30 分钟过期。"
   },
   "smoke": "health"

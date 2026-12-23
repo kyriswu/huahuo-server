@@ -17,7 +17,7 @@ const credentials = () => ({ appId: speech.appId, tmpSecretId: 'fixture-temporar
 const headers = { 'x-huahuo-user-id': '11111111-1111-4111-8111-111111111111',
   'x-huahuo-session-id': '22222222-2222-4222-8222-222222222222', 'x-huahuo-auth-method': 'bearer' };
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 it('defaults off and loads permanent keys only for the API role', () => {
   expect(loadSpeechConfig('api-server', {})).toBeUndefined();
@@ -96,4 +96,35 @@ it('publishes an authenticated, no-body contract and never logs the credential r
       expect(output).not.toContain(secret);
     }
   } finally { await app.close(); }
+});
+
+it('passes the HTTPS proxy to the SDK and respects NO_PROXY', async () => {
+  for (const key of ['https_proxy', 'http_proxy', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'npm_config_proxy', 'npm_config_https_proxy', 'npm_config_no_proxy']) vi.stubEnv(key, '');
+  vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128');
+  vi.stubEnv('NO_PROXY', 'localhost,.svc,.cluster.local');
+  const c = credentials();
+  const sdk = vi.spyOn(sts.v20180813.Client.prototype, 'GetFederationToken').mockResolvedValue({
+    Credentials: { TmpSecretId: c.tmpSecretId, TmpSecretKey: c.tmpSecretKey, Token: c.token }, ExpiredTime: c.expiresAt,
+  });
+  await new TencentSpeechSts(speech).issue();
+  expect(sdk.mock.contexts[0]).toHaveProperty('profile.httpProfile.proxy', 'http://proxy.example:3128');
+  vi.stubEnv('http_proxy', 'http://fallback.example:3128');
+  vi.stubEnv('NO_PROXY', 'sts.tencentcloudapi.com');
+  await new TencentSpeechSts(speech).issue();
+  expect(sdk.mock.contexts[1]).toHaveProperty('profile.httpProfile.proxy', undefined);
+  expect(sdk.mock.contexts[1]).toHaveProperty('profile.httpProfile.agent', expect.any(Object));
+});
+
+it('validates the dedicated proxy and prioritizes it over ambient proxies', async () => {
+  expect(loadSpeechConfig('api-server', { ...enabled, TENCENT_ASR_PROXY_URL: 'http://proxy.example:3128' })?.proxyUrl).toBe('http://proxy.example:3128');
+  for (const proxy of ['file:///tmp/proxy', 'http://user:password@proxy.example', 'http://proxy.example/path']) {
+    expect(() => loadSpeechConfig('api-server', { ...enabled, TENCENT_ASR_PROXY_URL: proxy })).toThrow('INVALID_CONFIG:TENCENT_ASR_PROXY_URL');
+  }
+  vi.stubEnv('HTTPS_PROXY', 'http://ambient.example:3128');
+  const c = credentials();
+  const sdk = vi.spyOn(sts.v20180813.Client.prototype, 'GetFederationToken').mockResolvedValue({
+    Credentials: { TmpSecretId: c.tmpSecretId, TmpSecretKey: c.tmpSecretKey, Token: c.token }, ExpiredTime: c.expiresAt,
+  });
+  await new TencentSpeechSts({ ...speech, proxyUrl: 'http://dedicated.example:3128' }).issue();
+  expect(sdk.mock.contexts[0]).toHaveProperty('profile.httpProfile.proxy', 'http://dedicated.example:3128');
 });
