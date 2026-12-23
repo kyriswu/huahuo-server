@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261223-recording-title-fix",
-  "baseRevision": "a97f09e2d3b0d9834c164cd17ba1869d067fb450",
+  "baseRevision": "d91afca39f7b06fdc3165c64b708be40a64936f7",
   "services": [
     "worker",
     "scheduler",
@@ -41,7 +41,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "Worker/API share transcription and outline callbacks. Scheduler/Admin included for database permission migration. H5 unchanged.",
-    "steps": "Verify a97f09e2 receipt, role digests and ledger. Apply and verify 0082; update Worker, Scheduler, API, Admin. No manual configuration.",
+    "steps": "Verify d91afca3 receipt, role digests and ledger. Apply and verify 0082; update Worker, Scheduler, API, Admin. No manual configuration.",
     "recovery": "现有任务载荷结构不变，保留原任务和原标题；核对镜像与回执，优先前向修复。旧执行器仍可读取输入，只可能保守跳过受纲要影响的标题。"
   },
   "smoke": "health"

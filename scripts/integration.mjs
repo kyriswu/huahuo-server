@@ -263,6 +263,14 @@ SQL
   checkInterrupted();
   if (rehearsalExit !== 0) throw new IntegrationError('TEST_RELEASE_REHEARSAL_FAILED');
 
+  // Only the disposable Admin login needs a fixture for the shared runtime’s existing recorder access.
+  const fixtureOwner = new pg.Client({ connectionString: testEnv.TEST_DATABASE_MIGRATION_URL });
+  try {
+    await fixtureOwner.connect();
+    await fixtureOwner.query(`GRANT SELECT (user_id, device_id, unbound_at, bound_at, binding_id)
+      ON public.recorder_bindings TO huahuo_admin`);
+  } finally { await fixtureOwner.end(); }
+
   const plan = JSON.parse(readFileSync(join(root, 'scripts/release/plan.json'), 'utf8'));
   const evidenceFile = !photoFixture && !ragDiff && !ragAcceptance && plan.database.compatibilityEvidence?.test;
   const evidenceReport = evidenceFile && (!group || group.ownsEvidence(evidenceFile))

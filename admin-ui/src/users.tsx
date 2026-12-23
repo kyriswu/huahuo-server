@@ -9,6 +9,7 @@ interface User {
   userId: string;
   displayName: string;
   phoneMasked: string | null;
+  recorderSns?: string[];
   status: UserStatus;
   createdAt: string;
 }
@@ -122,7 +123,7 @@ export function UserManagement({ onSessionExpired, onUserCount }: {
       <div className="page-heading">
         <div>
           <h1 id="users-title" className="page-title">用户管理</h1>
-          <p className="page-description">查询用户的账号状态、绑定手机号和注册时间</p>
+          <p className="page-description">查看用户的账号状态、绑定手机号、录音卡 SN 和注册时间</p>
         </div>
         <Button className="icon-action" aria-label="刷新" icon={<Icon name="refresh" />} onClick={() => setAttempt(current => current + 1)} disabled={loading}><span className="visually-hidden-mobile">刷新</span></Button>
       </div>
@@ -179,6 +180,7 @@ export function UserManagement({ onSessionExpired, onUserCount }: {
               <colgroup>
                 <col className="user-col-identity" />
                 <col className="user-col-phone" />
+                <col className="user-col-recorder" />
                 <col className="user-col-status" />
                 <col />
               </colgroup>
@@ -186,6 +188,7 @@ export function UserManagement({ onSessionExpired, onUserCount }: {
                 <tr>
                   <th scope="col">用户 / 用户 ID</th>
                   <th scope="col">手机号</th>
+                  <th scope="col">录音卡 SN</th>
                   <th scope="col">账号状态</th>
                   <th scope="col">注册时间 <span>（北京时间）</span></th>
                 </tr>
@@ -195,6 +198,11 @@ export function UserManagement({ onSessionExpired, onUserCount }: {
                   <tr key={user.userId}>
                     <td>{userIdentity(user)}</td>
                     <td className="user-number">{user.phoneMasked ?? <span className="text-console-muted">未绑定</span>}</td>
+                    <td className="user-recorder-sns">
+                      {!user.recorderSns ? <span className="text-console-muted">—</span> : user.recorderSns.length > 0
+                        ? user.recorderSns.map(sn => <code className="select-all" key={sn}>{sn}</code>)
+                        : <span className="text-console-muted">未绑定</span>}
+                    </td>
                     <td><Status status={user.status} /></td>
                     <td className="user-number"><time dateTime={user.createdAt}>{dateFormat.format(new Date(user.createdAt))}</time></td>
                   </tr>

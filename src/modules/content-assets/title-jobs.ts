@@ -32,6 +32,9 @@ export class AssetTitleJobs {
     private readonly config?: AppConfig) {}
 
   private async current(tx: pg.PoolClient, userId: string, input: TitleInput, taskId: string) {
+    // Take the asset lock before reading the task snapshot. If an automatic
+    // outline transaction was in flight, the next statement sees both commits.
+    await tx.query('SELECT 1 FROM content_assets WHERE content_asset_id=$1 AND user_id=$2 FOR UPDATE', [input.assetId,userId]);
     return (await tx.query<{ content_asset_revision: string; content_asset_revision_id: string }>(`
       SELECT a.content_asset_revision,a.content_asset_revision_id FROM content_assets a
       JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL

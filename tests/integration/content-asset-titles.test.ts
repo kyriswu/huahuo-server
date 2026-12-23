@@ -78,13 +78,16 @@ async function recordingAsset(scope: Awaited<ReturnType<typeof fixture>>['scope'
     {...enqueue.mock.calls[0]![2],text:'讨论新品上线安排和人员分工'}));
   return {asset,service,finish};
 }
-async function autoOutline(scope: Awaited<ReturnType<typeof fixture>>['scope'], service: ContentAssetService, assetId: string) {
+async function autoOutline(scope: Awaited<ReturnType<typeof fixture>>['scope'], service: ContentAssetService, assetId: string, beforeCommit?: (pid: number) => Promise<void>) {
   const asset = await service.getContentAsset(scope,assetId), runId = randomUUID();
   await root.query(`INSERT INTO ai_template_runs(id,user_id,scene_key,item_key,template_version,content_asset_id,source_revision,
     idempotency_key,request_hash,state,result_text,trace_id,deadline_at,finished_at)
     VALUES($1,$2,'content_asset_outline','general',1,$3,$4,$1::uuid::text,'fixture','succeeded','自动生成的会议纲要','test',now(),now())`,
   [runId,scope.userId,assetId,asset.parts.raw!.partRevisionId]);
-  await transaction(worker,tx => service.autoSelectOutline(tx,scope,assetId,runId,asset.parts.outline!.partRevisionId));
+  await transaction(worker,async tx => {
+    await service.autoSelectOutline(tx,scope,assetId,runId,asset.parts.outline!.partRevisionId);
+    if (beforeCommit) await beforeCommit((await tx.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid);
+  });
 }
 
 describe('default titles for interpreted pictures and recorder transcripts', () => {
@@ -213,6 +216,21 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
       expect(saved.parts.outline!.contentMarkdown).toBe('自动生成的会议纲要');
       expect(saved.title).toBe(timing === 'rename-back' ? asset.title : timing.startsWith('user-') ? '用户指定的会议标题' : '新品上线安排');
     }
+  });
+  it('waits for an in-flight auto outline and reads its committed task snapshot', async () => {
+    const {scope} = await fixture(), {asset,service,finish} = await recordingAsset(scope,'recorder_card');
+    await finish();
+    let markLocked!: (pid: number) => void, unlock!: () => void;
+    const locked = new Promise<number>(resolve => { markLocked = resolve; });
+    const release = new Promise<void>(resolve => { unlock = resolve; });
+    const outlining = autoOutline(scope,service,asset.contentAssetId,async pid => { markLocked(pid); await release; });
+    const blocker = await locked;
+    const naming = run(scope.userId,runner().engine);
+    try {
+      await expect.poll(async () => (await root.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))) AS waiting`,[blocker])).rows[0].waiting, {timeout:3000}).toBe(true);
+    } finally { unlock(); await outlining; await naming; }
+    expect((await service.getContentAsset(scope,asset.contentAssetId)).title).toBe('新品上线安排');
   });
   it('deduplicates callback scheduling', async () => {
     const {scope} = await fixture(), asset = await create(scope);
