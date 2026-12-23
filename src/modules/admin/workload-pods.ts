@@ -156,7 +156,7 @@ async function listWorkloadPods(request: KubernetesTransport, workload: Workload
   return pods;
 }
 
-function inClusterTransport() {
+export function createAdminKubernetesTransport() {
   const host = process.env.KUBERNETES_SERVICE_HOST;
   const port = process.env.KUBERNETES_SERVICE_PORT_HTTPS ?? '443';
   const tokenFile = `${credentials}/token`;
@@ -170,7 +170,7 @@ function inClusterTransport() {
 }
 
 export function registerWorkloadPodAdminRoutes(
-  app: FastifyInstance, auth: AdminRouteGuard['auth'], transport = inClusterTransport(), pool?: pg.Pool,
+  app: FastifyInstance, auth: AdminRouteGuard['auth'], transport = createAdminKubernetesTransport(), pool?: pg.Pool,
 ) {
   if (transport && pool) {
     let timer: ReturnType<typeof setInterval> | undefined;

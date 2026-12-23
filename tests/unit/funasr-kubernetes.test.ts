@@ -71,6 +71,18 @@ describe('Kubernetes transport with loopback HTTPS', () => {
     expect(credentials).toEqual(['Bearer fixture-one', 'Bearer fixture-two']);
   });
 
+  it('uses merge-patch content type and handles bounded text log responses', async () => {
+    const received: Array<{ method?: string; type?: string }> = [];
+    const apiUrl = await listen((request, response) => {
+      received.push({ method: request.method, type: request.headers['content-type'] });
+      response.end(request.method === 'PATCH' ? '{}' : 'pod log line\n');
+    });
+    const transport = createKubernetesTransport({ apiUrl, caFile, tokenFile });
+    await expect(transport({ method: 'PATCH', path: podPath, body: { metadata: { resourceVersion: '7' } } })).resolves.toEqual({});
+    await expect(transport({ method: 'GET', path: podPath + '/example/log', responseType: 'text' })).resolves.toBe('pod log line\n');
+    expect(received).toEqual([{ method: 'PATCH', type: 'application/merge-patch+json' }, { method: 'GET', type: undefined }]);
+  });
+
   it('supports mutual TLS with no Authorization header and rejects mixed credentials', async () => {
     const clientKeyFile = join(directory, 'key.pem');
     await writeFile(clientKeyFile, localhostKey, { mode: 0o600 });
