@@ -150,7 +150,7 @@ class SnapshotCache<T> {
 export class KubernetesDashboard {
   private readonly live = new SnapshotCache(4_000, () => this.loadOverview());
   private readonly terminal = new SnapshotCache(50_000, () => this.loadHistory());
-  constructor(private readonly request?: KubernetesTransport) {}
+  constructor(private readonly request?: KubernetesTransport, readonly operationsEnabled = false) {}
 
   private async list(path: string, fieldSelector?: string): Promise<KubeObject[]> {
     const items: KubeObject[] = [];
@@ -197,7 +197,7 @@ export class KubernetesDashboard {
         return { pods: pods.map(pod => summarizePod(pod, namespace, owners)), workloads: workloads.flat() };
       }),
     ]);
-    return { status: 'available', observedAt: new Date().toISOString(), nodes: nodes.map(summarizeNode),
+    return { status: 'available', observedAt: new Date().toISOString(), operationsEnabled: this.operationsEnabled, nodes: nodes.map(summarizeNode),
       pods: groups.flatMap(group => group.pods), workloads: groups.flatMap(group => group.workloads) };
   }
 
@@ -215,7 +215,7 @@ export class KubernetesDashboard {
 
   async overview(): Promise<KubernetesOverview> {
     try { if (this.request) return await this.live.read(); } catch { /* expose connection state, not raw cluster errors */ }
-    return { status: this.request ? 'unavailable' : 'unconfigured', observedAt: null, workloads: [], pods: [], nodes: [] };
+    return { status: this.request ? 'unavailable' : 'unconfigured', observedAt: null, operationsEnabled: false, workloads: [], pods: [], nodes: [] };
   }
   async history(): Promise<KubernetesHistory> {
     try { if (this.request) return await this.terminal.read(); } catch { /* expose connection state, not raw cluster errors */ }
@@ -242,6 +242,7 @@ export class KubernetesDashboard {
   }
 
   async cleanup(input: KubernetesCleanup, audit: (detail: string) => Promise<void>) {
+    if (!this.operationsEnabled) throw new DomainError(403, 'KUBERNETES_OPERATIONS_DISABLED');
     const pod = await this.readPod(input);
     const status = object(pod.status);
     if (status.phase !== 'Failed' || status.reason !== 'Evicted' || object(pod.metadata).deletionTimestamp) {
@@ -256,6 +257,7 @@ export class KubernetesDashboard {
   }
 
   async workloadAction(input: KubernetesWorkloadAction, audit: (detail: string) => Promise<void>) {
+    if (!this.operationsEnabled) throw new DomainError(403, 'KUBERNETES_OPERATIONS_DISABLED');
     const path = workloadPath(input.namespace, workloadResources[input.kind], input.name);
     const raw = object(await this.call({ method: 'GET', path }));
     const workload = summarizeWorkload(raw, input.namespace, input.kind);

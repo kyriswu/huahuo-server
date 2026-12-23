@@ -12,6 +12,7 @@ export const kubernetesActionError = (error: unknown) => {
     case 'KUBERNETES_MIGRATION_UNAVAILABLE': return '此工作负载的当前配置不支持该迁移操作。';
     case 'KUBERNETES_RESTART_UNAVAILABLE': return '此工作负载当前无法执行滚动重启。';
     case 'KUBERNETES_POD_NOT_EVICTED': return '此 Pod 已发生变化，无法清理。';
+    case 'KUBERNETES_OPERATIONS_DISABLED': return '当前环境只开放状态与日志查看。';
     case 'KUBERNETES_PERMISSION_DENIED': return '集群未授予此操作所需的权限。';
     case 'KUBERNETES_REQUEST_REJECTED': return '集群拒绝了操作，请刷新检查状态。';
     default: return '暂时无法确认操作结果，请刷新检查状态。';

@@ -29,7 +29,7 @@ function clusterError(error: unknown): never {
 }
 
 export function registerKubernetesDashboardRoutes(app: FastifyInstance, guard: AdminRouteGuard, pool: pg.Pool,
-  dashboard = new KubernetesDashboard(createAdminKubernetesTransport())) {
+  dashboard = new KubernetesDashboard(createAdminKubernetesTransport(), process.env.ADMIN_KUBERNETES_OPERATIONS_ENABLED === 'true')) {
   const superadmin = async (req: FastifyRequest) => {
     if (guard.scope(req).role !== 'superadmin') throw new DomainError(403, 'ADMIN_FORBIDDEN');
   };

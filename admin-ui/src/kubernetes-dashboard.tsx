@@ -31,7 +31,7 @@ function Metric({ label, value, detail, tone, onClick }: { label: string; value:
     <span>{label}</span><strong>{value}</strong><small>{detail}</small>
   </button>;
 }
-function ServiceTable({ rows, pods, loading, onPods, onAction }: { rows: KubernetesWorkload[]; pods: KubernetesPod[]; loading: boolean; onPods: (row: KubernetesWorkload) => void; onAction: (command: WorkloadCommand) => void }) {
+function ServiceTable({ rows, pods, loading, operationsEnabled, onPods, onAction }: { rows: KubernetesWorkload[]; pods: KubernetesPod[]; loading: boolean; operationsEnabled: boolean; onPods: (row: KubernetesWorkload) => void; onAction: (command: WorkloadCommand) => void }) {
   const placements = new Map<string, Set<string>>();
   for (const pod of pods) {
     if (!pod.owner || !pod.nodeName) continue;
@@ -51,17 +51,19 @@ function ServiceTable({ rows, pods, loading, onPods, onAction }: { rows: Kuberne
     } },
     { title: '操作', width: 245, render: (_, row) => <Space wrap size={4}>
       <Button type="link" size="small" onClick={() => onPods(row)}>查看 Pod</Button>
+      {operationsEnabled && <>
       <Button size="small" disabled={!row.restartable} onClick={() => onAction({ workload: row, action: 'restart' })}>重启</Button>
       <Tooltip title={row.migrationBlock}><span><Button size="small" disabled={Boolean(row.migrationBlock)} onClick={() => onAction({ workload: row, action: 'move' })}>迁移</Button></span></Tooltip>
       {row.managedPin && <Button size="small" onClick={() => onAction({ workload: row, action: 'unpin' })}>解除固定</Button>}
+      </>}
     </Space> },
   ];
   return <Table rowKey="uid" size="small" dataSource={rows} columns={columns} loading={loading} scroll={{ x: 994 }}
     pagination={pagination} locale={{ emptyText: '没有符合条件的服务' }} />;
 }
 
-function PodTable({ rows, loading, historical, selected, onSelect, onLogs, onCleanup }: {
-  rows: KubernetesPod[]; loading: boolean; historical: boolean; selected: string[]; onSelect: (keys: string[]) => void;
+function PodTable({ rows, loading, historical, operationsEnabled, selected, onSelect, onLogs, onCleanup }: {
+  rows: KubernetesPod[]; loading: boolean; historical: boolean; operationsEnabled: boolean; selected: string[]; onSelect: (keys: string[]) => void;
   onLogs: (row: KubernetesPod) => void; onCleanup: (rows: KubernetesPod[]) => void;
 }) {
   const columns: TableProps<KubernetesPod>['columns'] = [
@@ -73,12 +75,12 @@ function PodTable({ rows, loading, historical, selected, onSelect, onLogs, onCle
     { title: '状态原因', width: 200, render: (_, row) => <Tooltip title={row.message}><span className="break-all">{row.reason ?? '—'}</span></Tooltip> },
     { title: '操作', width: historical ? 132 : 78, render: (_, row) => <Space size={4}>
       <Button type="link" size="small" disabled={!row.containers.length} onClick={() => onLogs(row)}>日志</Button>
-      {historical && row.state === 'evicted' && <Button type="link" size="small" danger onClick={() => onCleanup([row])}>清理</Button>}
+      {historical && operationsEnabled && row.state === 'evicted' && <Button type="link" size="small" danger onClick={() => onCleanup([row])}>清理</Button>}
     </Space> },
   ];
   return <Table rowKey="uid" size="small" dataSource={rows} columns={columns} loading={loading} scroll={{ x: 1100 }}
     pagination={pagination} locale={{ emptyText: historical ? '暂无符合条件的历史 Pod' : '暂无符合条件的当前 Pod' }}
-    rowSelection={historical ? { selectedRowKeys: selected, onChange: keys => onSelect(keys.map(String)),
+    rowSelection={historical && operationsEnabled ? { selectedRowKeys: selected, onChange: keys => onSelect(keys.map(String)),
       getCheckboxProps: row => ({ disabled: row.state !== 'evicted', 'aria-label': `选择 ${row.name}` }), preserveSelectedRowKeys: false } : undefined}
     expandable={{ expandedRowRender: row => <p className="whitespace-pre-wrap break-words">{row.message ?? row.reason ?? '暂无状态原因'}</p>, rowExpandable: row => Boolean(row.message || row.reason) }} />;
 }
@@ -114,6 +116,7 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
   const history = useAdminRead<KubernetesHistory>('kubernetes/history', historyRevision, onSessionExpired, true);
   const liveAvailable = live.data?.status === 'available';
   const historyAvailable = history.data?.status === 'available';
+  const operationsEnabled = liveAvailable && live.data?.operationsEnabled === true;
   const pods = live.data?.pods ?? [];
   const oldPods = history.data?.pods ?? [];
   const workloads = live.data?.workloads ?? [];
@@ -146,6 +149,7 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
     </header>
     <div className="kubernetes-live-meta" role="status">
       <Pill tone={liveAvailable ? 'success' : 'warning'}>{liveAvailable ? '实时监控中' : live.loading ? '正在连接' : '集群状态不可用'}</Pill>
+      {!operationsEnabled && <Pill>只读模式</Pill>}
       <span>当前状态每 5 秒刷新 · {live.data?.observedAt ? `采集于 ${formatDate(live.data.observedAt)}` : '等待集群数据'}</span>
     </div>
     {(live.error || live.data?.status !== 'available' && live.data && !live.loading) && <Alert type="warning" showIcon
@@ -166,17 +170,17 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
             ? ['failed', 'evicted', 'completed'].includes(state) : !['evicted', 'completed'].includes(state)).map(([value, [label]]) => ({ value, label }))]} /> : null}
         <Input.Search aria-label="名称搜索" placeholder={tab === 'nodes' ? '搜索节点' : '搜索名称、节点或原因'} allowClear value={search} onChange={event => setSearch(event.target.value)} />
         {workload && <Button onClick={() => setWorkload('')}>{workload} ×</Button>}
-        {tab === 'history' && <Button danger disabled={!historyAvailable || !selectedPods.length || selectedPods.length > 20}
+        {tab === 'history' && operationsEnabled && <Button danger disabled={!historyAvailable || !selectedPods.length || selectedPods.length > 20}
           onClick={() => setCleanup(selectedPods)}>清理所选 ({selectedPods.length})</Button>}
       </div>
-      {tab === 'services' && <ServiceTable rows={filteredWorkloads} pods={pods} loading={!live.data && Boolean(live.loading)} onPods={viewPods} onAction={setCommand} />}
+      {tab === 'services' && <ServiceTable rows={filteredWorkloads} pods={pods} operationsEnabled={operationsEnabled} loading={!live.data && Boolean(live.loading)} onPods={viewPods} onAction={setCommand} />}
       {tab === 'nodes' && <NodeTable rows={nodes.filter(row => contains(row.name, row.hostname))} loading={!live.data && Boolean(live.loading)} />}
       {tab === 'history' && <>
-        <p className="text-sm text-console-muted">显示 Kubernetes 仍保留的终态 Pod，每分钟刷新，最多选择 20 条已驱逐记录进行清理。{history.data?.observedAt && `最近采集 ${formatDate(history.data.observedAt)}`}</p>
+        <p className="text-sm text-console-muted">显示 Kubernetes 仍保留的终态 Pod，每分钟刷新。{operationsEnabled && '最多选择 20 条已驱逐记录进行清理。'}{history.data?.observedAt && `最近采集 ${formatDate(history.data.observedAt)}`}</p>
         {!historyAvailable && !history.loading && <Alert type="warning" showIcon title="暂时无法读取历史 Pod。" />}
       </>}
       {(tab === 'pods' || tab === 'history') && <PodTable rows={shownPods} loading={Boolean(tab === 'pods' ? !live.data && live.loading : !history.data && history.loading)}
-        historical={tab === 'history'} selected={selected} onSelect={setSelected} onLogs={setLogPod} onCleanup={setCleanup} />}
+        historical={tab === 'history'} operationsEnabled={operationsEnabled} selected={selected} onSelect={setSelected} onLogs={setLogPod} onCleanup={setCleanup} />}
     </div>
     {logPod && <PodLogs key={logPod.uid} pod={logPod} onSessionExpired={onSessionExpired} onClose={() => setLogPod(undefined)} />}
     {command && <WorkloadActionDialog command={command} nodes={nodes} csrfToken={csrfToken} onSessionExpired={onSessionExpired}

@@ -55,7 +55,7 @@ function cluster() {
 describe('Kubernetes admin dashboard', () => {
   it('lists current Pods separately from paginated terminal records and shares recent reads', async () => {
     const request = cluster();
-    const dashboard = new KubernetesDashboard(request);
+    const dashboard = new KubernetesDashboard(request, true);
     const [first, second, history] = await Promise.all([dashboard.overview(), dashboard.overview(), dashboard.history()]);
     expect(first).toEqual(second);
     expect(first).toMatchObject({ status: 'available', workloads: [{ name, state: 'ready', desired: 1, ready: 1 }],
@@ -88,7 +88,7 @@ describe('Kubernetes admin dashboard', () => {
 
   it('reads bounded logs for the selected Pod UID and container', async () => {
     const request = cluster();
-    const dashboard = new KubernetesDashboard(request);
+    const dashboard = new KubernetesDashboard(request, true);
     await expect(dashboard.logs({ ...podIdentity, container: 'api', previous: true })).resolves.toMatchObject({ text: '2026-12-23T09:00:00Z hello' });
     const call = request.mock.calls.at(-1)![0];
     expect(call.responseType).toBe('text');
@@ -101,7 +101,7 @@ describe('Kubernetes admin dashboard', () => {
   it('audits before rolling restart and uses a version precondition', async () => {
     const request = cluster();
     const audit = vi.fn(async () => { expect(request.mock.calls.some(([call]) => call.method === 'PATCH')).toBe(false); });
-    const dashboard = new KubernetesDashboard(request);
+    const dashboard = new KubernetesDashboard(request, true);
     await dashboard.workloadAction({ ...workloadIdentity, action: 'restart' }, audit);
     expect(request.mock.calls.at(-1)![0]).toMatchObject({ method: 'PATCH', body: { metadata: { resourceVersion: '42' },
       spec: { template: { metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': expect.any(String) } } } } } });
@@ -113,7 +113,7 @@ describe('Kubernetes admin dashboard', () => {
   it('changes only the hostname selector for a compatible target and rejects an unavailable node', async () => {
     const request = cluster();
     const audit = vi.fn(async () => {});
-    const dashboard = new KubernetesDashboard(request);
+    const dashboard = new KubernetesDashboard(request, true);
     await dashboard.workloadAction({ ...workloadIdentity, action: 'move', nodeName: 'node-b' }, audit);
     expect(request.mock.calls.at(-1)![0]).toMatchObject({ method: 'PATCH', body: { metadata: { resourceVersion: '42', annotations: { 'huahuo.io/admin-pinned-hostname': 'node-b-host' } },
       spec: { template: { spec: { nodeSelector: { 'kubernetes.io/hostname': 'node-b-host' } } } } } });
@@ -127,7 +127,7 @@ describe('Kubernetes admin dashboard', () => {
     const fallback = request.getMockImplementation()!;
     request.mockImplementation(async input => input.path.endsWith('/deployments/huahuo-api') ? { ...deployment,
       spec: { ...deployment.spec, template: { spec: { ...deployment.spec.template.spec, volumes: [{ persistentVolumeClaim: { claimName: 'data' } }] } } } } : fallback(input));
-    await expect(new KubernetesDashboard(request).workloadAction({ ...workloadIdentity, action: 'move', nodeName: 'node-b' }, vi.fn()))
+    await expect(new KubernetesDashboard(request, true).workloadAction({ ...workloadIdentity, action: 'move', nodeName: 'node-b' }, vi.fn()))
       .rejects.toMatchObject({ code: 'KUBERNETES_MIGRATION_UNAVAILABLE' });
     expect(request.mock.calls.some(([call]) => call.method === 'PATCH')).toBe(false);
   });
@@ -135,7 +135,7 @@ describe('Kubernetes admin dashboard', () => {
   it('only removes terminal Evicted records with UID and resource version preconditions', async () => {
     const request = cluster();
     const audit = vi.fn(async () => {});
-    const dashboard = new KubernetesDashboard(request);
+    const dashboard = new KubernetesDashboard(request, true);
     await dashboard.cleanup(podIdentity, audit);
     expect(audit).toHaveBeenCalledWith(expect.stringContaining('DiskPressure'));
     expect(request.mock.calls.at(-1)![0]).toMatchObject({ method: 'DELETE', body: { preconditions: { uid: podIdentity.uid, resourceVersion: '42' } } });
@@ -161,6 +161,7 @@ describe('Kubernetes admin dashboard', () => {
       expect((await app.inject({ url: `${prefix}/overview`, headers: { authorization: 'operator' } })).statusCode).toBe(403);
       expect((await app.inject({ url: `${prefix}/workload-action`, method: 'POST', headers: { authorization: 'superadmin' }, payload: { ...workloadIdentity, action: 'restart' } })).statusCode).toBe(403);
       expect((await app.inject({ url: `${prefix}/workload-action`, method: 'POST', headers: { authorization: 'superadmin', 'x-csrf-token': 'valid' }, payload: { ...workloadIdentity, namespace: 'kube-system', action: 'restart' } })).statusCode).toBe(400);
+      expect((await app.inject({ url: `${prefix}/workload-action`, method: 'POST', headers: { authorization: 'superadmin', 'x-csrf-token': 'valid' }, payload: { ...workloadIdentity, action: 'restart' } })).statusCode).toBe(403);
       expect(request).not.toHaveBeenCalled();
       expect((await app.inject({ url: `${prefix}/overview`, headers: { authorization: 'superadmin' } })).statusCode).toBe(200);
     } finally { await app.close(); }
