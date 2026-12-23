@@ -17,7 +17,7 @@
 
 复用 generation 队列、事务 outbox、租约、Worker 和 Scheduler 恢复机制。任务种类为 `content-asset.generate-title`。同一资产正文版本在资产锁内去重，不重复入队。输入写入现有 task_inputs，保留原始处理任务携带的会话；录音回执经 FunAsrStore.taskScope 恢复鉴权上下文，没有新建会话或新建资产侧状态字段。
 
-复用 AiTemplateAgentClient 的非流式 `/internal/v1/ai-template-runs`，要求简洁且忠于内容的单行标题，最多 80 个 Unicode 码点；内容不足允许返回空结果并保留原标题。输入剔除图片与 URL，JSON 编码后的正文预算不超过 8,000 字符，满足现有 task_inputs 的 10,000 字符限制。
+复用 AiTemplateAgentClient 的非流式 `/internal/v1/ai-template-runs`，要求简洁且忠于内容的单行标题，最多 80 个 Unicode 码点；内容不足时要求模型仅返回 `NO_TITLE`。去掉首尾空白后精确匹配该标记，Worker 将任务记为成功，保留原标题，跳过资产版本更新和索引刷新。输入剔除图片与 URL，JSON 编码后的正文预算不超过 8,000 字符，满足现有 task_inputs 的 10,000 字符限制。
 
 Agent 未承诺请求去重，发送前持久化 external_state。明确拒绝按任务框架重试；未知网络结果、发送后进程中断或不合法输出不重复发送，任务结束但原标题和已就绪正文保留。没有真实模型调用或新增供应商配置。
 
@@ -79,3 +79,7 @@ TypeScript 全项目检查、构建与改动文件 ESLint 通过。7 个集成�
 并行发布协调：后台录音卡 SN 改动 #467 已成功部署 d91afca3（运行 51286336404），本修复合入该版本并以其作为最终基准。唯一冲突 scripts/release/plan.json 保留本修复清单并更新实际成功基准，后台代码及其证据全部保留。
 
 并发补强：标题校验先取得资产锁，再用新语句读取任务版本，避免等待系统纲要提交时沿用旧快照。新增真实 PostgreSQL 阻塞事务用例：首次使用具体 SQL 文本匹配未观察到阻塞，改为数据库 pg_blocking_pids 精确核对持锁事务；去掉超出项目 TS lib 的 Promise.withResolvers 后，标题最终 30 项通过。累计相关集成 60 项通过。
+
+## 内容不足时保留原标题（2026-12-23）
+
+以 #474 实际部署的 24138129 为基准，Worker 使用 `NO_TITLE` 表示无法提炼主题。回归用例核对提示词、单次调用、任务成功、空错误码、原标题和 etag。类型检查、Lint、构建、隔离升级与重放（82 → 82）通过。沿用官方隔离脚本并限定标题测试，真实 PostgreSQL、Redis、Manticore 环境下集成 31 项、单元 3 项通过，Agent 使用替身。未调用真实模型。
