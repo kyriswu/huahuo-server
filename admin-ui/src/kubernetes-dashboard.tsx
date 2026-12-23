@@ -117,6 +117,7 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
   const liveAvailable = live.data?.status === 'available';
   const historyAvailable = history.data?.status === 'available';
   const operationsEnabled = liveAvailable && live.data?.operationsEnabled === true;
+  const environment = live.data?.environment === 'test' ? '测试环境' : live.data?.environment === 'production' ? '正式环境' : live.data?.environment === 'development' ? '开发环境' : live.data?.environment;
   const pods = live.data?.pods ?? [];
   const oldPods = history.data?.pods ?? [];
   const workloads = live.data?.workloads ?? [];
@@ -148,6 +149,7 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
       <Button onClick={refreshAll} loading={live.loading || history.loading}>刷新</Button>
     </header>
     <div className="kubernetes-live-meta" role="status">
+      {environment && <Pill>{environment}</Pill>}
       <Pill tone={liveAvailable ? 'success' : 'warning'}>{liveAvailable ? '实时监控中' : live.loading ? '正在连接' : '集群状态不可用'}</Pill>
       {!operationsEnabled && <Pill>只读模式</Pill>}
       <span>当前状态每 5 秒刷新 · {live.data?.observedAt ? `采集于 ${formatDate(live.data.observedAt)}` : '等待集群数据'}</span>

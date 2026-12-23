@@ -113,7 +113,7 @@ patch=$("${K[@]}" create --dry-run=client -f "$ROOT/admin.yaml" -o json | jq -ce
 
 ## Kubernetes 运维看板
 
-管理后台的「运维 / Kubernetes 运维」仅供超级管理员使用。当前服务、节点及运行中 Pod 每 5 秒从集群刷新一次，历史终态 Pod 每分钟刷新一次。没有打开看板时，不额外定时扫描集群。日志支持按容器读取最近 300 行以及上一次容器日志。
+管理后台的「运维 / Kubernetes 运维」仅供超级管理员使用。页面显示后台配置的应用环境，使用当前 Admin Pod 所在集群的 Kubernetes API 与现有投射令牌。当前服务、节点及运行中 Pod 每 5 秒从集群刷新一次，新加入或退出集群的节点随快照更新；历史终态 Pod 每分钟刷新一次。没有打开看板时，不额外定时扫描集群。日志支持按容器读取最近 300 行以及上一次容器日志。
 
 上线前在对应的 ACK 集群应用更新后的 `manifests/admin-pod-reader.yaml`，沿用已有 Admin ServiceAccount 和投射令牌。默认权限为两个业务命名空间 `ns-applications`、`ns-monitoring` 的工作负载、Pod 与日志读取，以及只读节点列表。确保两个命名空间存在。管理后台不会将 ServiceAccount 凭据交给浏览器。
 

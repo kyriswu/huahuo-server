@@ -67,6 +67,22 @@ describe('Kubernetes admin dashboard', () => {
     expect(request).toHaveBeenCalledTimes(calls);
   });
 
+  it('refreshes the current cluster node list and reports its application environment', async () => {
+    const request = cluster();
+    const fallback = request.getMockImplementation()!;
+    let clusterNodes = [node];
+    request.mockImplementation(async input => input.path.startsWith('/api/v1/nodes?') ? list(clusterNodes) : fallback(input));
+    vi.useFakeTimers();
+    try {
+      const dashboard = new KubernetesDashboard(request, false, 'test');
+      expect(await dashboard.overview()).toMatchObject({ environment: 'test', nodes: [{ name: 'node-b' }] });
+      clusterNodes = [...clusterNodes, { ...node, metadata: { ...node.metadata, name: 'node-c' } }];
+      await vi.advanceTimersByTimeAsync(5_000);
+      const current = await dashboard.overview();
+      expect(current.nodes.map(item => item.name)).toEqual(['node-b', 'node-c']);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('identifies a live CrashLoopBackOff without confusing it with historical eviction', async () => {
     const request = cluster();
     const fallback = request.getMockImplementation()!;
@@ -154,7 +170,7 @@ describe('Kubernetes admin dashboard', () => {
       auth: async req => { if (!req.headers.authorization) throw new DomainError(401, 'ADMIN_UNAUTHORIZED'); },
       csrf: async req => { if (req.headers['x-csrf-token'] !== 'valid') throw new DomainError(403, 'CSRF_INVALID'); },
       scope: req => ({ adminId: 'admin', sessionId: 'session', username: 'test', role: req.headers.authorization === 'superadmin' ? 'superadmin' : 'operator' }),
-    }, {} as pg.Pool, dashboard);
+    }, {} as pg.Pool, 'test', dashboard);
     const prefix = '/admin/api/v1/kubernetes';
     try {
       expect((await app.inject(`${prefix}/overview`)).statusCode).toBe(401);

@@ -36,7 +36,7 @@ export const KubernetesNode = Type.Object({
 }, Strict);
 
 export const KubernetesOverview = Type.Object({
-  status: Availability, observedAt: MaybeTime, operationsEnabled: Type.Boolean(),
+  status: Availability, observedAt: MaybeTime, environment: Type.String(), operationsEnabled: Type.Boolean(),
   workloads: Type.Array(KubernetesWorkload), nodes: Type.Array(KubernetesNode), pods: Type.Array(KubernetesPod),
 }, Strict);
 export const KubernetesHistory = Type.Object({ status: Availability, observedAt: MaybeTime, pods: Type.Array(KubernetesPod) }, Strict);
