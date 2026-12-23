@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cruise } from 'dependency-cruiser';
 
-const roles = ['api-server', 'admin', 'worker', 'scheduler', 'h5'];
-const databaseRoles = roles.filter(role => role !== 'h5');
+const roles = ['api-server', 'admin', 'worker', 'scheduler', 'h5', 'web'];
+const databaseRoles = roles.filter(role => !['h5', 'web'].includes(role));
 const entrypoints = roles.map(role => `src/entrypoints/${role}.ts`);
 const planPath = 'scripts/release/plan.json';
 const sha = /^[a-f0-9]{40}$/;
@@ -36,6 +36,7 @@ const rules = [
   ['管理端页面', /^admin-ui\//, '核对后台 HTTP 契约和构建产物。', ['admin']],
   ['页面与客户端调用', /^(?:h5-ui\/|src\/(?:apps|entrypoints)\/h5\.ts$)/,
     '核对 H5 构建产物。涉及页面请求时复核 API 路径和响应契约。', ['h5']],
+  ['Web 页面与客户端调用', /^(?:web-ui\/|src\/(?:apps|entrypoints)\/web\.ts$)/, '核对 Web 构建产物、路由和 API 契约。', ['web']],
   ['外部服务与依赖', /^(?:pnpm-lock\.yaml$|package\.json$|services\/|src\/integrations\/|deploy\/k8s\/voiceprint\/)/,
     '核对服务间协议、权限和共享资源。现有验证入口为 tests/contract 和相关隔离集成用例。'],
 ];
@@ -143,7 +144,7 @@ function rolePath(paths, entrypoint) {
 function deploymentRoles(files) {
   const mapped = new Set();
   for (const file of files) {
-    const role = /^deploy\/k8s\/(?:manifests|config)\/(api|admin|scheduler|worker|h5)(?:[.-])/.exec(file)?.[1];
+    const role = /^deploy\/k8s\/(?:manifests|config)\/(api|admin|scheduler|worker|h5|web)(?:[.-])/.exec(file)?.[1];
     if (role) mapped.add(role === 'api' ? 'api-server' : role);
     else {
       const shared = /\/(?:db-runtime\.env\.example|migrate\.env\.example|migrate-job\.yaml)$/.test(file) ? databaseRoles : roles;

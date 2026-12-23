@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 const runtimeRoles = ['api-server', 'admin', 'worker', 'scheduler'] as const;
-const releaseRoles = [...runtimeRoles, 'h5'] as const;
+const releaseRoles = [...runtimeRoles, 'h5', 'web'] as const;
 type RuntimeRole = typeof releaseRoles[number];
 type Role = RuntimeRole | 'migrate';
 export interface ReleasePlan {
@@ -36,7 +36,7 @@ export interface ReleasePlanSummary {
   automaticReleaseReady: boolean;
 }
 type ErrorCode = 'RELEASE_PLAN_INVALID' | 'RELEASE_PLAN_FILE_INVALID' | 'RELEASE_PLAN_GIT_FAILED'
-  | 'RELEASE_PLAN_ADMIN_REQUIRED' | 'RELEASE_PLAN_H5_REQUIRED'
+  | 'RELEASE_PLAN_ADMIN_REQUIRED' | 'RELEASE_PLAN_H5_REQUIRED' | 'RELEASE_PLAN_WEB_REQUIRED'
   | 'RELEASE_PLAN_BASE_INVALID' | 'RELEASE_PLAN_MIGRATION_HISTORY_CHANGED'
   | 'RELEASE_PLAN_MIGRATIONS_MISMATCH' | 'RELEASE_PLAN_DB_VERIFICATION_REQUIRED'
   | 'RELEASE_PLAN_CONFIG_REVIEW_REQUIRED' | 'RELEASE_PLAN_INCOMPATIBLE' | 'RELEASE_PLAN_WORKTREE_DIRTY';
@@ -62,7 +62,7 @@ function parsePlan(input: unknown): ReleasePlan {
   const plan = object(input, ['version', 'id', 'baseRevision', 'services', 'database', 'configuration', 'dependencies', 'backfill', 'compatibility', 'smoke']);
   if (plan.version !== 1 || typeof plan.id !== 'string' || !/^[a-z0-9][a-z0-9-]{2,63}$/.test(plan.id)
     || typeof plan.baseRevision !== 'string' || !/^[a-f0-9]{40}$/.test(plan.baseRevision)) fail();
-  const roles = uniqueStrings(plan.services, 5);
+  const roles = uniqueStrings(plan.services, releaseRoles.length);
   if (!roles.length || roles.some(role => !releaseRoles.includes(role as RuntimeRole))) fail();
   const database = object(plan.database, ['migrations', 'verifySql', 'dataChange']);
   const migrations = uniqueStrings(database.migrations, 9999);
@@ -86,7 +86,7 @@ function parsePlan(input: unknown): ReleasePlan {
       || !['add', 'change', 'remove'].includes(String(change.operation))
       || typeof change.required !== 'boolean' || typeof change.hasDefault !== 'boolean') fail();
     keys.add(change.key);
-    const requiredRoles = uniqueStrings(change.roles, 6);
+    const requiredRoles = uniqueStrings(change.roles, releaseRoles.length + 1);
     if (!requiredRoles.length || requiredRoles.some(role => ![...releaseRoles, 'migrate'].includes(role))) fail();
     if ((change.operation !== 'remove' || change.required)
       && requiredRoles.some(role => role !== 'migrate' && !roles.includes(role))) fail();
@@ -158,9 +158,10 @@ export async function reviewReleasePlan(input: ReleasePlan, root = process.cwd()
   catch { fail('RELEASE_PLAN_BASE_INVALID'); }
   const changed = (await git(root, ['diff', '--no-renames', '--name-only', '-z', plan.baseRevision, revision, '--'])).split('\0').filter(Boolean);
   for (const path of changed) {
-    const role = /^(admin|h5)-ui\/(?:src\/|public\/|index\.html$|vite\.config\.ts$)/.exec(path)?.[1];
+    const role = /^(admin|h5|web)-ui\/(?:src\/|public\/|index\.html$|vite\.config\.ts$)/.exec(path)?.[1];
     if (role === 'admin' && !plan.services.includes('admin')) fail('RELEASE_PLAN_ADMIN_REQUIRED');
     if (role === 'h5' && !plan.services.includes('h5')) fail('RELEASE_PLAN_H5_REQUIRED');
+    if ((role === 'web' || path === 'src/entrypoints/web.ts' || path === 'src/apps/web.ts') && !plan.services.includes('web')) fail('RELEASE_PLAN_WEB_REQUIRED');
   }
   const [before, after] = await Promise.all([migrationsAt(root, plan.baseRevision), migrationsAt(root, revision)]);
   for (const [name, checksum] of before) if (after.get(name) !== checksum) fail('RELEASE_PLAN_MIGRATION_HISTORY_CHANGED');

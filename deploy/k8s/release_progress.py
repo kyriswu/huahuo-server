@@ -14,7 +14,7 @@ WORKFLOW = ".github/workflows/test-server-release.yml"
 READY = "启用 Node01 实时部署进度"
 SENDER = "/etc/huahuo-auth-notify/sender.py"
 LABELS = {
-    "worker": "Worker", "scheduler": "Scheduler", "api": "API", "admin": "Admin", "h5": "H5", "voiceprint": "Voiceprint",
+    "worker": "Worker", "scheduler": "Scheduler", "api": "API", "admin": "Admin", "h5": "H5", "web": "Web", "voiceprint": "Voiceprint",
 }
 ACTIVITY = {
     "baseline": ("正在核对部署基准", 50),

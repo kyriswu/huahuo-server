@@ -3,7 +3,7 @@ import { githubReader, isSha, REPOSITORY } from './release-events.mjs';
 
 const workflow = '.github/workflows/test-server-release.yml';
 const repositoryId = 1415659399;
-const roles = new Set(['worker', 'scheduler', 'api-server', 'admin', 'h5', 'voiceprint']);
+const roles = new Set(['worker', 'scheduler', 'api-server', 'admin', 'h5', 'web', 'voiceprint']);
 const unknown = () => { throw Error('TEST_RELEASE_ENVIRONMENT_STATE_UNVERIFIED'); };
 const pending = receipt => {
   const error = Error('TEST_RELEASE_REMOTE_RESULT_PENDING');

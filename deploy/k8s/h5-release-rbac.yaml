@@ -1,6 +1,6 @@
 # Existing test release identity; no new service account or Secret access.
 # Kubernetes RBAC cannot restrict create by resourceNames. These three create
-# permissions apply to ns-applications; get/patch remain restricted to H5 names.
+# permissions apply to ns-applications; get/patch remain restricted to H5 and Web names.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -9,21 +9,21 @@ metadata:
 rules:
   - apiGroups: [apps]
     resources: [deployments]
-    resourceNames: [huahuo-h5]
+    resourceNames: [huahuo-h5, huahuo-web]
     verbs: [get, patch]
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [create]
   - apiGroups: [""]
     resources: [services]
-    resourceNames: [huahuo-h5]
+    resourceNames: [huahuo-h5, huahuo-web]
     verbs: [get]
   - apiGroups: [""]
     resources: [services]
     verbs: [create]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
-    resourceNames: [huahuo-h5-http]
+    resourceNames: [huahuo-h5-http, huahuo-web-http]
     verbs: [get]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]

@@ -48,9 +48,9 @@ elif command == "git":
         print(json.dumps(fixture[sha]["plan"]))
     elif len(args) == 3 and args[:2] == ["cat-file", "-e"]:
         sha, separator, path = args[2].partition(":")
-        if not separator or path != "src/entrypoints/h5.ts" or sha not in fixture:
+        if not separator or path not in ("src/entrypoints/h5.ts", "src/entrypoints/web.ts") or sha not in fixture:
             fail()
-        sys.exit(0 if fixture[sha]["h5"] else 1)
+        sys.exit(0 if fixture[sha].get("web" if path.endswith("web.ts") else "h5", False) else 1)
     else:
         fail()
 elif command == "kubectl":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or update the H5 container using the already verified Server digest."""
+"""Create or update a static Web or H5 container using the already verified Server digest."""
 import argparse
 import copy
 import importlib.util
@@ -19,9 +19,9 @@ def optional_resource(context, resource):
     return server.parse_object(raw, resource) if raw.strip() else None
 
 
-def prepare(context, image):
-    workload = server.read_workload(context, "h5", image)
-    existing = optional_resource(context, "deployment/huahuo-h5")
+def prepare(context, image, role="h5"):
+    workload = server.read_workload(context, role, image)
+    existing = optional_resource(context, f"deployment/huahuo-{role}")
     if existing:
         container, = existing["spec"]["template"]["spec"]["containers"]
         pod = existing["spec"]["template"]["spec"]
@@ -30,20 +30,20 @@ def prepare(context, image):
         if (not server.deployment_ready(existing) or existing["metadata"].get("deletionTimestamp")
                 or not existing["metadata"].get("uid") or existing["metadata"].get("namespace") != server.NAMESPACE
                 or existing["spec"]["selector"] != workload["spec"]["selector"]
-                or container["name"] != "h5" or container.get("env") != candidate["env"]
+                or container["name"] != role or container.get("env") != candidate["env"]
                 or container.get("envFrom") or pod.get("initContainers") or pod.get("volumes")
                 or container.get("command") != candidate["command"]
                 or pod.get("serviceAccountName") != expected["serviceAccountName"]
                 or pod.get("automountServiceAccountToken") is not False
                 or not re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", container["image"])):
-            raise server.VerificationError("existing H5 Deployment drifted from the reviewed controls")
-        server.patch_image(context, "h5", existing, image, dry_run=True)
+            raise server.VerificationError(f"existing {role} Deployment drifted from the reviewed controls")
+        server.patch_image(context, role, existing, image, dry_run=True)
     else:
-        server.kubectl(context, "dry run H5 Deployment", "create", "--dry-run=server", "-f", "-",
+        server.kubectl(context, f"dry run {role} Deployment", "create", "--dry-run=server", "-f", "-",
                        source=json.dumps(workload))
     resources = []
-    for filename, resource in (("h5-service.yaml", "service/huahuo-h5"),
-                               ("h5-network-policy.yaml", "networkpolicy/huahuo-h5-http")):
+    for filename, resource in ((f"{role}-service.yaml", f"service/huahuo-{role}"),
+                               (f"{role}-network-policy.yaml", f"networkpolicy/huahuo-{role}-http")):
         source = (Path(__file__).parent / "manifests" / filename).read_text()
         rendered = server.kubectl(context, f"parse {resource}", "create", "--dry-run=client", "--validate=false",
                                   "-o", "json", "-f", "-", source=source)
@@ -55,7 +55,7 @@ def prepare(context, image):
                 # ClusterIP and IP-family defaults are owned by Kubernetes.
                 actual = {key: actual.get(key) for key in ("type", "selector", "ports")}
                 if live["spec"].get("externalIPs"):
-                    raise server.VerificationError("H5 Service must remain cluster internal")
+                    raise server.VerificationError(f"{role} Service must remain cluster internal")
             if actual != candidate["spec"]:
                 raise server.VerificationError(f"{resource} drifted from the reviewed controls")
         else:
@@ -64,52 +64,53 @@ def prepare(context, image):
     return workload, existing, resources
 
 
-def release(context, image, *, check_only=False):
-    workload, existing, resources = prepare(context, image)
+def release(context, image, *, check_only=False, role="h5"):
+    workload, existing, resources = prepare(context, image, role)
     if check_only:
         return
     for source in resources:
-        server.kubectl(context, "create H5 networking resource", "create", "-f", "-", source=source)
+        server.kubectl(context, f"create {role} networking resource", "create", "-f", "-", source=source)
     if existing:
-        update(context, existing, image)
+        update(context, existing, image, role)
     else:
-        server.kubectl(context, "create H5 Deployment", "create", "-f", "-", source=json.dumps(workload))
-        wait_initial(context, image)
-    print("H5 digest ready; Service huahuo-h5.ns-applications.svc.cluster.local:3000", flush=True)
+        server.kubectl(context, f"create {role} Deployment", "create", "-f", "-", source=json.dumps(workload))
+        wait_initial(context, image, role)
+    print(f"{role} digest ready; Service huahuo-{role}.ns-applications.svc.cluster.local:3000", flush=True)
 
 
-def wait_initial(context, image):
+def wait_initial(context, image, role="h5"):
     deadline = time.monotonic() + 180
     while True:
-        deployment = server.get_deployment(context, "h5", timeout=server.remaining_rollout_time(deadline))
-        if not server.pod_uses_image(deployment["spec"]["template"], "h5", image):
-            raise server.VerificationError("H5 Deployment image changed during first readiness check")
+        deployment = server.get_deployment(context, role, timeout=server.remaining_rollout_time(deadline))
+        if not server.pod_uses_image(deployment["spec"]["template"], role, image):
+            raise server.VerificationError(f"{role} Deployment image changed during first readiness check")
         if server.deployment_ready(deployment):
             return
         time.sleep(min(2, server.remaining_rollout_time(deadline)))
 
 
-def update(context, existing, image):
+def update(context, existing, image, role="h5"):
     import time
     deadline = time.monotonic() + 180
-    pods = server.deployment_pods(context, "h5", existing)
-    old_uids = {pod["metadata"]["uid"] for pod in pods if not server.pod_uses_image(pod, "h5", image)}
+    pods = server.deployment_pods(context, role, existing)
+    old_uids = {pod["metadata"]["uid"] for pod in pods if not server.pod_uses_image(pod, role, image)}
     updated = existing
-    if not server.pod_uses_image(existing["spec"]["template"], "h5", image):
-        updated = server.patch_image(context, "h5", existing, image)
-    server.wait_for_rollout(context, "h5", updated, image, old_uids, deadline)
+    if not server.pod_uses_image(existing["spec"]["template"], role, image):
+        updated = server.patch_image(context, role, existing, image)
+    server.wait_for_rollout(context, role, updated, image, old_uids, deadline)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
     parser.add_argument("--image", required=True)
+    parser.add_argument("--role", choices=("h5", "web"), default="h5")
     parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
     try:
-        release(args.context, args.image, check_only=args.check_only)
+        release(args.context, args.image, check_only=args.check_only, role=args.role)
     except (server.VerificationError, KeyError, TypeError, ValueError, IndexError):
-        print("H5 release failed; inspect the private release log before retrying", file=sys.stderr)
+        print(f"{args.role} release failed; inspect the private release log before retrying", file=sys.stderr)
         return 1
     return 0
 

@@ -43,7 +43,7 @@ export function ciScope(paths, exists = existsSync, backfillReference = null) {
 }
 
 export function reviewTestChanges(paths) {
-  const application = paths.some(path => /^(?:admin-ui|h5-ui|migrations)\//.test(path)
+  const application = paths.some(path => /^(?:admin-ui|h5-ui|web-ui|migrations)\//.test(path)
     || (path.startsWith('src/') && path !== 'src/release/plan.ts')
     || (path.startsWith('services/') && !path.startsWith('services/voiceprint/'))
     || /^\.env(?:\.[^/]+)?\.example$/.test(path)
