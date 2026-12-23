@@ -30,7 +30,7 @@ export function titleSource(raw: string) {
   return bounded;
 }
 
-// Called only by successful image interpretation and recorder transcription.
+// Called only by successful image interpretation and recording transcription.
 // Asset row lock serializes publication and duplicate callback delivery.
 export async function enqueueAssetTitle(tx: pg.PoolClient, scope: TaskScope, assetId: string) {
   const { rows: [source] } = await tx.query<{ title: string; revision: string; asset_revision: string; text: string }>(`
@@ -39,6 +39,7 @@ export async function enqueueAssetTitle(tx: pg.PoolClient, scope: TaskScope, ass
     JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
     WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.processing_status='ready'
       AND ((a.asset_kind='image' AND a.title='图片笔记') OR
+        (a.asset_kind='audio' AND a.source_kind='home_upload' AND a.title ~ '^recording_[0-9]{13}_[A-Za-z0-9]+$') OR
         (a.asset_kind='audio' AND a.source_kind='recorder_card' AND EXISTS (
           SELECT 1 FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
           WHERE ref.content_asset_id=a.content_asset_id AND ref.usage='original'
@@ -57,4 +58,17 @@ export async function enqueueAssetTitle(tx: pg.PoolClient, scope: TaskScope, ass
     VALUES($1,$2,$3,'generation','queued',$4,$5,$1,$6)`, [id,scope.userId,titleGenerationKind,scope.traceId,newTaskMaxAttempts(),reference]);
   await enqueueIntent(tx,id);
   await event(tx,id);
+}
+
+// Only a system auto-adopted outline may advance this fence. A user edit breaks
+// the expected revision chain, so even renaming back cannot revive an old task.
+// Caller holds the asset lock; do not acquire a task lock in the opposite order.
+export async function advanceTitleAfterAutoOutline(tx: pg.PoolClient, userId: string, assetId: string,
+  previousRevision: string, nextRevision: string) {
+  await tx.query(`UPDATE task_inputs i SET body=jsonb_set(i.body::jsonb,'{assetRevision}',to_jsonb($4::text))::text
+    FROM tasks t WHERE t.input_id=i.id AND t.id=i.id AND t.user_id=$1 AND i.user_id=$1
+      AND t.kind=$5 AND t.state IN ('queued','running','retry_scheduled')
+      AND CASE WHEN t.kind=$5 THEN i.body::jsonb->>'assetId' END=$2
+      AND CASE WHEN t.kind=$5 THEN i.body::jsonb->>'assetRevision' END=$3`,
+  [userId,assetId,previousRevision,nextRevision,titleGenerationKind]);
 }

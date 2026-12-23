@@ -1,16 +1,25 @@
 {
   "version": 1,
-  "id": "20261223-admin-recorder-sn",
-  "baseRevision": "a97f09e2d3b0d9834c164cd17ba1869d067fb450",
+  "id": "20261223-recording-title-fix",
+  "baseRevision": "d91afca39f7b06fdc3165c64b708be40a64936f7",
   "services": [
+    "worker",
+    "scheduler",
+    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261223-admin-recorder-sn/verify-db.sql",
+    "migrations": [
+      "0082_title_outline_revision.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261223-recording-title-fix/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "用户列表直接读取当前有效的录音卡绑定。测试环境运行账号已具备查询权限，不改结构、授权或数据。"
+      "reason": "Grant API and Worker UPDATE(body) on existing task_inputs only; no columns or backfill."
+    },
+    "compatibilityEvidence": {
+      "test": "tests/integration/content-asset-titles.test.ts",
+      "caseName": "default titles for interpreted pictures and recorder transcripts preserves legacy task writes after expanding the kind constraint"
     }
   },
   "configuration": {
@@ -31,9 +40,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Admin 用户列表响应新增 recorderSns 和对应展示列。旧页面忽略新字段，新页面遇到旧响应显示占位符。客户端 API、任务、调度、H5 和运行配置不变。",
-    "steps": "核对 a97f09e2 成功记录、各角色镜像和迁移账本。只读检查录音卡绑定字段、索引和测试环境运行账号权限。仅更新 Admin 并验证就绪状态和入口。",
-    "recovery": "预检失败时保留现有服务。切换异常时核对 Admin 实际镜像和健康状态，按已部署版本向前修复。无需数据库回退或回填。"
+    "impact": "Worker/API share transcription and outline callbacks. Scheduler/Admin included for database permission migration. H5 unchanged.",
+    "steps": "Verify d91afca3 receipt, role digests and ledger. Apply and verify 0082; update Worker, Scheduler, API, Admin. No manual configuration.",
+    "recovery": "现有任务载荷结构不变，保留原任务和原标题；核对镜像与回执，优先前向修复。旧执行器仍可读取输入，只可能保守跳过受纲要影响的标题。"
   },
   "smoke": "health"
 }
