@@ -1,6 +1,6 @@
 ## 腾讯云 STS / 实时 ASR（2026-12-23）
 
-已实现官方 Node SDK 适配、最小实时识别权限及失效/限流控制，默认关闭。测试使用 STS 替身与隔离真实 PostgreSQL/Redis；未配置或调用真实腾讯云，不标记已接通。[配置与验证](acceptance/tencent-realtime-speech.md)
+已实现官方 Node SDK 适配、最小实时识别权限及失效/限流控制，默认关闭。本地与 CI 使用 STS 替身及隔离真实 PostgreSQL/Redis。用户提供测试配置后，真实腾讯云 STS 返回完整临时凭证，有效期 1800 秒；没有发送音频，不能据此声称 ASR 真机识别已通过。[配置与验证](acceptance/tencent-realtime-speech.md)
 
 ## 聊天回复沉淀
 
