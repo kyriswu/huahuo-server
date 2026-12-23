@@ -17,10 +17,12 @@ const reasons: Record<string, string> = {
   output_limit: '终端输出过快，连接已停止。',
 };
 
-export function PodTerminal({ pod, csrfToken, onClose, onSessionExpired }: {
-  pod: KubernetesPod; csrfToken: string; onClose: () => void; onSessionExpired: () => void;
+export type TerminalTarget = { kind: 'pod'; pod: KubernetesPod } | { kind: 'node01' };
+export function OperationsTerminal({ target, csrfToken, onClose, onSessionExpired }: {
+  target: TerminalTarget; csrfToken: string; onClose: () => void; onSessionExpired: () => void;
 }) {
-  const [container, setContainer] = useState(pod.runningContainers?.[0]);
+  const pod = target.kind === 'pod' ? target.pod : undefined;
+  const [container, setContainer] = useState(pod?.runningContainers?.[0]);
   const [shell, setShell] = useState<KubernetesTerminalStart['shell']>('/bin/sh');
   const [state, setState] = useState<State>('idle');
   const [error, setError] = useState('');
@@ -104,11 +106,13 @@ export function PodTerminal({ pod, csrfToken, onClose, onSessionExpired }: {
   }, [host]);
 
   async function connect() {
-    if (!container || !terminalReady || state === 'connecting' || state === 'open') return;
+    if ((pod && !container) || !terminalReady || state === 'connecting' || state === 'open') return;
     disconnect(); setState('connecting'); setError(''); terminal.current?.reset();
     try {
-      const target: KubernetesTerminalStart = { namespace: pod.namespace, name: pod.name, uid: pod.uid, container, shell };
-      const { id } = await adminRequest<KubernetesTerminalSession>('kubernetes/terminal', { method: 'POST', headers, body: JSON.stringify(target) });
+      const body: KubernetesTerminalStart | Record<string, never> = pod && container
+        ? { namespace: pod.namespace, name: pod.name, uid: pod.uid, container, shell } : {};
+      const path = pod ? 'kubernetes/terminal' : 'kubernetes/terminal/node01';
+      const { id } = await adminRequest<KubernetesTerminalSession>(path, { method: 'POST', headers, body: JSON.stringify(body) });
       if (!mounted.current) { void closeSession(id); return; }
       const events = new EventSource(`/admin/api/v1/kubernetes/terminal/${id}/events`);
       const current = { id, events, active: false };
@@ -126,8 +130,9 @@ export function PodTerminal({ pod, csrfToken, onClose, onSessionExpired }: {
             schedule();
           } else if (event.type === 'state' && (event.state === 'closed' || event.state === 'failed')) {
             disconnect(); setState(event.state);
-            if (event.reason && reasons[event.reason]) setError(reasons[event.reason]!);
-            else if (event.state === 'failed') setError('终端连接失败，请检查容器状态后重试。');
+            if (event.reason === 'permission_denied' && !pod) setError('云助手未授予 Node01 会话权限。');
+            else if (event.reason && reasons[event.reason]) setError(reasons[event.reason]!);
+            else if (event.state === 'failed') setError(pod ? '终端连接失败，请检查容器状态后重试。' : 'Node01 云助手连接失败，请稍后重试。');
           }
         } catch { disconnect(); setState('failed'); setError('终端响应异常，连接已关闭。'); }
       };
@@ -141,26 +146,26 @@ export function PodTerminal({ pod, csrfToken, onClose, onSessionExpired }: {
       if (cause instanceof AdminApiError && cause.status === 401) onSessionExpired();
       else if (cause instanceof AdminApiError && cause.code === 'KUBERNETES_TERMINAL_BUSY') setError('已有活动终端，请关闭后重试。');
       else if (cause instanceof AdminApiError && cause.code === 'KUBERNETES_CONTAINER_NOT_RUNNING') setError('所选容器当前未运行，请刷新 Pod 状态。');
-      else if (cause instanceof AdminApiError && cause.status === 403) setError('当前环境或集群权限不允许打开终端。');
-      else setError('无法打开终端，请刷新 Pod 状态后重试。');
+      else if (cause instanceof AdminApiError && cause.status === 403) setError(pod ? '当前环境或集群权限不允许打开终端。' : '当前环境尚未启用 Node01 云助手会话权限。');
+      else setError(pod ? '无法打开终端，请刷新 Pod 状态后重试。' : '无法打开 Node01 云助手终端，请检查连接配置后重试。');
     }
   }
 
   const busy = state === 'connecting' || state === 'open';
-  return <Drawer open title="Pod 交互终端" onClose={onClose} size="large">
+  return <Drawer open title={pod ? 'Pod 交互终端' : 'Node01 主机终端'} onClose={onClose} size="large">
     <div className="grid gap-3">
-      <p className="break-all text-console-muted text-sm">{pod.namespace} / {pod.name}</p>
+      <p className="break-all text-console-muted text-sm">{pod ? `${pod.namespace} / ${pod.name}` : 'Node01 · ecs-assist-user'}</p>
       <Space wrap>
-        <Select aria-label="终端容器" value={container} onChange={setContainer} disabled={busy} placeholder="选择运行中的容器"
+        {pod && <><Select aria-label="终端容器" value={container} onChange={setContainer} disabled={busy} placeholder="选择运行中的容器"
           options={(pod.runningContainers ?? []).map(name => ({ label: name, value: name }))} />
-        <Select aria-label="Shell" value={shell} onChange={setShell} disabled={busy} options={['/bin/sh', '/bin/bash'].map(value => ({ label: value, value }))} />
-        {state === 'open' ? <Button onClick={() => { disconnect(); setState('closed'); }}>断开</Button>
-          : <Button type="primary" disabled={!container || !terminalReady} loading={state === 'connecting'} onClick={() => void connect()}>连接</Button>}
+        <Select aria-label="Shell" value={shell} onChange={setShell} disabled={busy} options={['/bin/sh', '/bin/bash'].map(value => ({ label: value, value }))} /></>}
+        {state === 'open' ? <Button key="disconnect" onClick={() => { disconnect(); setState('closed'); }}>断开</Button>
+          : <Button key="connect" type="primary" disabled={Boolean(pod && !container) || !terminalReady} loading={state === 'connecting'} onClick={() => void connect()}>连接</Button>}
         <span role="status">{({ idle: '未连接', connecting: '正在连接', open: '已连接', closed: '已断开', failed: '连接失败' })[state]}</span>
       </Space>
-      <p className="text-sm text-console-muted">测试环境 · Shell 命令直接在所选容器执行。会话最长 30 分钟，关闭窗口自动断开。</p>
+      <p className="text-sm text-console-muted">测试环境 · {pod ? 'Shell 命令直接在所选容器执行。' : '命令直接在 Node01 主机以 ecs-assist-user 身份执行。'}会话最长 30 分钟，关闭窗口自动断开。</p>
       {error && <Alert type="warning" showIcon title={error} />}
-      <div className="kubernetes-terminal-surface" ref={setHost} aria-label="Pod Shell 终端" />
+      <div className="kubernetes-terminal-surface" ref={setHost} aria-label={pod ? 'Pod Shell 终端' : 'Node01 Shell 终端'} />
     </div>
   </Drawer>;
 }

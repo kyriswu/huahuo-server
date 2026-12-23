@@ -52,7 +52,8 @@ export const KubernetesWorkloadAction = Type.Union([
 ]);
 export const KubernetesCleanup = Type.Object(PodIdentity, Strict);
 export const KubernetesActionResult = Type.Object({ accepted: Type.Literal(true) }, Strict);
-export const KubernetesTerminalCapabilities = Type.Object({ namespaces: Type.Array(KubernetesNamespace) }, Strict);
+export const KubernetesTerminalCapabilities = Type.Object({ namespaces: Type.Array(KubernetesNamespace), node01: Type.Optional(Type.Boolean()) }, Strict);
+export const Node01TerminalStart = Type.Object({}, Strict);
 export const KubernetesTerminalStart = Type.Object({ ...PodIdentity, container: KubernetesName,
   shell: Type.Union([Type.Literal('/bin/sh'), Type.Literal('/bin/bash')]) }, Strict);
 export const KubernetesTerminalSession = Type.Object({ id: Type.String({ format: 'uuid' }) }, Strict);

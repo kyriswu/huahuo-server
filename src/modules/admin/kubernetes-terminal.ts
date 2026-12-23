@@ -19,8 +19,12 @@ const heartbeatInterval = 15_000;
 type Owner = Pick<AdminScope, 'adminId' | 'sessionId'>;
 type Connection = NonNullable<ReturnType<typeof adminKubernetesConnection>>;
 type TerminalEvent = { type: 'output'; data: string } | { type: 'state'; state: 'connecting' | 'open' | 'closed' | 'failed'; reason?: string };
+export type TerminalConnection = { input: (input: KubernetesTerminalInput) => void; close: () => void | Promise<void> };
+export type TerminalEvents = { open: () => void; output: (bytes: Buffer) => void; finish: (reason: string, failed?: boolean) => void };
+export type TerminalConnector = (events: TerminalEvents) => Promise<TerminalConnection>;
+
 type Session = {
-  id: string; owner: Owner; createdAt: number; socket?: WebSocket;
+  id: string; owner: Owner; createdAt: number; connection?: TerminalConnection; connected: boolean;
   stream?: PassThrough; queue: string[]; buffered: number; ended: boolean;
   auditEnd: (reason: string) => void | Promise<void>; heartbeat?: ReturnType<typeof setInterval>;
 };
@@ -49,9 +53,47 @@ export function terminalExecUrl(connection: Connection, target: KubernetesTermin
   return url;
 }
 
+async function connectPodTerminal(connection: Connection, target: KubernetesTerminalStart, events: TerminalEvents): Promise<TerminalConnection> {
+  const [ca, rawToken] = await Promise.all([readFile(connection.caFile), readFile(connection.tokenFile, 'utf8')]);
+  const token = rawToken.trim();
+  if (!/^[a-zA-Z0-9._~+/-]+=*$/u.test(token)) throw new Error('Invalid service account token');
+  const socket = new WebSocket(terminalExecUrl(connection, target), protocol, {
+    ca, headers: { authorization: `Bearer ${token}` }, rejectUnauthorized: true, minVersion: 'TLSv1.2',
+    handshakeTimeout, followRedirects: false, perMessageDeflate: false, maxPayload: maxBuffered,
+  });
+  socket.on('open', events.open);
+  socket.on('message', (data, binary) => {
+    if (!binary) { events.finish('invalid_protocol', true); return; }
+    const frame = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+    if (!frame.length) return;
+    if (frame[0] === 1 || frame[0] === 2) events.output(frame.subarray(1));
+    else if (frame[0] === 3) {
+      try {
+        const status = JSON.parse(frame.subarray(1).toString('utf8')) as { status?: string };
+        events.finish(status.status === 'Success' ? 'exit' : 'shell_failed', status.status !== 'Success');
+      } catch { events.finish('invalid_protocol', true); }
+    }
+  });
+  socket.on('unexpected-response', (_, response) => {
+    response.destroy();
+    events.finish(response.statusCode === 403 ? 'permission_denied' : 'upgrade_failed', true);
+  });
+  socket.on('error', () => events.finish('connection_failed', true));
+  socket.on('close', code => events.finish(code === 1000 ? 'exit' : 'connection_closed', code !== 1000));
+  return {
+    input: input => {
+      if (socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > maxBuffered) throw new Error('Terminal not connected');
+      if (input.size) socket.send(Buffer.concat([Buffer.from([4]), Buffer.from(JSON.stringify({ Width: input.size.cols, Height: input.size.rows }))]));
+      if (input.input) socket.send(Buffer.concat([Buffer.from([0]), Buffer.from(input.input)]));
+    },
+    close: () => socket.terminate(),
+  };
+}
+
 export class KubernetesTerminals {
   private readonly sessions = new Map<string, Session>();
   private readonly auditWrites = new Set<Promise<void>>();
+  private readonly connectionClosures = new Set<Promise<void>>();
   private timer?: ReturnType<typeof setInterval>;
   private stopping = false;
 
@@ -73,56 +115,43 @@ export class KubernetesTerminals {
     clearInterval(this.timer);
     for (const session of this.sessions.values()) this.finish(session, 'admin_shutdown');
     this.sessions.clear();
-    await Promise.allSettled(this.auditWrites);
+    await Promise.allSettled([...this.auditWrites, ...this.connectionClosures]);
   }
 
   async start(owner: Owner, target: KubernetesTerminalStart, auditStart: (id: string) => Promise<void>, auditEnd: (id: string, reason: string) => void | Promise<void>) {
     const connection = this.connection;
-    if (!connection || this.stopping) throw new DomainError(503, 'KUBERNETES_TERMINAL_UNAVAILABLE');
+    if (!connection) throw new DomainError(503, 'KUBERNETES_TERMINAL_UNAVAILABLE');
+    return this.startConnection(owner, events => connectPodTerminal(connection, target, events), auditStart, auditEnd);
+  }
+
+  async startConnection(owner: Owner, connect: TerminalConnector, auditStart: (id: string) => Promise<void>, auditEnd: (id: string, reason: string) => void | Promise<void>) {
+    if (this.stopping) throw new DomainError(503, 'KUBERNETES_TERMINAL_UNAVAILABLE');
     if (this.sessions.size >= 8 || [...this.sessions.values()].some(session => !session.ended && session.owner.adminId === owner.adminId)) {
       throw new DomainError(409, 'KUBERNETES_TERMINAL_BUSY');
     }
     const id = randomUUID();
     let audited = false;
-    const session: Session = { id, owner, createdAt: Date.now(), queue: [], buffered: 0, ended: false,
+    const session: Session = { id, owner, createdAt: Date.now(), queue: [], buffered: 0, ended: false, connected: false,
       auditEnd: reason => { if (audited) return auditEnd(id, reason); } };
     this.sessions.set(id, session);
     try {
-      const [ca, rawToken] = await Promise.all([readFile(connection.caFile), readFile(connection.tokenFile, 'utf8')]);
-      const token = rawToken.trim();
-      if (!/^[a-zA-Z0-9._~+/-]+=*$/u.test(token)) throw new Error('Invalid service account token');
       await auditStart(id);
       audited = true;
       if (session.ended || this.stopping) {
         if (session.ended) await auditEnd(id, 'start_cancelled');
         throw new Error('Terminal already closed');
       }
-      const socket = new WebSocket(terminalExecUrl(connection, target), protocol, {
-        ca, headers: { authorization: `Bearer ${token}` }, rejectUnauthorized: true, minVersion: 'TLSv1.2',
-        handshakeTimeout, followRedirects: false, perMessageDeflate: false, maxPayload: maxBuffered,
-      });
-      session.socket = socket;
       this.emit(session, { type: 'state', state: 'connecting' });
-      socket.on('open', () => this.emit(session, { type: 'state', state: 'open' }));
-      socket.on('message', (data, binary) => {
-        if (!binary) { this.finish(session, 'invalid_protocol', true); return; }
-        const frame = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
-        if (!frame.length) return;
-        if (frame[0] === 1 || frame[0] === 2) {
-          this.emit(session, { type: 'output', data: frame.subarray(1).toString('base64') });
-        } else if (frame[0] === 3) {
-          try {
-            const status = JSON.parse(frame.subarray(1).toString('utf8')) as { status?: string };
-            this.finish(session, status.status === 'Success' ? 'exit' : 'shell_failed', status.status !== 'Success');
-          } catch { this.finish(session, 'invalid_protocol', true); }
-        }
+      session.connection = await connect({
+        open: () => {
+          if (session.ended || session.connected) return;
+          session.connected = true;
+          this.emit(session, { type: 'state', state: 'open' });
+        },
+        output: bytes => this.emit(session, { type: 'output', data: bytes.toString('base64') }),
+        finish: (reason, failed) => this.finish(session, reason, failed),
       });
-      socket.on('unexpected-response', (_, response) => {
-        response.destroy();
-        this.finish(session, response.statusCode === 403 ? 'permission_denied' : 'upgrade_failed', true);
-      });
-      socket.on('error', () => this.finish(session, 'connection_failed', true));
-      socket.on('close', code => this.finish(session, code === 1000 ? 'exit' : 'connection_closed', code !== 1000));
+      if (session.ended) this.closeConnection(session.connection);
       return { id };
     } catch (error) {
       this.finish(session, 'start_failed', true);
@@ -164,14 +193,14 @@ export class KubernetesTerminals {
 
   input(id: string, owner: Owner, input: KubernetesTerminalInput) {
     const session = this.owned(id, owner);
-    const socket = session.socket;
-    if (session.ended || !socket || socket.readyState !== WebSocket.OPEN) throw new DomainError(409, 'KUBERNETES_TERMINAL_NOT_CONNECTED');
-    if (socket.bufferedAmount > maxBuffered || (input.input && Buffer.byteLength(input.input) > 32768)) {
-      this.finish(session, 'input_limit', true);
+    if (session.ended || !session.connected || !session.connection) throw new DomainError(409, 'KUBERNETES_TERMINAL_NOT_CONNECTED');
+    try {
+      if (input.input && Buffer.byteLength(input.input) > 32768) throw new Error('Terminal input limit');
+      session.connection.input(input);
+    } catch {
+      this.finish(session, 'input_failed', true);
       throw new DomainError(409, 'KUBERNETES_TERMINAL_NOT_CONNECTED');
     }
-    if (input.size) socket.send(Buffer.concat([Buffer.from([4]), Buffer.from(JSON.stringify({ Width: input.size.cols, Height: input.size.rows }))]));
-    if (input.input) socket.send(Buffer.concat([Buffer.from([0]), Buffer.from(input.input)]));
   }
 
   close(id: string, owner: Owner) {
@@ -192,6 +221,12 @@ export class KubernetesTerminals {
     }
   }
 
+  private closeConnection(connection: TerminalConnection) {
+    const closing = Promise.resolve().then(() => connection.close());
+    this.connectionClosures.add(closing);
+    void closing.finally(() => this.connectionClosures.delete(closing)).catch(() => undefined);
+  }
+
   private finish(session: Session, reason: string, failed = false) {
     if (session.ended) return;
     session.ended = true;
@@ -199,7 +234,7 @@ export class KubernetesTerminals {
     const message = `data: ${JSON.stringify({ type: 'state', state: failed ? 'failed' : 'closed', reason })}\n\n`;
     if (session.stream) session.stream.end(message);
     else session.queue.push(message);
-    session.socket?.terminate();
+    if (session.connection) this.closeConnection(session.connection);
     const audit = Promise.resolve(session.auditEnd(reason));
     this.auditWrites.add(audit);
     void audit.finally(() => this.auditWrites.delete(audit)).catch(() => undefined);

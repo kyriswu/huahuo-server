@@ -5,6 +5,7 @@ import {
   KubernetesActionResult, KubernetesCleanup, KubernetesHistory, KubernetesLog, KubernetesLogQuery,
   KubernetesOverview, KubernetesWorkloadAction,
   KubernetesTerminalCapabilities, KubernetesTerminalInput, KubernetesTerminalSession, KubernetesTerminalStart,
+  Node01TerminalStart,
 } from '../../contracts/admin-kubernetes.js';
 import { ErrorSchema, success } from '../../contracts/envelope.js';
 import { KubernetesApiError } from '../../integrations/funasr-compute/kubernetes.js';
@@ -15,6 +16,7 @@ import { assertSuperadmin } from './service.js';
 import { KubernetesDashboard } from './kubernetes-dashboard.js';
 import { createAdminKubernetesTransport } from './workload-pods.js';
 import { KubernetesTerminals, terminalNamespaces } from './kubernetes-terminal.js';
+import { node01, node01Connector } from './node01-terminal.js';
 
 const prefix = '/admin/api/v1/kubernetes';
 const errors = { 400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 503: ErrorSchema };
@@ -32,7 +34,8 @@ function clusterError(error: unknown): never {
 
 export function registerKubernetesDashboardRoutes(app: FastifyInstance, guard: AdminRouteGuard, pool: pg.Pool, environment: string,
   dashboard = new KubernetesDashboard(createAdminKubernetesTransport(), process.env.ADMIN_KUBERNETES_OPERATIONS_ENABLED === 'true', environment),
-  terminalRequest = createAdminKubernetesTransport(), terminals = new KubernetesTerminals()) {
+  terminalRequest = createAdminKubernetesTransport(), terminals = new KubernetesTerminals(),
+  hostConnector = node01Connector(environment, () => app.log.warn({ event: 'admin.node01.terminal.remote_close_failed' }, 'Node01 remote session close could not be confirmed'))) {
   const superadmin = async (req: FastifyRequest) => {
     if (guard.scope(req).role !== 'superadmin') throw new DomainError(403, 'ADMIN_FORBIDDEN');
   };
@@ -46,6 +49,13 @@ export function registerKubernetesDashboardRoutes(app: FastifyInstance, guard: A
         [randomUUID(), scope.adminId, action, target, reason, req.id]);
     });
   };
+  const auditTerminalClose = (req: FastifyRequest, action: string, target: string) => {
+    const scope = guard.scope(req);
+    return (id: string, reason: string) => pool.query(`INSERT INTO admin_audit_events(id,admin_id,action,target_id,reason,trace_id) VALUES($1,$2,$3,$4,$5,$6)`,
+      [randomUUID(), scope.adminId, action, target, JSON.stringify({ sessionId: id, reason }), req.id])
+      .then(() => undefined)
+      .catch(() => req.log.warn({ event: 'admin.kubernetes.terminal.audit_failed' }, 'Terminal close audit failed'));
+  };
   app.addHook('onReady', async () => { if (environment === 'test') terminals.startTimer(); });
   app.addHook('preClose', async () => { await terminals.stop(); });
   const terminalEnabled = () => {
@@ -53,7 +63,7 @@ export function registerKubernetesDashboardRoutes(app: FastifyInstance, guard: A
   };
   app.get(`${prefix}/terminal/capabilities`, { preHandler: read, schema: { response: { 200: Envelope(KubernetesTerminalCapabilities), ...errors } } }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return success({ namespaces: await terminalNamespaces(environment, terminalRequest) }, req.id);
+    return success({ namespaces: await terminalNamespaces(environment, terminalRequest), node01: environment === 'test' && Boolean(hostConnector) }, req.id);
   });
   app.post(`${prefix}/terminal`, { preHandler: write, schema: { body: KubernetesTerminalStart,
     response: { 200: Envelope(KubernetesTerminalSession), ...errors } } }, async (req, reply) => {
@@ -65,12 +75,17 @@ export function registerKubernetesDashboardRoutes(app: FastifyInstance, guard: A
     const scope = guard.scope(req);
     const target = `${input.namespace}/${input.name}/${input.uid}/${input.container}`;
     return success(await terminals.start(scope, input, id => audit(req, 'kubernetes.terminal.open', target)(JSON.stringify({ sessionId: id, shell: input.shell })),
-      (id, reason) => {
-        return pool.query(`INSERT INTO admin_audit_events(id,admin_id,action,target_id,reason,trace_id) VALUES($1,$2,$3,$4,$5,$6)`,
-          [randomUUID(), scope.adminId, 'kubernetes.terminal.close', target, JSON.stringify({ sessionId: id, reason }), req.id])
-          .then(() => undefined)
-          .catch(() => req.log.warn({ event: 'admin.kubernetes.terminal.audit_failed' }, 'Terminal close audit failed'));
-      }), req.id);
+      auditTerminalClose(req, 'kubernetes.terminal.close', target)), req.id);
+  });
+  app.post(`${prefix}/terminal/node01`, { preHandler: write, schema: { body: Node01TerminalStart,
+    response: { 200: Envelope(KubernetesTerminalSession), ...errors } } }, async (req, reply) => {
+    terminalEnabled();
+    if (!hostConnector) throw new DomainError(403, 'NODE01_TERMINAL_DISABLED');
+    reply.header('Cache-Control', 'no-store');
+    const target = `${node01.name}/${node01.instanceId}/${node01.username}`;
+    return success(await terminals.startConnection(guard.scope(req), hostConnector,
+      id => audit(req, 'node01.terminal.open', target)(JSON.stringify({ sessionId: id, username: node01.username })),
+      auditTerminalClose(req, 'node01.terminal.close', target)), req.id);
   });
   app.get(`${prefix}/terminal/:id/events`, { preHandler: read, schema: { params: KubernetesTerminalSession } }, async (req, reply) => {
     terminalEnabled();

@@ -61,6 +61,7 @@
     "dev:h5": "node --watch --import tsx src/entrypoints/h5.ts"
   },
   "dependencies": {
+    "@alicloud/credentials": "2.4.7",
     "@alicloud/dysmsapi20170525": "4.6.0",
     "@alicloud/eci20180808": "2.1.2",
     "@alicloud/openapi-core": "1.0.9",

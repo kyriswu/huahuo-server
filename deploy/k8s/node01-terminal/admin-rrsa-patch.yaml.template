@@ -1,0 +1,29 @@
+# Strategic merge patch for the approved test Admin Deployment only.
+# Substitute the account ID after RRSA is enabled and the scoped role exists.
+spec:
+  template:
+    spec:
+      containers:
+        - name: admin
+          env:
+            - name: ADMIN_NODE01_TERMINAL_ENABLED
+              value: "true"
+            - name: ALIBABA_CLOUD_ROLE_ARN
+              value: acs:ram::<ACCOUNT_ID>:role/huahuo-admin-test-node01-terminal
+            - name: ALIBABA_CLOUD_OIDC_PROVIDER_ARN
+              value: acs:ram::<ACCOUNT_ID>:oidc-provider/ack-rrsa-c9a2fc630daa742ee85b5d0e2e7bbbaac
+            - name: ALIBABA_CLOUD_OIDC_TOKEN_FILE
+              value: /var/run/secrets/ack.alibabacloud.com/rrsa-tokens/token
+          volumeMounts:
+            - name: rrsa-oidc-token
+              mountPath: /var/run/secrets/ack.alibabacloud.com/rrsa-tokens
+              readOnly: true
+      volumes:
+        - name: rrsa-oidc-token
+          projected:
+            defaultMode: 420
+            sources:
+              - serviceAccountToken:
+                  audience: sts.aliyuncs.com
+                  expirationSeconds: 3600
+                  path: token

@@ -1,0 +1,16 @@
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ecs:StartTerminalSession"],
+      "Resource": ["acs:ecs:cn-beijing:<ACCOUNT_ID>:instance/i-2zeaydxol26pp3dxg1ak"],
+      "Condition": { "StringEquals": { "ecs:SessionStartAs": "ecs-assist-user" } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["ecs:EndTerminalSession"],
+      "Resource": ["acs:ecs:cn-beijing:<ACCOUNT_ID>:instance/i-2zeaydxol26pp3dxg1ak"]
+    }
+  ]
+}
