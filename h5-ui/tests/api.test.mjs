@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createGraphApi } from '../src/graph/api.js';
+import { mockTopology } from '../src/graph/mock-data.js';
 
 const { Response, AbortController } = globalThis;
 const asset = i => ({
@@ -25,6 +26,31 @@ function setup() {
 }
 
 describe('图谱接口 · 凭证与请求', () => {
+  it('仅平面视图补齐全量关系时省略 sphere，复用凭证且不改变后续球面请求', async () => {
+    const { fullTopology, topology, fetch, callApp } = setup();
+    const assets = [a, b].map((item, index) => ({ ...item, index }));
+    const graph = { assets, neighbors: [[1], [0]] };
+    fetch.mockResolvedValueOnce(mockTopology(graph)).mockResolvedValueOnce(mockTopology(graph));
+    const full = await fullTopology();
+    expect(full.ids).toEqual([a.assetId, b.assetId]);
+    expect(Array.from(full.ends)).toEqual([0, 1]);
+    await topology();
+    expect(callApp).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls.map(([url, { headers }]) => [url, headers.Accept, headers.Authorization])).toEqual([
+      ['/api/v1/asset-graph?view=topology', 'application/octet-stream', 'Bearer ' + ticket.jwt],
+      ['/api/v1/asset-graph?view=topology', 'application/octet-stream; profile="sphere"', 'Bearer ' + ticket.jwt],
+    ]);
+  });
+
+  it('补齐关系同样拒绝错误格式，并在取消时停止请求', async () => {
+    const { fullTopology, fetch } = setup();
+    await expect(fullTopology()).rejects.toThrow('INVALID_GRAPH');
+    const controller = new AbortController();
+    fetch.mockImplementationOnce(() => { controller.abort(); return success(); });
+    await expect(fullTopology(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  });
+
   it('全景繁忙时有界退避并重新获取，首屏仍可独立请求', async () => {
     vi.useFakeTimers();
     try {
