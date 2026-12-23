@@ -124,6 +124,21 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
     const other = await fixture();
     await expect(service.getContentAsset(other.scope,asset.contentAssetId)).rejects.toMatchObject({statusCode:404});
   });
+  it('completes without publishing a title when the Agent returns NO_TITLE', async () => {
+    const {scope} = await fixture(), {asset,service,finish} = await imageAsset(scope);
+    await finish();
+    const ready = await service.getContentAsset(scope,asset.contentAssetId);
+    const request = vi.fn<typeof fetch>(async () => Response.json({text:'  NO_TITLE\n'}));
+    await run(scope.userId,runner(request).engine);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(request.mock.calls[0]![1]?.body)).prompt).toContain('NO_TITLE');
+    expect(await titleTasks(scope.userId)).toEqual([
+      expect.objectContaining({state:'succeeded',error_code:null}),
+    ]);
+    const saved = await service.getContentAsset(scope,asset.contentAssetId);
+    expect(saved.title).toBe(ready.title);
+    expect(saved.etag).toBe(ready.etag);
+  });
   it.each(['before-interpretation','queued','queued-rename-back','running','rename-back','delete','restore','edit-body'] as const)('protects %s changes', async action => {
     const {scope} = await fixture(), {asset,service,finish} = await imageAsset(scope);
     if (action === 'before-interpretation') {

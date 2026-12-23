@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261223-admin-kubernetes-log-media-type",
-  "baseRevision": "24138129c6377564e57cda072fd7970486cb100c",
+  "baseRevision": "b245f183769bfdd01a95f01022ca8c239477b941",
   "services": [
     "admin"
   ],
@@ -33,7 +33,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "Admin Kubernetes 日志请求声明 application/json, */* 以通过 API serializer 协商，再按纯文本读取日志；错误仅记录上游 HTTP 状态。原 JSON 请求保持兼容。",
-    "steps": "以 #474 真实成功回执为基准。沿用已验证的只读权限和关闭写操作的配置。CI 通过后仅滚动 Admin，验证真实运行中 Pod 日志可读及状态自动刷新。",
+    "steps": "以 #473 Worker 成功发布回执为本候选启用条件。沿用已验证的只读权限和关闭写操作的配置。CI 通过且基准回执确认后，仅滚动 Admin，验证真实运行中 Pod 日志可读及状态自动刷新。",
     "recovery": "如日志读取仍异常，依据 Admin 只记录的上游状态码和 ACK 原生日志核对原因，沿现有发布流程前向修复。"
   },
   "smoke": "health"
