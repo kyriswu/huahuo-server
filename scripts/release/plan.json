@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261223-asset-title-no-title",
-  "baseRevision": "24138129c6377564e57cda072fd7970486cb100c",
+  "id": "20261223-admin-service-topology",
+  "baseRevision": "b245f183769bfdd01a95f01022ca8c239477b941",
   "services": [
-    "worker"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅修改标题生成提示词和 Worker 结果判断，沿用已有任务成功路径，无需迁移或回填。"
+      "reason": "服务拓扑仅使用现有 Kubernetes 只读状态接口，无数据库变更。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "资产标题任务收到 NO_TITLE 时成功结束并保留原标题。现有队列载荷、接口和存储格式兼容。",
-    "steps": "核对测试环境成功版本和 0082 账本，仅滚动 Worker，核对镜像和就绪状态。",
-    "recovery": "若出现异常，核对任务状态并按既有发布流程恢复上一成功 Worker 镜像，避免重放结果未知的调用。"
+    "impact": "管理后台 Kubernetes 运维新增默认服务拓扑，展示九个服务分组及实时副本状态，点击查看工作负载和 Pod。仅 Admin 静态资源变化，API Server、Worker、Scheduler、H5 无业务变更。",
+    "steps": "待核实 #473 Worker 候选 b245f183 的实际成功发布回执后，以该版本为基准，通过 Server CI 后仅滚动 Admin。发布后只读核对服务拓扑、场景切换和 Pod 下钻。",
+    "recovery": "若页面或状态展示异常，核对 Admin 镜像及现有 Kubernetes 查询接口并按现有流程前向修复。"
   },
   "smoke": "health"
 }
