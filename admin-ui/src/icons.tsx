@@ -18,6 +18,12 @@ const shapes = {
   logout: <path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m4-12 4 4-4 4m-5-4h9" />,
   search: <><circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4.5 4.5" /></>,
   refresh: <><path d="M20 8v-4m0 4h-4a7.75 7.75 0 1 0 2.7 8.2" /><path d="m20 8-2-2" /></>,
+  server: <><rect x="4" y="3.5" width="16" height="7" rx="1.5" /><rect x="4" y="13.5" width="16" height="7" rx="1.5" /><path d="M7.5 7h.1m-.1 10h.1M12 7h5m-5 10h5" /></>,
+  workflow: <><rect x="8" y="3" width="8" height="5" rx="1" /><rect x="3" y="16" width="7" height="5" rx="1" /><rect x="14" y="16" width="7" height="5" rx="1" /><path d="M12 8v4m-5.5 4v-4h11v4" /></>,
+  brain: <><path d="M12 6a4 4 0 0 0-7 1 3.5 3.5 0 0 0-1 6 4 4 0 0 0 4 6 4 4 0 0 0 4-3V6Zm0 0a4 4 0 0 1 7 1 3.5 3.5 0 0 1 1 6 4 4 0 0 1-4 6 4 4 0 0 1-4-3" /><path d="M6 11h3m6 0h3M8 15l4-3 4 3" /></>,
+  database: <><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0" /></>,
+  cpu: <><rect x="5" y="5" width="14" height="14" rx="2" /><rect x="9" y="9" width="6" height="6" rx="1" /><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3" /></>,
+  audio: <path d="M3 11v2m4-6v10m5-14v18m5-14v10m4-6v2" />,
   copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></>,
 } satisfies Record<string, ReactNode>;
 

@@ -5,9 +5,10 @@ import { CleanupPodsDialog, PodLogs, WorkloadActionDialog, useKubernetesRefresh,
 import { TabStrip } from './navigation';
 import { useAdminRead } from './session';
 import { CopyValue, Pill } from './ui';
+import { ServiceTopology } from './service-topology';
 import './kubernetes-dashboard.css';
 
-const tabs = [{ key: 'services', label: '服务' }, { key: 'pods', label: '当前 Pod' }, { key: 'history', label: '历史 Pod' }, { key: 'nodes', label: '节点' }] as const;
+const tabs = [{ key: 'topology', label: '服务拓扑' }, { key: 'services', label: '服务' }, { key: 'pods', label: '当前 Pod' }, { key: 'history', label: '历史 Pod' }, { key: 'nodes', label: '节点' }] as const;
 type Tab = (typeof tabs)[number]['key'];
 const workloadStates = {
   ready: ['已就绪', 'success'], starting: ['未就绪 / 更新中', 'warning'], degraded: ['异常', 'danger'],
@@ -100,7 +101,7 @@ function NodeTable({ rows, loading }: { rows: KubernetesNode[]; loading: boolean
 }
 
 export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfToken: string; onSessionExpired: () => void }) {
-  const [tab, setTab] = useState<Tab>('services');
+  const [tab, setTab] = useState<Tab>('topology');
   const [namespace, setNamespace] = useState('');
   const [search, setSearch] = useState('');
   const [podState, setPodState] = useState('');
@@ -165,7 +166,8 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
     {feedback && <Alert type={feedback.type} showIcon title={feedback.text} closable onClose={() => setFeedback(undefined)} />}
     <TabStrip sticky={false} label="Kubernetes 运维" items={tabs} value={tab} onChange={changeTab} controls="kubernetes-panel" />
     <div id="kubernetes-panel" role="tabpanel" aria-label={tabs.find(item => item.key === tab)?.label} className="grid min-w-0 gap-3">
-      <div className="kubernetes-filters">
+      {tab === 'topology' && <ServiceTopology overview={live.data} onPods={viewPods} />}
+      {tab !== 'topology' && <div className="kubernetes-filters">
         {tab !== 'nodes' && <Select aria-label="命名空间" options={namespaces} value={namespace} onChange={setNamespace} />}
         {tab === 'pods' || tab === 'history' ? <Select aria-label="Pod 状态" value={podState} onChange={setPodState}
           options={[{ value: '', label: '全部状态' }, ...Object.entries(podStates).filter(([state]) => tab === 'history'
@@ -174,7 +176,7 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
         {workload && <Button onClick={() => setWorkload('')}>{workload} ×</Button>}
         {tab === 'history' && operationsEnabled && <Button danger disabled={!historyAvailable || !selectedPods.length || selectedPods.length > 20}
           onClick={() => setCleanup(selectedPods)}>清理所选 ({selectedPods.length})</Button>}
-      </div>
+      </div>}
       {tab === 'services' && <ServiceTable rows={filteredWorkloads} pods={pods} operationsEnabled={operationsEnabled} loading={!live.data && Boolean(live.loading)} onPods={viewPods} onAction={setCommand} />}
       {tab === 'nodes' && <NodeTable rows={nodes.filter(row => contains(row.name, row.hostname))} loading={!live.data && Boolean(live.loading)} />}
       {tab === 'history' && <>
