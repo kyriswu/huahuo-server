@@ -23,7 +23,7 @@ function roundPerimeter(nodes) {
 }
 
 // 用资产下标定位，切入局部视图时另建坐标，保留全图拖动后的布局。
-export function createLayout(graph, focus = null, initialPositions = null, onPreview) {
+export function createLayout(graph, focus = null, initialPositions = null, onPreview, { flat = false } = {}) {
   const { ids, edges } = sliceGraph(graph, focus);
   const extent = 49 * Math.sqrt(ids.length);
   const local = focus !== null;
@@ -53,12 +53,24 @@ export function createLayout(graph, focus = null, initialPositions = null, onPre
     q.degree++;
   }
 
+  // 平面全景给独立资产不同的回拉范围，避免它们聚成一圈。
+  // 复用初始布局的固定种子，Worker 和主线程接续拖动时参数一致。
+  if (flat && !local) {
+    for (const p of nodes) {
+      p.degree = graph.degrees?.[p.id] ?? p.degree;
+      p.limit = p.degree ? extent : extent * (.58 + .51 * random());
+      p.pull = p.degree ? overviewCenterStrength(p.degree) : .039 + .016 * random();
+      p.returnForce = p.degree ? .06 : .28;
+    }
+  }
+
   // 中心引力、边的拉力与点间排斥共同约束外形。松手只释放节点，不拉回初始位置。
   function step(energy, held = null) {
     for (const p of nodes) {
       const distance = Math.sqrt(p.x * p.x + p.y * p.y);
-      const center = local ? .039 : overviewCenterStrength(p.degree);
-      const extra = !local && distance > extent ? .68 * (1 - extent / distance) : 0;
+      const center = local ? .039 : p.pull ?? overviewCenterStrength(p.degree);
+      const limit = p.limit ?? extent;
+      const extra = !local && distance > limit ? (p.returnForce ?? .68) * (1 - limit / distance) : 0;
       p.vx -= p.x * (center + extra) * energy;
       p.vy -= p.y * (center + extra) * energy;
     }
@@ -111,7 +123,7 @@ export function createLayout(graph, focus = null, initialPositions = null, onPre
       step(Math.pow(.001, i / 180));
       if (i === 29) onPreview?.(nodes);
     }
-    if (nodes.length > 16 && nodes.length <= 100 && edges.length >= nodes.length) {
+    if (!flat && nodes.length > 16 && nodes.length <= 100 && edges.length >= nodes.length) {
       roundPerimeter(nodes);
     }
   } else if (!local) {

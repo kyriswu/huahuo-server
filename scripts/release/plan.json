@@ -1,26 +1,16 @@
 {
   "version": 1,
-  "id": "20261222-app-config-random",
-  "baseRevision": "8bfa6d6ffc8f2e047c18bd5adc7cb37e28604642",
+  "id": "20261223-graph-2d-3d",
+  "baseRevision": "4d793bcafa6e60bf825d156eff7ffcb1f6ec2805",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0080_app_config_random_fields.sql"
-    ],
-    "preflightSql": "scripts/release/changes/20261222-app-config-random/preflight-db.sql",
-    "verifySql": "scripts/release/changes/20261222-app-config-random/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/app-configs.test.ts",
-      "caseName": "accepts the pre-template admin writes and public reads during the rolling upgrade"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅为 app_configs 追加可空的 jsonb 列，不回填。已有配置保持原公开范围及 JSON 类型。"
+      "reason": "仅更新 H5 知识图谱的显示和交互，沿用原有数据与接口。"
     }
   },
   "configuration": {
@@ -41,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "后台模板支持按请求抽取随机值。API 每次从已发布候选值中抽取，静态配置缓存不变。首页缓存使用 v2，沿用旧通知和失效标记。无 ENV、依赖和任务变化。",
-    "steps": "核对账本至 0079、排空预算和列状态。0080 单事务追加可空列，短时排他锁，无表重写。默认锁等待 10 秒，语句 30 秒。核验列、权限和无外键后依次滚动 Worker、Scheduler、API、Admin，执行认证冒烟。待后台更新完毕再配置新字段。",
-    "recovery": "迁移超时即停止，核对锁和账本后重试。迁移已应用则保留列和账本。旧 API 仍可读取发布样本，旧后台无法编辑随机字段，异常时暂停编辑新模板并向前修复。"
+    "impact": "支持平面和球形两种视图，默认保留 3D，无需更新 App、数据库、配置或任务。",
+    "steps": "以测试环境回执 51066623005 对应的 4d793bca 为基准，CI 通过后仅更新 H5，核验健康、图谱入口、页面模块和布局 Worker。",
+    "recovery": "若异常先核对实际 H5 镜像、成功回执和公网资源，必要时按原发布流程提交前端修复。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }
