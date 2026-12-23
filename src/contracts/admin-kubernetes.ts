@@ -20,6 +20,7 @@ export const KubernetesPod = Type.Object({
   ...PodIdentity, state: PodState, nodeName: MaybeText, owner: MaybeText,
   reason: MaybeText, message: MaybeText, createdAt: MaybeTime, restarts: Count,
   containers: Type.Array(Type.String()),
+  runningContainers: Type.Optional(Type.Array(Type.String())),
 }, Strict);
 
 export const KubernetesWorkload = Type.Object({
@@ -51,6 +52,14 @@ export const KubernetesWorkloadAction = Type.Union([
 ]);
 export const KubernetesCleanup = Type.Object(PodIdentity, Strict);
 export const KubernetesActionResult = Type.Object({ accepted: Type.Literal(true) }, Strict);
+export const KubernetesTerminalCapabilities = Type.Object({ namespaces: Type.Array(KubernetesNamespace) }, Strict);
+export const KubernetesTerminalStart = Type.Object({ ...PodIdentity, container: KubernetesName,
+  shell: Type.Union([Type.Literal('/bin/sh'), Type.Literal('/bin/bash')]) }, Strict);
+export const KubernetesTerminalSession = Type.Object({ id: Type.String({ format: 'uuid' }) }, Strict);
+export const KubernetesTerminalInput = Type.Object({
+  input: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
+  size: Type.Optional(Type.Object({ cols: Type.Integer({ minimum: 1, maximum: 500 }), rows: Type.Integer({ minimum: 1, maximum: 500 }) }, Strict)),
+}, Strict);
 
 export type KubernetesNamespace = Static<typeof KubernetesNamespace>;
 export type KubernetesKind = Static<typeof KubernetesKind>;
@@ -64,3 +73,7 @@ export type KubernetesLog = Static<typeof KubernetesLog>;
 export type KubernetesWorkloadAction = Static<typeof KubernetesWorkloadAction>;
 export type KubernetesCleanup = Static<typeof KubernetesCleanup>;
 export type KubernetesActionResult = Static<typeof KubernetesActionResult>;
+export type KubernetesTerminalCapabilities = Static<typeof KubernetesTerminalCapabilities>;
+export type KubernetesTerminalStart = Static<typeof KubernetesTerminalStart>;
+export type KubernetesTerminalSession = Static<typeof KubernetesTerminalSession>;
+export type KubernetesTerminalInput = Static<typeof KubernetesTerminalInput>;

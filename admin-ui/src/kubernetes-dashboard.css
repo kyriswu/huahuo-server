@@ -14,3 +14,13 @@
 .kubernetes-log-output { min-height: 260px; max-height: 68vh; overflow: auto; padding: var(--space-3); border-radius: var(--radius-control); border: 1px solid var(--border); background: var(--canvas); color: var(--text); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 900px) { .kubernetes-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { .kubernetes-filters .ant-input-search { width: 100%; } .kubernetes-metric { padding: var(--space-2); } }
+
+.kubernetes-terminal-surface {
+  height: min(65vh, 620px);
+  min-height: 320px;
+  min-width: 0;
+  padding: 12px;
+  background: #111827;
+  border-radius: 8px;
+  overflow: hidden;
+}

@@ -119,6 +119,8 @@ patch=$("${K[@]}" create --dry-run=client -f "$ROOT/admin.yaml" -o json | jq -ce
 
 默认处于只读模式。后续经环境负责人确认后单独应用 `manifests/admin-dashboard-operator.yaml` 并配置 Admin 的 `ADMIN_KUBERNETES_OPERATIONS_ENABLED=true`，才开放运维菜单及写接口。看板支持按现有控制器更新策略重启，以及将符合条件的单副本无状态 Deployment 通过滚动更新固定到目标节点。迁移保留原有节点选择约束并检查目标节点就绪、压力及污点；实际调度由 Kubernetes 完成，后续清单发布可能覆盖看板设置的节点固定配置。可以在看板解除由看板设置的固定配置。涉及持久卷、固定节点或可能先停止旧实例的迁移，需按对应服务清单独立处理。
 
+测试环境经授权后可单独应用 `manifests/admin-dashboard-terminal.yaml`，允许现有 Admin ServiceAccount 在两个业务命名空间执行 `pods/exec`。后台实时检查这些权限，只向超级管理员展示运行中容器的交互式 Shell 入口，支持 `/bin/sh` 和 `/bin/bash`。会话与当前管理员登录绑定，最长 30 分钟，断开浏览器或服务退出时关闭，并记录打开和结束事件。终端不记录命令及输出内容，生产环境终端功能关闭。
+
 历史 Pod 默认保留。管理员可以选择清理处于终态、原因为 `Evicted` 的 Pod，操作使用 UID 和资源版本约束，并在 `admin_audit_events` 记录请求、对象及驱逐原因。服务、日志和历史记录缺少集群权限或无法连接时，页面显示不可用状态。上线验收请先核对只读状态、日志和权限，再选择已授权的测试工作负载验证重启、迁移及历史清理。
 
 ## 测试 CPU 节点池

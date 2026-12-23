@@ -1,17 +1,12 @@
 {
   "version": 1,
-  "id": "20261223-admin-service-topology",
-  "baseRevision": "48d369d94e849d8b790e3c005c18a3e67a19e0c5",
-  "services": [
-    "admin"
-  ],
+  "id": "20261223-admin-kubernetes-terminal",
+  "baseRevision": "293c406bb240f307faec637243265d9a918956b7",
+  "services": ["admin"],
   "database": {
     "migrations": [],
     "verifySql": null,
-    "dataChange": {
-      "mode": "none",
-      "reason": "服务拓扑仅使用现有 Kubernetes 只读状态接口，无数据库变更。"
-    }
+    "dataChange": { "mode": "none", "reason": "使用现有 admin_audit_events 记录终端会话打开和结束，无数据库结构或存量数据变更。" }
   },
   "configuration": {
     "mode": "reuse",
@@ -19,21 +14,13 @@
     "reviewedFiles": []
   },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": { "required": false, "reference": null },
+  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
     "mode": "automatic",
-    "impact": "管理后台 Kubernetes 运维新增默认服务拓扑，展示九个服务分组及实时副本状态，点击查看工作负载和 Pod。仅 Admin 静态资源变化，API Server、Worker、Scheduler、H5 无业务变更。 结合已有处理节点状态接口，只在 Worker 确认零节点零任务且 Pod 因节点选择未调度时标记按需待命，保留 Kubernetes 原因。",
-    "steps": "待核实 #475 Admin 日志兼容补丁 48d369d9 实际成功发布回执后，以该版本为基准，通过 Server CI 后仅滚动 Admin。发布后只读核对服务拓扑、场景切换和 Pod 下钻。",
-    "recovery": "若页面或状态展示异常，核对 Admin 镜像及现有 Kubernetes 查询接口并按现有流程前向修复。"
+    "impact": "管理后台新增测试环境 Pod 交互式 Shell，使用现有管理员认证、CSRF、审计和投射令牌；按命名空间检查 Kubernetes pods/exec 权限。现有日志支持优先显示业务容器并列出初始化及临时容器。xterm 仅在打开终端时加载。ws 8.23.4 修复直接终端连接的已知漏洞；共享 SDK 的 HTTP 调用和文档文本切分接口不变。业务 API、Worker、Scheduler 及 H5 的运行行为不受本功能影响。",
+    "steps": "以前次实际成功发布 293c406b 为基准，测试环境按授权预先创建两个命名空间的专用 Role 和 RoleBinding；通过 Server CI 后仅滚动 Admin。发布后核对真实集群权限、日志及运行中容器的 Shell 连接、无副作用输出和断开。",
+    "recovery": "终端入口仅在测试环境且对应命名空间的 Kubernetes 权限可用时显示。若连接异常，核对权限、Admin 镜像及升级链路后前向修复；如需紧急停用可移除专用终端 RoleBinding。"
   },
   "smoke": "health"
 }

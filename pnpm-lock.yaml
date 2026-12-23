@@ -34,10 +34,10 @@ importers:
         version: 5.2.0(@sinclair/typebox@0.34.41)
       '@langchain/core':
         specifier: 1.5.6
-        version: 1.5.6(@opentelemetry/api@1.10.0)(ws@8.22.2)
+        version: 1.5.6(@opentelemetry/api@1.10.0)(ws@8.23.4)
       '@langchain/textsplitters':
         specifier: 1.0.2
-        version: 1.0.2(@langchain/core@1.5.6(@opentelemetry/api@1.10.0)(ws@8.22.2))
+        version: 1.0.2(@langchain/core@1.5.6(@opentelemetry/api@1.10.0)(ws@8.23.4))
       '@opentelemetry/api':
         specifier: 1.10.0
         version: 1.10.0
@@ -111,8 +111,8 @@ importers:
         specifier: 8.14.1
         version: 8.14.1
       ws:
-        specifier: 8.22.2
-        version: 8.22.2
+        specifier: 8.23.4
+        version: 8.23.4
       yauzl:
         specifier: 3.4.0
         version: 3.4.0
@@ -144,9 +144,18 @@ importers:
       '@types/react-dom':
         specifier: ^19.3.0
         version: 19.3.0(@types/react@19.3.0)
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
       '@types/yauzl':
         specifier: 3.4.0
         version: 3.4.0
+      '@xterm/addon-fit':
+        specifier: 0.11.0
+        version: 0.11.0
+      '@xterm/xterm':
+        specifier: 6.0.0
+        version: 6.0.0
       antd:
         specifier: 6.7.0
         version: 6.7.0(luxon@3.7.2)(moment@2.31.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -1798,6 +1807,9 @@ packages:
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
 
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
+
   '@types/yauzl@3.4.0':
     resolution: {integrity: sha512-NRPn5w6h8dhcnmx3YIRQcqMywY/+nND/uOkJessedcrowO3C0AssHp3tMJpxKAwOhFOo0OV1y9VtsC5hbKKBAw==}
 
@@ -1894,6 +1906,12 @@ packages:
 
   '@vitest/utils@3.2.4':
     resolution: {integrity: sha512-fB2V0JFrQSMsCo9HiSq3Ezpdv4iYaXRG1Sx8edX3MwxfyNn83mKiGzOcH+Fkxt4MHxr3y42fQi1oeAInqgX2QA==}
+
+  '@xterm/addon-fit@0.11.0':
+    resolution: {integrity: sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==}
+
+  '@xterm/xterm@6.0.0':
+    resolution: {integrity: sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==}
 
   '@zenfs/core@2.8.0':
     resolution: {integrity: sha512-Jm4s+oCuiD/i8I/OLG5JQnLC2Gh2SQfaIvb5eBdGmIJn3k+SRKcMpqStvouSb/mDrmJotpWvh05mVL3MzGG4sQ==}
@@ -4581,8 +4599,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.22.2:
-    resolution: {integrity: sha512-/rEZ2ejown2N5gxVTHUu9bVVC7ttu0/Tgzf5hbTOixR3Fs7mbbXgn2DbdbcKgJOmpQMtrIUWivtYuVMnp/W/yA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -5054,7 +5072,7 @@ snapshots:
       moment: 2.31.0
       moment-timezone: 0.5.48
       socks-proxy-agent: 6.2.1
-      ws: 8.22.2
+      ws: 8.23.4
       xml2js: 0.6.2
     transitivePeerDependencies:
       - bufferutil
@@ -5400,12 +5418,12 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@langchain/core@1.5.6(@opentelemetry/api@1.10.0)(ws@8.22.2)':
+  '@langchain/core@1.5.6(@opentelemetry/api@1.10.0)(ws@8.23.4)':
     dependencies:
       '@cfworker/json-schema': 4.1.9
       '@standard-schema/spec': 1.1.0
       js-tiktoken: 1.0.21
-      langsmith: 0.16.2(@opentelemetry/api@1.10.0)(ws@8.22.2)
+      langsmith: 0.16.2(@opentelemetry/api@1.10.0)(ws@8.23.4)
       mustache: 4.2.0
       p-queue: 6.6.2
       zod: 4.6.7
@@ -5417,9 +5435,9 @@ snapshots:
       - openai
       - ws
 
-  '@langchain/textsplitters@1.0.2(@langchain/core@1.5.6(@opentelemetry/api@1.10.0)(ws@8.22.2))':
+  '@langchain/textsplitters@1.0.2(@langchain/core@1.5.6(@opentelemetry/api@1.10.0)(ws@8.23.4))':
     dependencies:
-      '@langchain/core': 1.5.6(@opentelemetry/api@1.10.0)(ws@8.22.2)
+      '@langchain/core': 1.5.6(@opentelemetry/api@1.10.0)(ws@8.23.4)
       js-tiktoken: 1.0.21
 
   '@lukeed/ms@2.0.2': {}
@@ -6357,6 +6375,10 @@ snapshots:
 
   '@types/unist@3.0.3': {}
 
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 24.3.0
+
   '@types/yauzl@3.4.0':
     dependencies:
       '@types/node': 24.3.0
@@ -6502,6 +6524,10 @@ snapshots:
       '@vitest/pretty-format': 3.2.4
       loupe: 3.2.1
       tinyrainbow: 2.0.0
+
+  '@xterm/addon-fit@0.11.0': {}
+
+  '@xterm/xterm@6.0.0': {}
 
   '@zenfs/core@2.8.0':
     dependencies:
@@ -8060,12 +8086,12 @@ snapshots:
 
   kuler@2.0.0: {}
 
-  langsmith@0.16.2(@opentelemetry/api@1.10.0)(ws@8.22.2):
+  langsmith@0.16.2(@opentelemetry/api@1.10.0)(ws@8.23.4):
     dependencies:
       p-queue: 6.6.2
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
-      ws: 8.22.2
+      ws: 8.23.4
 
   layout-base@1.0.2: {}
 
@@ -9552,7 +9578,7 @@ snapshots:
     dependencies:
       async-limiter: 1.0.1
 
-  ws@8.22.2: {}
+  ws@8.23.4: {}
 
   xml2js@0.6.2:
     dependencies:
