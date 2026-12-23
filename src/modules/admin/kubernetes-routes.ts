@@ -23,7 +23,7 @@ function clusterError(error: unknown): never {
     if (error.status === 403) throw new DomainError(403, 'KUBERNETES_PERMISSION_DENIED');
     if (error.status === 404) throw new DomainError(404, 'KUBERNETES_OBJECT_NOT_FOUND');
     if (error.status === 409) throw new DomainError(409, 'KUBERNETES_OBJECT_CHANGED');
-    if (error.status === 400 || error.status === 422) throw new DomainError(409, 'KUBERNETES_REQUEST_REJECTED');
+    if (error.status === 400 || error.status === 406 || error.status === 422) throw new DomainError(409, 'KUBERNETES_REQUEST_REJECTED');
   }
   throw new DomainError(503, 'KUBERNETES_UNAVAILABLE');
 }
@@ -54,7 +54,10 @@ export function registerKubernetesDashboardRoutes(app: FastifyInstance, guard: A
   app.get(`${prefix}/logs`, { preHandler: read, schema: { querystring: KubernetesLogQuery, response: { 200: Envelope(KubernetesLog), ...errors } } }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     try { return success(await dashboard.logs(req.query as KubernetesLogQuery), req.id); }
-    catch (error) { clusterError(error); }
+    catch (error) {
+      if (error instanceof KubernetesApiError) req.log.warn({ event: 'admin.kubernetes.logs.unavailable', upstreamStatus: error.status }, 'Kubernetes container log request failed');
+      clusterError(error);
+    }
   });
   app.post(`${prefix}/workload-action`, { preHandler: write, schema: { body: KubernetesWorkloadAction, response: { 200: Envelope(KubernetesActionResult), ...errors } } }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
