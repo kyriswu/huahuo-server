@@ -1,3 +1,4 @@
+import { recoverTitleDispatch } from '../modules/content-assets/title-jobs.js';
 import type pg from 'pg';
 import { finalizeBusinessFailureTx } from '../modules/tasks/business-finalization.js';
 import { failInsightAttempt } from '../modules/content-assets/insight-jobs.js';
@@ -9,7 +10,7 @@ import { encodeDocumentReference } from '../modules/ingestion/document-reference
 import { abandonRunningAttemptSql } from '../modules/tasks/lifecycle.js';
 import { hasNodeStartup, nodeStartContinuationSql, resumesNodeStart } from '../modules/processing-nodes/task-continuation.js';
 import { releasedLeaseSql, type SchedulerDeliveryPolicy, type WorkerDeliveryPolicy } from '../modules/tasks/delivery-policy.js';
-import { funAsrTaskKind, insightKind, isFunAsrTask } from '../modules/tasks/model.js';
+import { funAsrTaskKind, insightKind, isFunAsrTask, titleGenerationKind } from '../modules/tasks/model.js';
 import { TaskScheduler, type TaskPublisher } from '../modules/tasks/scheduler.js';
 import { enrollmentKind } from '../modules/voiceprint/model.js';
 import { expiredVoiceprint, voiceprintBacklog } from '../modules/voiceprint/task-dispatch.js';
@@ -36,6 +37,10 @@ const schedulerDeliveryPolicy: SchedulerDeliveryPolicy = {
   continuations: { waiting, cancelled: `(${funAsrContinuationSql} OR (${recoverableParserIntentSql})) AND ${releasedLeaseSql}` },
   recoverable: funAsrRecoverySql,
   async recover(tx, task) {
+    if (task.kind === titleGenerationKind && task.external_state !== 'none') {
+      await recoverTitleDispatch(tx,task);
+      return 'handled';
+    }
     if (task.kind === insightKind && task.state === 'running') {
       // The task lock also fences creation of the durable model intent. When
       // this attempt has not registered an intent, it can be delivered again.

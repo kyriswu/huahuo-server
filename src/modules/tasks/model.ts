@@ -64,6 +64,7 @@ export async function enqueueIntent(tx:pg.PoolClient,taskIds:string | readonly s
   ON CONFLICT(task_id) WHERE status IN ('pending','delivering') DO UPDATE SET available_at=least(task_outbox.available_at,excluded.available_at)`,[ids,delayMs,carrier.traceparent?JSON.stringify(carrier):null,queues]);
 }
 export const linkExtractionKind = 'content-asset.link-extract';
+export const titleGenerationKind = 'content-asset.generate-title';
 export const initialOutlineKind = 'content-asset.initial-outline';
 export const initialOutlineReference = (assetId: string, rawRevision: string) => `initial-outline:${assetId}:${rawRevision}`;
 export const extractOriginalKind = 'content-asset.extract-original';
@@ -73,7 +74,7 @@ export const linkOutlineReference = (assetId: string, rawRevision: string) => `l
 export const insightKind = 'content-asset.insight';
 export const positioningKind = 'basic-positioning.analyze';
 // Keep retired tag jobs visible in their owner’s task history.
-export const accountAssetTaskKinds = [positioningKind,enrollmentKind,initialOutlineKind,extractOriginalKind,fileDocumentParseKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
+export const accountAssetTaskKinds = [titleGenerationKind,positioningKind,enrollmentKind,initialOutlineKind,extractOriginalKind,fileDocumentParseKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
 export function taskDto(t:TaskRow) {
  return {taskId:t.id,taskType:t.kind,state:t.state,...(accountAssetTaskKinds.includes(t.kind)?{}:{workspaceId:t.workspace_id}),version:t.version,
   attempt:t.attempt_no-t.resume_count,resultId:t.result_id,createdAt:t.created_at.toISOString(),updatedAt:t.updated_at.toISOString(),
