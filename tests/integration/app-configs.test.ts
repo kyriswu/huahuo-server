@@ -841,6 +841,71 @@ it('limits table privileges to the API and admin roles and retains a foreign-key
   expect(foreignKeys.rows).toEqual([]);
 });
 
+it('stages a grouped random field until republish and merges independent draws into one flat array', async () => {
+  const key = 'ai_chat_tag';
+  const url = '/admin/api/v1/app-config-templates/t_' + randomUUID();
+  const field = { component: 'random', label: '推荐', required: true };
+  const options = ['x', 'y'].map(value => ({ value, label: value }));
+  const groups = [
+    { id: 'learn', name: '学一步', values: ['a1', 'a2'], count: 1 },
+    { id: 'start', name: '从我出发', values: ['b1', 'b2'], count: 1 },
+    { id: 'example', name: '看示例', values: ['c1', 'c2'], count: 1 },
+  ];
+  const template = (revision: number, setting: object) => admin.inject({
+    method: 'PUT', headers: auth, url,
+    payload: { name: '提问', revision, definition: { mode: 'object', sortable: false, publishable: false, fields: [
+      { ...field, key: 'audio', options }, { ...field, key: 'learn_one_step', ...setting },
+    ] } },
+  });
+  const created = await template(0, { options });
+  const id = created.json().data.id;
+  templateIds.add(id);
+  expect((await bind(key, id)).statusCode).toBe(200);
+  const rowId = randomUUID();
+  const path = adminPath + '/' + key + '/records';
+  const save = (revision: number, templateRevision: number, value: unknown) => admin.inject({
+    method: 'PUT', url: path, headers: auth, payload: { revision, templateRevision, rows: [
+      { id: rowId, data: { audio: 1, learn_one_step: value }, enabled: true },
+    ] },
+  });
+  expect((await save(1, 1, 1)).statusCode).toBe(200);
+  expect((await template(1, { groups: [groups[0], groups[0]] })).statusCode).toBe(400);
+  expect((await template(1, { groups })).statusCode).toBe(200);
+  const read = async () => (await admin.inject({ url: path, headers: auth })).json().data;
+  const pending = await read();
+  expect(pending.pendingRandomChanges).toBe(true);
+  expect(pending.value.learn_one_step).toHaveLength(1);
+  expect(pending.rows[0].data.learn_one_step).toEqual({});
+  expect((await api.inject(appPath + '/' + key)).json().data[key].learn_one_step).toHaveLength(1);
+  expect((await save(2, 1, 1)).statusCode).toBe(409);
+  for (const invalid of [1, { learn: 3 }, { start: 0 }, { invalid: 1 }])
+    expect((await save(2, 2, invalid)).statusCode).toBe(400);
+  expect((await save(2, 2, {})).statusCode).toBe(200);
+  expect((await read()).pendingRandomChanges).toBe(false);
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+  for (const suffix of ['', '/' + key, '?keys=' + key + ',absent']) {
+    const res = await api.inject(appPath + suffix);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.json().data[key]).toEqual({ audio: ['x'], learn_one_step: ['a1', 'b1', 'c1'] });
+  }
+  random.mockReturnValue(0.99);
+  expect((await api.inject(appPath + '/' + key)).json().data[key].learn_one_step).toEqual(['a2', 'b2', 'c2']);
+  random.mockRestore();
+  expect((await save(3, 2, { learn: 2 })).statusCode).toBe(200);
+  expect((await template(2, { groups: groups.toReversed() })).statusCode).toBe(200);
+  expect((await read()).pendingRandomChanges).toBe(true);
+  expect((await save(4, 3, { learn: 2 })).statusCode).toBe(200);
+  const sample = (await api.inject(appPath + '/' + key)).json().data[key].learn_one_step;
+  expect(sample.slice(0, 2)).toEqual([expect.stringMatching(/^c/), expect.stringMatching(/^b/)]);
+  expect(sample.slice(2).sort()).toEqual(['a1', 'a2']);
+  expect((await template(3, { groups: [{ ...groups[0], values: ['only'] }, groups[1]] })).statusCode).toBe(200);
+  const shrunk = await read();
+  expect(shrunk.pendingRandomChanges).toBe(true);
+  expect(shrunk.rows[0].data.learn_one_step).toEqual({});
+  expect(shrunk.value.learn_one_step).toHaveLength(4);
+  expect((await save(5, 4, {})).json().data.value.learn_one_step).toEqual(['only', expect.stringMatching(/^b/)]);
+});
+
 it('publishes random fields as arrays and bypasses caching only for responses containing them', async () => {
   const options = ['audio', 'link', 'image'].map(value => ({ label: value.toUpperCase(), value }));
   const field = { key: 'content', component: 'random', label: '推荐', options, required: true };
