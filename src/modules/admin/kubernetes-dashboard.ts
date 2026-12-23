@@ -1,6 +1,6 @@
 import type {
   KubernetesCleanup, KubernetesHistory, KubernetesKind, KubernetesLog, KubernetesLogQuery, KubernetesNamespace,
-  KubernetesNode, KubernetesOverview, KubernetesPod, KubernetesWorkload, KubernetesWorkloadAction,
+  KubernetesNode, KubernetesOverview, KubernetesPod, KubernetesWorkload, KubernetesWorkloadAction, KubernetesTerminalStart,
 } from '../../contracts/admin-kubernetes.js';
 import { type KubernetesTransport } from '../../integrations/funasr-compute/kubernetes.js';
 import { DomainError } from '../identity/store.js';
@@ -40,7 +40,7 @@ const workloadPath = (namespace: KubernetesNamespace, resource: string, name?: s
 
 function summarizePod(raw: KubeObject, namespace: KubernetesNamespace, replicaSetOwners: Map<string, string>): KubernetesPod {
   const metadata = object(raw.metadata), spec = object(raw.spec), status = object(raw.status);
-  const current = objects(status.containerStatuses), init = objects(status.initContainerStatuses);
+  const current = objects(status.containerStatuses), init = objects(status.initContainerStatuses), ephemeral = objects(status.ephemeralContainerStatuses);
   const conditions = objects(status.conditions);
   const scheduled = conditions.find(condition => condition.type === 'PodScheduled');
   const ready = conditions.find(condition => condition.type === 'Ready');
@@ -67,7 +67,9 @@ function summarizePod(raw: KubeObject, namespace: KubernetesNamespace, replicaSe
     reason: string(status.reason) ?? string(containerIssue?.reason) ?? (state === 'pending' ? string(scheduled?.reason) : null),
     message: (string(status.message) ?? string(containerIssue?.message) ?? (state === 'pending' ? string(scheduled?.message) : null))?.slice(0, 800) ?? null,
     createdAt: timestamp(metadata.creationTimestamp), restarts: [...init, ...current].reduce((sum, container) => sum + count(container.restartCount), 0),
-    containers: [...objects(spec.initContainers), ...objects(spec.containers)].flatMap(container => string(container.name) ?? []),
+    containers: [...objects(spec.containers), ...objects(spec.initContainers), ...objects(spec.ephemeralContainers)].flatMap(container => string(container.name) ?? []),
+    runningContainers: metadata.deletionTimestamp || ['Failed', 'Succeeded'].includes(String(status.phase)) ? []
+      : [...current, ...init, ...ephemeral].filter(container => object(container.state).running).flatMap(container => string(container.name) ?? []),
   };
 }
 
@@ -231,7 +233,7 @@ export class KubernetesDashboard {
   async logs(input: KubernetesLogQuery): Promise<KubernetesLog> {
     const pod = await this.readPod(input);
     const spec = object(pod.spec);
-    if (![...objects(spec.containers), ...objects(spec.initContainers)].some(container => container.name === input.container)) {
+    if (![...objects(spec.containers), ...objects(spec.initContainers), ...objects(spec.ephemeralContainers)].some(container => container.name === input.container)) {
       throw new DomainError(400, 'KUBERNETES_CONTAINER_INVALID');
     }
     const query = new URLSearchParams({ container: input.container, previous: String(input.previous ?? false),
@@ -239,6 +241,11 @@ export class KubernetesDashboard {
     const text = await this.call({ method: 'GET', path: `${podPath(input.namespace, input.name)}/log?${query}`, responseType: 'text' });
     if (typeof text !== 'string') throw new Error('KUBERNETES_LOG_INVALID');
     return { text, observedAt: new Date().toISOString() };
+  }
+
+  async requireRunningContainer(input: KubernetesTerminalStart) {
+    const pod = summarizePod(await this.readPod(input), input.namespace, new Map());
+    if (!pod.runningContainers?.includes(input.container)) throw new DomainError(409, 'KUBERNETES_CONTAINER_NOT_RUNNING');
   }
 
   async cleanup(input: KubernetesCleanup, audit: (detail: string) => Promise<void>) {

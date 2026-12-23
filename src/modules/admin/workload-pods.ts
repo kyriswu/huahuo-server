@@ -156,17 +156,22 @@ async function listWorkloadPods(request: KubernetesTransport, workload: Workload
   return pods;
 }
 
-export function createAdminKubernetesTransport() {
+export function adminKubernetesConnection() {
   const host = process.env.KUBERNETES_SERVICE_HOST;
   const port = process.env.KUBERNETES_SERVICE_PORT_HTTPS ?? '443';
   const tokenFile = `${credentials}/token`;
   if (!host || !existsSync(tokenFile)) return;
   const ip = isIP(host);
   if (!ip || !/^\d{1,5}$/u.test(port) || Number(port) < 1 || Number(port) > 65535) return;
-  return createKubernetesTransport({
+  return {
     apiUrl: `https://${ip === 6 ? '[' + host + ']' : host}:${port}`,
     tokenFile, caFile: `${credentials}/ca.crt`, requestTimeoutMs: 2500,
-  });
+  };
+}
+
+export function createAdminKubernetesTransport() {
+  const connection = adminKubernetesConnection();
+  return connection && createKubernetesTransport(connection);
 }
 
 export function registerWorkloadPodAdminRoutes(

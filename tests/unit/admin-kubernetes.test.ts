@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { KubernetesTransport } from '../../src/integrations/funasr-compute/kubernetes.js';
 import { KubernetesDashboard } from '../../src/modules/admin/kubernetes-dashboard.js';
 import { registerKubernetesDashboardRoutes } from '../../src/modules/admin/kubernetes-routes.js';
+import { terminalNamespaces } from '../../src/modules/admin/kubernetes-terminal.js';
 import { DomainError } from '../../src/modules/identity/store.js';
 
 const namespace = 'ns-applications' as const;
@@ -114,6 +115,33 @@ describe('Kubernetes admin dashboard', () => {
     await expect(dashboard.logs({ ...podIdentity, container: 'other' })).rejects.toMatchObject({ code: 'KUBERNETES_CONTAINER_INVALID' });
   });
 
+  it('permits terminal access only to a running container in the current Pod identity', async () => {
+    const request = cluster();
+    const dashboard = new KubernetesDashboard(request);
+    const input = { ...podIdentity, shell: '/bin/sh' as const, container: 'api' };
+    await expect(dashboard.requireRunningContainer(input)).rejects.toMatchObject({ code: 'KUBERNETES_CONTAINER_NOT_RUNNING' });
+    request.mockResolvedValueOnce({ ...evicted,
+      spec: { containers: [{ name: 'api' }], initContainers: [{ name: 'preflight' }], ephemeralContainers: [{ name: 'debug' }] },
+      status: { phase: 'Running', containerStatuses: [{ name: 'api', state: { running: {} } }],
+        initContainerStatuses: [{ name: 'preflight', state: { terminated: {} } }] },
+    });
+    await expect(dashboard.requireRunningContainer(input)).resolves.toBeUndefined();
+    await expect(dashboard.requireRunningContainer({ ...input, uid: 'replaced' })).rejects.toMatchObject({ code: 'KUBERNETES_OBJECT_CHANGED' });
+  });
+
+  it('checks both exec permissions independently in the two authorized test namespaces', async () => {
+    const request = vi.fn<KubernetesTransport>(async input => {
+      const body = input.body as { spec: { resourceAttributes: { namespace: string; verb: string; subresource: string } } };
+      expect(input.path).toBe('/apis/authorization.k8s.io/v1/selfsubjectaccessreviews');
+      expect(body.spec.resourceAttributes.subresource).toBe('exec');
+      return { status: { allowed: body.spec.resourceAttributes.namespace === 'ns-applications' || body.spec.resourceAttributes.verb === 'get' } };
+    });
+    expect(await terminalNamespaces('production', request)).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+    expect(await terminalNamespaces('test', request)).toEqual(['ns-applications']);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
   it('audits before rolling restart and uses a version precondition', async () => {
     const request = cluster();
     const audit = vi.fn(async () => { expect(request.mock.calls.some(([call]) => call.method === 'PATCH')).toBe(false); });
@@ -178,6 +206,10 @@ describe('Kubernetes admin dashboard', () => {
       expect((await app.inject({ url: `${prefix}/workload-action`, method: 'POST', headers: { authorization: 'superadmin' }, payload: { ...workloadIdentity, action: 'restart' } })).statusCode).toBe(403);
       expect((await app.inject({ url: `${prefix}/workload-action`, method: 'POST', headers: { authorization: 'superadmin', 'x-csrf-token': 'valid' }, payload: { ...workloadIdentity, namespace: 'kube-system', action: 'restart' } })).statusCode).toBe(400);
       expect((await app.inject({ url: `${prefix}/workload-action`, method: 'POST', headers: { authorization: 'superadmin', 'x-csrf-token': 'valid' }, payload: { ...workloadIdentity, action: 'restart' } })).statusCode).toBe(403);
+      const payload = { ...podIdentity, container: 'api', shell: '/bin/sh' };
+      expect((await app.inject({ url: `${prefix}/terminal`, method: 'POST', headers: { authorization: 'operator', 'x-csrf-token': 'valid' }, payload })).statusCode).toBe(403);
+      expect((await app.inject({ url: `${prefix}/terminal`, method: 'POST', headers: { authorization: 'superadmin' }, payload })).statusCode).toBe(403);
+      expect((await app.inject({ url: `${prefix}/terminal`, method: 'POST', headers: { authorization: 'superadmin', 'x-csrf-token': 'valid' }, payload: { ...payload, namespace: 'kube-system' } })).statusCode).toBe(400);
       expect(request).not.toHaveBeenCalled();
       expect((await app.inject({ url: `${prefix}/overview`, headers: { authorization: 'superadmin' } })).statusCode).toBe(200);
     } finally { await app.close(); }

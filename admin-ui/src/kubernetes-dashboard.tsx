@@ -1,6 +1,6 @@
 import { Alert, Button, Input, Select, Space, Table, Tooltip, type TableProps } from 'antd';
-import { useEffect, useState } from 'react';
-import type { KubernetesHistory, KubernetesNode, KubernetesOverview, KubernetesPod, KubernetesWorkload } from '../../src/contracts/admin-kubernetes';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import type { KubernetesHistory, KubernetesNode, KubernetesOverview, KubernetesPod, KubernetesWorkload, KubernetesTerminalCapabilities } from '../../src/contracts/admin-kubernetes';
 import { CleanupPodsDialog, PodLogs, WorkloadActionDialog, useKubernetesRefresh, type WorkloadCommand } from './kubernetes-actions';
 import { TabStrip } from './navigation';
 import { useAdminRead } from './session';
@@ -8,6 +8,8 @@ import { CopyValue, Pill } from './ui';
 import { ServiceTopology } from './service-topology';
 import { isElasticStandby, type ComputeReport, type ElasticReports } from './service-topology-data';
 import './kubernetes-dashboard.css';
+
+const PodTerminal = lazy(() => import('./kubernetes-terminal').then(module => ({ default: module.PodTerminal })));
 
 const tabs = [{ key: 'topology', label: '服务拓扑' }, { key: 'services', label: '服务' }, { key: 'pods', label: '当前 Pod' }, { key: 'history', label: '历史 Pod' }, { key: 'nodes', label: '节点' }] as const;
 type Tab = (typeof tabs)[number]['key'];
@@ -68,9 +70,10 @@ function ServiceTable({ rows, pods, reports, loading, operationsEnabled, onPods,
     pagination={pagination} locale={{ emptyText: '没有符合条件的服务' }} />;
 }
 
-function PodTable({ rows, loading, historical, operationsEnabled, selected, onSelect, onLogs, onCleanup }: {
+function PodTable({ rows, loading, historical, operationsEnabled, terminalNamespaces, selected, onSelect, onLogs, onTerminal, onCleanup }: {
   rows: KubernetesPod[]; loading: boolean; historical: boolean; operationsEnabled: boolean; selected: string[]; onSelect: (keys: string[]) => void;
-  onLogs: (row: KubernetesPod) => void; onCleanup: (rows: KubernetesPod[]) => void;
+  terminalNamespaces: KubernetesTerminalCapabilities['namespaces']; onLogs: (row: KubernetesPod) => void;
+  onTerminal: (row: KubernetesPod) => void; onCleanup: (rows: KubernetesPod[]) => void;
 }) {
   const columns: TableProps<KubernetesPod>['columns'] = [
     { title: 'Pod / 所属工作负载', width: 275, render: (_, row) => <div className="kubernetes-cell"><CopyValue value={row.name} /><small>{row.namespace} · {row.owner ?? '独立 Pod'}</small></div> },
@@ -79,8 +82,9 @@ function PodTable({ rows, loading, historical, operationsEnabled, selected, onSe
     { title: '重启次数', dataIndex: 'restarts', width: 86 },
     { title: '创建时间', width: 145, render: (_, row) => formatDate(row.createdAt) },
     { title: '状态原因', width: 200, render: (_, row) => <Tooltip title={row.message}><span className="break-all">{row.reason ?? '—'}</span></Tooltip> },
-    { title: '操作', width: historical ? 132 : 78, render: (_, row) => <Space size={4}>
+    { title: '操作', width: historical || terminalNamespaces.length ? 132 : 78, render: (_, row) => <Space size={4}>
       <Button type="link" size="small" disabled={!row.containers.length} onClick={() => onLogs(row)}>日志</Button>
+      {!historical && terminalNamespaces.includes(row.namespace) && <Button type="link" size="small" disabled={!row.runningContainers?.length} onClick={() => onTerminal(row)}>终端</Button>}
       {historical && operationsEnabled && row.state === 'evicted' && <Button type="link" size="small" danger onClick={() => onCleanup([row])}>清理</Button>}
     </Space> },
   ];
@@ -112,6 +116,7 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
   const [podState, setPodState] = useState('');
   const [workload, setWorkload] = useState('');
   const [logPod, setLogPod] = useState<KubernetesPod>();
+  const [terminalPod, setTerminalPod] = useState<KubernetesPod>();
   const [command, setCommand] = useState<WorkloadCommand>();
   const [cleanup, setCleanup] = useState<KubernetesPod[]>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -120,12 +125,14 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
   const [historyRevision, refreshHistory] = useKubernetesRefresh(60_000);
   const live = useAdminRead<KubernetesOverview>('kubernetes/overview', revision, onSessionExpired, true);
   const history = useAdminRead<KubernetesHistory>('kubernetes/history', historyRevision, onSessionExpired, true);
+  const terminalCapabilities = useAdminRead<KubernetesTerminalCapabilities>('kubernetes/terminal/capabilities', historyRevision, onSessionExpired, true);
   const asr = useAdminRead<ComputeReport>('asr/compute-status', revision, onSessionExpired, true);
   const docling = useAdminRead<ComputeReport>('document-parser/compute-status', revision, onSessionExpired, true);
   const reports: ElasticReports = { 'funasr-cpu': asr.data, 'docling-cpu': docling.data };
   const liveAvailable = live.data?.status === 'available';
   const historyAvailable = history.data?.status === 'available';
   const operationsEnabled = liveAvailable && live.data?.operationsEnabled === true;
+  const terminalNamespaces = liveAvailable ? terminalCapabilities.data?.namespaces ?? [] : [];
   const environment = live.data?.environment === 'test' ? '测试环境' : live.data?.environment === 'production' ? '正式环境' : live.data?.environment === 'development' ? '开发环境' : live.data?.environment;
   const pods = live.data?.pods ?? [];
   const oldPods = history.data?.pods ?? [];
@@ -162,7 +169,8 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
     <div className="kubernetes-live-meta" role="status">
       {environment && <Pill>{environment}</Pill>}
       <Pill tone={liveAvailable ? 'success' : 'warning'}>{liveAvailable ? '实时监控中' : live.loading ? '正在连接' : '集群状态不可用'}</Pill>
-      {!operationsEnabled && <Pill>只读模式</Pill>}
+      {!operationsEnabled && <Pill>{terminalNamespaces.length ? '工作负载只读' : '只读模式'}</Pill>}
+      {terminalNamespaces.length > 0 && <Pill tone="success">交互终端已启用</Pill>}
       <span>当前状态每 5 秒刷新 · {live.data?.observedAt ? `采集于 ${formatDate(live.data.observedAt)}` : '等待集群数据'}</span>
     </div>
     {(live.error || live.data?.status !== 'available' && live.data && !live.loading) && <Alert type="warning" showIcon
@@ -194,9 +202,10 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
         {!historyAvailable && !history.loading && <Alert type="warning" showIcon title="暂时无法读取历史 Pod。" />}
       </>}
       {(tab === 'pods' || tab === 'history') && <PodTable rows={shownPods} loading={Boolean(tab === 'pods' ? !live.data && live.loading : !history.data && history.loading)}
-        historical={tab === 'history'} operationsEnabled={operationsEnabled} selected={selected} onSelect={setSelected} onLogs={setLogPod} onCleanup={setCleanup} />}
+        historical={tab === 'history'} operationsEnabled={operationsEnabled} terminalNamespaces={terminalNamespaces} selected={selected} onSelect={setSelected} onLogs={setLogPod} onTerminal={setTerminalPod} onCleanup={setCleanup} />}
     </div>
     {logPod && <PodLogs key={logPod.uid} pod={logPod} onSessionExpired={onSessionExpired} onClose={() => setLogPod(undefined)} />}
+    {terminalPod && <Suspense fallback={<p role="status">正在加载终端…</p>}><PodTerminal key={terminalPod.uid} pod={terminalPod} csrfToken={csrfToken} onSessionExpired={onSessionExpired} onClose={() => setTerminalPod(undefined)} /></Suspense>}
     {command && <WorkloadActionDialog command={command} nodes={nodes} csrfToken={csrfToken} onSessionExpired={onSessionExpired}
       onClose={() => setCommand(undefined)} onDone={() => { setCommand(undefined); refresh(); setFeedback({ type: 'success', text: '操作已提交，正在等待 Kubernetes 更新服务状态。' }); }} />}
     {cleanup && <CleanupPodsDialog pods={cleanup} csrfToken={csrfToken} onSessionExpired={onSessionExpired}
