@@ -31,3 +31,71 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: huahuo-admin-pod-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: huahuo-admin-dashboard-nodes
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: huahuo-admin-dashboard-nodes
+subjects:
+  - kind: ServiceAccount
+    name: sa-huahuo-admin-pod-reader
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: huahuo-admin-dashboard-nodes
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: huahuo-admin-dashboard-workloads
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huahuo-admin-dashboard-workloads
+  namespace: ns-applications
+subjects:
+  - kind: ServiceAccount
+    name: sa-huahuo-admin-pod-reader
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: huahuo-admin-dashboard-workloads
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huahuo-admin-dashboard-workloads
+  namespace: ns-monitoring
+subjects:
+  - kind: ServiceAccount
+    name: sa-huahuo-admin-pod-reader
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: huahuo-admin-dashboard-workloads
