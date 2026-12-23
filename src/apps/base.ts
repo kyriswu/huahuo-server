@@ -52,7 +52,9 @@ export async function buildBase({ config, dependencies, backgroundHealthy, backg
   const runtimeSettings = deps.pool ? new RuntimeSettings(deps.pool, config) : undefined;
   app.decorate('drainTimeoutSnapshotMs', () => runtimeSettings?.drainTimeoutSnapshotMs() ?? DEFAULT_DRAIN_TIMEOUT_MS);
   app.decorate('readDrainTimeoutMs', async () => runtimeSettings ? runtimeSettings.readDrainTimeoutMs() : DEFAULT_DRAIN_TIMEOUT_MS);
-  await app.register(swagger, { openapi: { info: { title: `Huahuo ${config.role}`, version: identity.version } } });
+  await app.register(swagger, { openapi: { info: { title: `Huahuo ${config.role}`, version: identity.version },
+    ...(config.role === 'api-server' ? { components: { securitySchemes: { bearerAuth: { type: 'http' as const, scheme: 'bearer', bearerFormat: 'JWT' } } } } : {}),
+  } });
   app.addHook('onRequest', (req, reply, done) => {
     reply.header('X-Trace-Id', req.id).header('Cache-Control', 'no-store');
     withTelemetryRuntime(telemetry, () => withTraceContext(req.headers, () => {

@@ -1,3 +1,7 @@
+## 腾讯云实时 ASR 凭证配置（2026-12-23）
+
+沿用现有运行角色，只给 API 注入四项 `TENCENT_ASR_*` 配置，默认关闭，无新容器或迁移。临时测试 PostgreSQL/Redis 已清理，应用未部署。[验收记录](acceptance/tencent-realtime-speech.md)
+
 ## 聊天回复沉淀
 
 临时 PostgreSQL 和 Redis 验收完成并已回收，无迁移或新增运行配置。共享测试环境尚未部署该功能。[验收证据](acceptance/chat-history-management.md#验收证据)

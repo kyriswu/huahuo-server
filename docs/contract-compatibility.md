@@ -1,3 +1,7 @@
+## 腾讯云实时语音识别凭证（2026-12-23）
+
+新增 `POST /api/v1/speech/credentials`，需现有花火登录，无请求体/查询/幂等头，返回 AppId、临时凭证及 Unix 秒时间。既有接口契约不变；Apifox 中未找到条目，未自动新增。客户端契约与错误码见[接入记录](acceptance/tencent-realtime-speech.md#客户端契约)，真实 SDK 联调待验收。
+
 # Server 契约与阶段记录
 
 ## 聊天回复沉淀
