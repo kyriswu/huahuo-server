@@ -1,16 +1,19 @@
 {
   "version": 1,
-  "id": "20261223-graph-flat-perf",
-  "baseRevision": "97d770fb7592b83215d8c7a0ea4fd7d71b2b687d",
+  "id": "20261223-task-failure-diagnostics",
+  "baseRevision": "3a8ca7ad3d35ce4384a286192cfdf623dc6543ac",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "H5 图谱点绘制和已有拓扑读取时序调整。节点、计数、匹配与关联列表继续使用原接口，无数据库变更。"
+      "reason": "任务阶段是内存诊断上下文，错误原因由现有日志序列化器输出；任务表结构、状态转换、队列及回调协议沿用现有实现。"
     }
   },
   "configuration": {
@@ -31,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 H5 知识图谱。大图 2D 使用 WebGL2 批绘，首个平面视图复用现有拓扑，后台补齐真实关系时保留镜头、点位和选中态。接口参数与鉴权、数据结构、App 容器及 3D 渲染沿用既有实现。",
-    "steps": "核对 #468 实际成功回执及累计差异，通过 Server CI 后仅更新 H5，验证公开健康入口和图谱静态资源。用 iOS/Android 原生 WebView 对照拖动、缩放与弱网切换。",
-    "recovery": "核对 H5 公网资源和部署回执；异常沿现有发布流程前向修复。"
+    "impact": "Worker 文档提取、深度洞察与资产图谱记录失败阶段及原始异常；API、Scheduler、Admin 共享 HTTP 客户端诊断或消费 Loki 证据。任务载荷、业务错误码、客户端契约及历史回执格式保持兼容。H5 为独立静态服务。",
+    "steps": "核对 #469 已成功部署回执；通过 Server CI 后依次更新 Worker、Scheduler、API、Admin。测试环境用隔离测试输入验证文档解析与语义分析日志关联及异常原因，按实际 taskId 或语义事件 traceId 查询 Loki。",
+    "recovery": "通过现有发布回执核对各角色的镜像和 readiness；若诊断日志有缺项，沿正常发布流程前向修复。"
   },
   "smoke": "health"
 }

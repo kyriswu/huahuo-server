@@ -25,7 +25,7 @@ export interface ExtractionResponse {
   results: Array<Record<string,unknown>&{content:string;input_index:number}>; errors: unknown[];
 }
 export class DocumentExtractionError extends ParserExecutionError {
-  constructor(code: string, outcome: 'settled' | 'unknown', readonly retryable = false,readonly statusCode?:number,readonly terminalState?:string) { super(code, outcome); this.name = 'DocumentExtractionError'; }
+  constructor(code: string, outcome: 'settled' | 'unknown', readonly retryable = false,readonly statusCode?:number,readonly terminalState?:string, options?:ErrorOptions) { super(code, outcome, options); this.name = 'DocumentExtractionError'; }
 }
 export const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -199,14 +199,14 @@ export class DocumentExtractionClient {
         }
         try { return {status:response.status,body:await readJsonResponse(response,this.config.maxResponseBytes)}; }
         catch(error) {
-          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_TOO_LARGE')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_TOO_LARGE','unknown');
-          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_EMPTY')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_EMPTY_RESPONSE','unknown');
-          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE','unknown');
+          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_TOO_LARGE')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_TOO_LARGE','unknown',false,undefined,undefined,{cause:error});
+          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_EMPTY')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_EMPTY_RESPONSE','unknown',false,undefined,undefined,{cause:error});
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE','unknown',false,undefined,undefined,{cause:error});
         }
       });
     } catch(error) {
       if(error instanceof DocumentExtractionError)throw error;
-      throw new DocumentExtractionError(headersReceived?'DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE':'DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN','unknown',!headersReceived);
+      throw new DocumentExtractionError(headersReceived?'DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE':'DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN','unknown',!headersReceived,undefined,undefined,{cause:error});
     }
   }
 
@@ -244,13 +244,13 @@ export class DocumentExtractionClient {
         if (hooks.openOriginal) {
           if (files.length!==1) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID','settled');
           try { stream=await hooks.openOriginal(); }
-          catch { throw new DocumentExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',true); }
+          catch (error) { throw new DocumentExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',true,undefined,undefined,{cause:error}); }
           encoded=nativeFileBody(stream,files[0]!,contexts,hooks.callbackUrl,headers,hooks.exportImages === true,hooks.nativeOptions);
           init.body=Readable.toWeb(encoded) as unknown as ReadableStream<Uint8Array>;
           init.duplex='half';
         } else init.body=JSON.stringify(payload);
         try { submission=await hooks.beforeSubmit(); }
-        catch(error){if(error instanceof DocumentExtractionError)throw error;throw new DocumentExtractionError('DOCUMENT_EXTRACTION_PRE_SUBMISSION_FAILED','settled',true);}
+        catch(error){if(error instanceof DocumentExtractionError)throw error;throw new DocumentExtractionError('DOCUMENT_EXTRACTION_PRE_SUBMISSION_FAILED','settled',true,undefined,undefined,{cause:error});}
         if(submission){
           init.method='PUT';
           response=await this.request(this.submissionUrl(context,submission),init,
@@ -307,7 +307,7 @@ export class DocumentExtractionClient {
       } else if (!['queued', 'pending', 'running'].includes(String(job.state))) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_STATE_UNKNOWN', 'unknown');
       if(hooks.singleStep)throw new ParserExecutionDeferred('external');
       try { await sleep(this.config.pollMs, undefined, { signal }); }
-      catch { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN', 'unknown', true); }
+      catch (error) { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN', 'unknown', true,undefined,undefined,{cause:error}); }
     }
   }
   private submissionUrl(context:ParserContext,submission:DocumentSubmission){

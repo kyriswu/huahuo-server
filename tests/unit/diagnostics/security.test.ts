@@ -153,7 +153,8 @@ describe('diagnostic authorization and isolation', () => {
     const nanos=String(BigInt(Date.now()-10000)*1_000_000n);
     const stream=(env:string,rawEnv:string,id:string,trace:string)=>{
       return {stream:{env,service:'huahuo-server',role:'worker'},values:[[nanos,JSON.stringify({
-        env:rawEnv,service:'huahuo-server',role:'worker',taskId:id,traceId:trace,event:'task.step.started',msg:'DO NOT RETURN RAW CONTENT',
+        env:rawEnv,service:'huahuo-server',role:'worker',taskId:id,traceId:trace,event:'task.step.error',stage:'document_write_back',retryAttempt:1,resumeCount:3,msg:'DO NOT RETURN RAW CONTENT',
+        err:{type:'ManagedExtractionError',code:'DOCUMENT_EXTRACTION_UNKNOWN',cause:{type:'TypeError',message:'DO NOT RETURN PROVIDER TEXT',cause:{type:'Error',code:'ECONNREFUSED'}}},
       })]]};
     };
     const fetcher=vi.fn(async()=>Response.json({status:'success',data:{resultType:'streams',result:[
@@ -164,6 +165,9 @@ describe('diagnostic authorization and isolation', () => {
     const reader=new LokiReader(settings,fetcher as unknown as typeof fetch);
     const response=await reader.related(selected,AbortSignal.timeout(3000));
     expect(response.state).toBe('matched');expect(response.evidence).toHaveLength(1);
+    expect(response.evidence[0]?.summary).toContain('stage=document_write_back');
+    expect(response.evidence[0]?.summary).toContain('retryAttempt=1');
+    expect(response.evidence[0]?.summary).toContain('code=ECONNREFUSED');
     expect(JSON.stringify(response)).not.toContain('DO NOT RETURN');
     const [url,request]=fetcher.mock.calls[0] as unknown as [URL,RequestInit];
     expect(url.pathname).toBe('/loki/api/v1/query_range');
