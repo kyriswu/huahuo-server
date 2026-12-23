@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261223-admin-kubernetes-log-media-type",
-  "baseRevision": "b245f183769bfdd01a95f01022ca8c239477b941",
+  "id": "20261223-admin-service-topology",
+  "baseRevision": "48d369d94e849d8b790e3c005c18a3e67a19e0c5",
   "services": [
     "admin"
   ],
@@ -10,14 +10,13 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "修复读取 Pod 日志的 API 内容协商，无数据结构或数据写入变化。"
+      "reason": "服务拓扑仅使用现有 Kubernetes 只读状态接口，无数据库变更。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [],
-    "verifyFile": "scripts/release/changes/20261223-admin-kubernetes-log-media-type/verify-config.mjs"
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin Kubernetes 日志请求声明 application/json, */* 以通过 API serializer 协商，再按纯文本读取日志；错误仅记录上游 HTTP 状态。原 JSON 请求保持兼容。",
-    "steps": "以 #473 Worker 成功发布回执为本候选启用条件。沿用已验证的只读权限和关闭写操作的配置。CI 通过且基准回执确认后，仅滚动 Admin，验证真实运行中 Pod 日志可读及状态自动刷新。",
-    "recovery": "如日志读取仍异常，依据 Admin 只记录的上游状态码和 ACK 原生日志核对原因，沿现有发布流程前向修复。"
+    "impact": "管理后台 Kubernetes 运维新增默认服务拓扑，展示九个服务分组及实时副本状态，点击查看工作负载和 Pod。仅 Admin 静态资源变化，API Server、Worker、Scheduler、H5 无业务变更。 结合已有处理节点状态接口，只在 Worker 确认零节点零任务且 Pod 因节点选择未调度时标记按需待命，保留 Kubernetes 原因。",
+    "steps": "待核实 #475 Admin 日志兼容补丁 48d369d9 实际成功发布回执后，以该版本为基准，通过 Server CI 后仅滚动 Admin。发布后只读核对服务拓扑、场景切换和 Pod 下钻。",
+    "recovery": "若页面或状态展示异常，核对 Admin 镜像及现有 Kubernetes 查询接口并按现有流程前向修复。"
   },
   "smoke": "health"
 }
