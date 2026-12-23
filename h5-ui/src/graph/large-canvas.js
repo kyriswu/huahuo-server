@@ -429,22 +429,63 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       drawn.push(star);
     }
   }
+  // 稀疏全景只保留几条不扎堆的短实线，弧光周围留出黑色空间。
+  function overviewArcs() {
+    const maxLength = count < 30 ? 1.53 : .51;
+    const limit = Math.ceil(8*Math.sqrt(count/170));
+    const candidates = [];
+    for (const edge of region.edges) {
+      const a = ends[edge*2], b = ends[edge*2+1];
+      const p = stars[a], q = stars[b];
+      const depth = Math.min(p.view[2],q.view[2]);
+      const distance = Math.hypot(p.px-q.px,p.py-q.py);
+      if (depth < .102 || distance < .086 || distance >= maxLength) continue;
+      const score = 1.4*Number(a===latest || b===latest)+1.1*Number(p.hub || q.hub)+1.14*depth+
+        .36*priorities[edge]+.5*(p.grain+q.grain)-2.56*Math.abs(distance-.24);
+      candidates.push({edge,a,b,score});
+    }
+    candidates.sort((p,q)=>q.score-p.score || p.edge-q.edge);
+    const chosen = [], used = new Map();
+    const cross = (a,b,c) => (b.px-a.px)*(c.py-a.py)-(b.py-a.py)*(c.px-a.px);
+    for (const item of candidates) {
+      const {a,b} = item;
+      const left = used.get(a) ?? 0, right = used.get(b) ?? 0;
+      if (left+right > 1) continue;
+      const p = stars[a], q = stars[b];
+      if (chosen.some(other=>{
+        if (a===other.a || a===other.b || b===other.a || b===other.b) return false;
+        const u = stars[other.a], v = stars[other.b];
+        return cross(p,q,u)*cross(p,q,v)<0 && cross(u,v,p)*cross(u,v,q)<0 ||
+          Math.hypot(p.px+q.px-u.px-v.px,p.py+q.py-u.py-v.py)<.39;
+      })) continue;
+      used.set(a,left+1);
+      used.set(b,right+1);
+      chosen.push(item);
+      if (chosen.length>=limit) break;
+    }
+    return chosen.map(item=>item.edge);
+  }
+
   function prepareEdges() {
     tips.clear();
     paths.length = 0;
+    const arcWeight = count < 1200 && !browse ? clamp((2.15-scale)/.40,0,1) : 0;
+    const overview = arcWeight && selected === null ? new Set(overviewArcs()) : null;
     for (const edge of region.edges) {
       const a = ends[edge*2], b = ends[edge*2+1];
       const left = stars[a], right = stars[b];
       const depth = Math.min(left.view[2],right.view[2]);
       if (depth <= 0) continue;
       const focus = a === selected || b === selected;
-      const alpha = Math.sqrt(Math.min(nodeOpacity(a),nodeOpacity(b)));
+      const arc = overview?.has(edge) ? arcWeight : 0;
+      const alpha = Math.sqrt(Math.min(nodeOpacity(a),nodeOpacity(b))) * (focus || arc ? 1 : 1-arcWeight);
       if (!alpha) continue;
       // 由端点方向决定弯曲方向。方位接近的两条边走向一致，避免在起点绕成交叉。
       const phi = Math.atan2(right.py-left.py,right.px-left.px);
-      const bend = focus ? -.12*Math.cos(phi-.24) : 0;
+      const bend = focus ? -.12*Math.cos(phi-.24) :
+        Math.sign((left.px*right.py-left.py*right.px)||1)*(.126+.056*left.grain)*arc;
       const path = arcPath(left.view,right.view,radius,bend,left.shell,right.shell);
-      paths.push({ a,b,edge,path,focus,alpha,depth });
+      paths.push({ a,b,edge,path,focus,alpha,depth,arc });
       if (focus) tips.add(a === selected ? b : a);
     }
     if (!tips.size) return;
@@ -487,7 +528,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     // 全景压低常显线，放大时渐进恢复。主动选中的连线和翻一翻保留原亮度。
     const overview = browse ? 1 : .46+.54*clamp((scale-1)/2,0,1);
     const background = (1-dim)*(1-.35*clamp((scale-1)/3,0,1)) + dim*.43*(1-.79*clamp((scale-1)/2,0,1));
-    for (const { path, focus, alpha, depth, a, b, gradient } of paths) {
+    for (const { path, focus, alpha, depth, a, b, gradient, arc } of paths) {
       if (focus) {
         ctx.strokeStyle = gradient;
         ctx.lineWidth = Math.max(.62,.78/density);
@@ -502,6 +543,15 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
         ctx.lineWidth = (.42+.25*style.sparse)*(1-.15*region.dense);
         ctx.strokeStyle = '#ffe2c6';
         ctx.globalAlpha = overview*Math.min(1,alpha*background*exposure*(.74+.26*depth)/(1+distance*1.15))*(1-.42*region.dense);
+        if (arc) {
+          const line=ctx.createLinearGradient(path[0],path[1],path.at(-2),path.at(-1));
+          line.addColorStop(0,'#ffd198');
+          line.addColorStop(.46,'#e9b37e72');
+          line.addColorStop(1,'#ffe6c9');
+          ctx.strokeStyle=line;
+          ctx.lineWidth+=(.61-ctx.lineWidth)*arc;
+          ctx.globalAlpha+=((.51+.31*depth)*alpha*background-ctx.globalAlpha)*arc;
+        }
       }
       ctx.beginPath();
       ctx.moveTo(path[0],path[1]);

@@ -10,17 +10,20 @@ export function sphereStyle(count) {
     return t*t*(3-2*t);
   }
   const sparse = 1-growth(12,3000);
+  const pointBlend = clamp((n-500)/700,0,1);
   return {
     radiusRatio:.37+.093*growth(3,3000),
     sparse,
     material:Math.min(1,sparse*1.10),
     largePoint:Math.max(0,1-Math.log(n)/Math.log(3000)),
+    arcStrength:.45+.55*(1-growth(500,10000)),
+    arcPointBlend:1-pointBlend*pointBlend*(3-2*pointBlend),
   };
 }
 
 // 半径放大一倍时，屏幕单位面积上的点数约为原来的四分之一。
-export function crowding(count, zoom) {
-  return clamp(Math.log(count/(3000*zoom*zoom))/Math.log(10000/3000),0,1);
+export function crowding(count, zoom, start = 3000, end = 10000) {
+  return clamp(Math.log(count/(start*zoom*zoom))/Math.log(end/start),0,1);
 }
 
 function unit(values) {
@@ -149,15 +152,12 @@ export function sphereLayout({ ids, moves, degrees }, { xy, display, offsets }, 
   candidates.sort((a,b) => b.degree-a.degree || b.grain-a.grain);
   const lights = [];
   const limit = Math.min(18,Math.ceil(Math.sqrt(n)*.28));
-  // 少量资产时保留原来的亮芯数量。另选几处真实的关联密集区域，只给地表一点余光。
-  const regions = Math.min(18,limit+4);
   const proximity = n > 3000 ? .925 : .81;
   for (const star of candidates) {
-    if (lights.length === regions) break;
+    if (lights.length === limit) break;
     const [x,y,z] = star.normal;
     if (lights.some(([u,v,w]) => x*u+y*v+z*w > proximity)) continue;
-    star.hub = lights.length < limit;
-    star.island = star.hub ? 1 : .73;
+    star.hub = true;
     lights.push(star.normal);
   }
   return { stars, radius };
@@ -198,29 +198,16 @@ export function pathDistance(path, x, y) {
   return Math.sqrt(best);
 }
 
-// 体纹理依次保存细节、真实节点密度和高关联节点周围的暖光。
+// 体纹理保存细节和真实节点密度。
 // 在球体自身坐标系采样，无经度接缝，也不会在旋转时跟着屏幕滑动。
 export function surfaceField(stars, size) {
   const volume = new Float32Array(size**3);
-  const texels = new Uint8Array(size**3*3);
+  const texels = new Uint8Array(size**3*2);
   const span = size/2-2;
-  for (const {normal, degree, island} of stars) {
+  for (const {normal, degree} of stars) {
     const x = span*normal[0]+size/2-.5;
     const y = span*normal[1]+size/2-.5;
     const z = span*normal[2]+size/2-.5;
-    // 只为原有的重点资产烘焙柔光，交叠时取更亮的一处，不随帧数重复计算。
-    if (island) {
-      const reach = span*.38;
-      for (let k=Math.max(0,Math.ceil(z-reach)); k<=Math.min(size-1,z+reach); k++) {
-        for (let j=Math.max(0,Math.ceil(y-reach)); j<=Math.min(size-1,y+reach); j++) {
-          for (let i=Math.max(0,Math.ceil(x-reach)); i<=Math.min(size-1,x+reach); i++) {
-            const d = ((x-i)**2+(y-j)**2+(z-k)**2)/(reach*reach);
-            const index = (i+size*(j+k*size))*3+2;
-            texels[index] = Math.max(texels[index],255*island*Math.max(0,1-d)**5);
-          }
-        }
-      }
-    }
     const weight = 1 + 2*degree/(degree+5);
     for (let k = Math.round(z)-1; k <= Math.round(z)+1; k++) {
       for (let j = Math.round(y)-1; j <= Math.round(y)+1; j++) {
@@ -235,8 +222,8 @@ export function surfaceField(stars, size) {
   const scale = 4*Math.PI*span*span / (4.5*stars.length);
   for (let i = 0; i < volume.length; i++) {
     state = (Math.imul(1664525,state)+1013904223) >>> 0;
-    texels[3*i] = state >>> 24;
-    texels[3*i+1] = 255*(1-Math.exp(-volume[i]*scale));
+    texels[2*i] = state >>> 24;
+    texels[2*i+1] = 255*(1-Math.exp(-volume[i]*scale));
   }
   return texels;
 }
