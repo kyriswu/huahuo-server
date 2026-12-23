@@ -21,9 +21,11 @@ export function createFlatLabels(ctx, ids, metadata, onLabels) {
 
   function draw(points, active, { width, height, scale, fitScale, dt, titlesVisible }) {
     if (disposed) return false;
-    const threshold = Math.max(.4, fitScale * 1.15);
-    const alpha = titlesVisible ? clamp(Math.log2(scale / threshold), 0, 1) : 0;
-    const limit = Math.min(32, Math.max(1, Math.floor(width * height / 12500)));
+    const stops = Math.log2(scale / fitScale);
+    const home = active ? 0 : ids.length <= 16 ? 2 : ids.length < 100 ? 1 : 0;
+    const alpha = titlesVisible ? clamp((stops + (home ? 1 : -.15))*2,0,1) : 0;
+    const limit = Math.min(8,Math.max(1,Math.floor(width*height/24000)),
+      stops < .15 ? home : 3 + Math.floor(stops*1.5));
     const span = Math.max(1, Math.min(144, width - 12));
     const margin = (span + 10) / 2;
     const chosen = [];
@@ -36,7 +38,7 @@ export function createFlatLabels(ctx, ids, metadata, onLabels) {
       const y = p.sy + p.r + 8;
       if (y >= height || chosen.some(b => Math.abs(b.x - x) < span + 8 && Math.abs(b.y - y) < 23)) return;
       const row = rows.get(p.id) ?? { opacity: 0 };
-      row.target = main ? 1 : alpha * (active && !p.lit ? .5 : 1);
+      row.target = main ? 1 : alpha;
       row.p = p;
       row.x = x;
       row.y = y;
@@ -45,12 +47,13 @@ export function createFlatLabels(ctx, ids, metadata, onLabels) {
     }
 
     if (titlesVisible && active) admit(active);
-    if (alpha) {
-      // 两遍扫描，各自最多检查 32 个屏幕位置，无需对全图排序。
+    if (alpha && !active) {
+      // 优先保留原有标题，在清晰的点旁补位，无需逐帧排序。
       for (const keep of [true, false]) {
         for (const p of points) {
-          if (chosen.length === limit) break;
-          if (p.id === active?.id || rows.has(p.id) !== keep) continue;
+          if (chosen.length >= limit) break;
+          if (rows.has(p.id) !== keep) continue;
+          if (!keep && p.dim < .8 && p.r < 1.35) continue;
           admit(p);
         }
       }

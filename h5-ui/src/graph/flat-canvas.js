@@ -1,9 +1,8 @@
-import { createSpacing } from './flat-spacing.js';
-import { detailOpacity } from './flat-detail.js';
-import { createDragStep } from './flat-motion.js';
 import { bindGestures } from './gestures.js';
 import { dotScale, layerOpacity, overviewRadius } from './flat-layout.js';
 import { createFlatLabels } from './flat-labels.js';
+import { createDragStep } from './flat-motion.js';
+import { detailZoom, visibility } from './regions.js';
 import { selectionGuide } from './sphere-detail.js';
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -16,14 +15,10 @@ export function createFlatCanvas(canvas, topology, events, {
   const ctx = canvas.getContext('2d');
   const doc = canvas.ownerDocument;
   const { ids } = topology;
-  const { nodes, layers, detail, ends = topology.ends } = model;
+  const { nodes, layers, radius, detail:adjacent, ends = topology.ends } = model;
   let step = model.step;
-  const sizePivot = detail ? Math.max(3, 1.2 * (topology.totalEdges ?? ends.length / 2) * 2 / nodes.length) : 0;
-  let spacingDirty = true;
-  const spread = detail && createSpacing(nodes.length);
-  const buckets = Array.from({length:12},()=>[]);
-  const selectable = [];
-  const linked = new Set();
+  const fill = .69+.31*clamp(Math.log(nodes.length/8)/Math.log(58),0,1);
+  const crowd = clamp(Math.log(nodes.length/80)/Math.log(3000/80),0,1);
   const labels = createFlatLabels(ctx, ids, metadata, onLabels);
   let width = 0, height = 0, fitScale = 1, minZoom = .045;
   let { cx = 0, cy = 0, scale = 1, fitted = true } = camera ?? {};
@@ -48,7 +43,6 @@ export function createFlatCanvas(canvas, topology, events, {
     }
   }
   function scaleChanged(show = false) {
-    spacingDirty = true;
     const value = 100 * Math.log(scale / minZoom) / Math.log(maxZoom / minZoom);
     events.zoom(value, Math.round(scale * 100), show);
     events.homeChanged(!fitted);
@@ -63,8 +57,8 @@ export function createFlatCanvas(canvas, topology, events, {
       bottom = Math.max(bottom,p.y);
     }
     fitScale = Math.min(nodes.length < 4 ? 1.45 : maxZoom,
-      Math.max(1,width-38) / Math.max(1,right-left),
-      Math.max(1,height-38) / Math.max(1,bottom-top));
+      fill*Math.max(1,width-42) / Math.max(2*radius,right-left),
+      fill*Math.max(1,height-80) / Math.max(2*radius,bottom-top));
     minZoom = Math.min(.045, fitScale / 2);
     if (fitted) {
       cx = (left + right) / 2;
@@ -73,13 +67,7 @@ export function createFlatCanvas(canvas, topology, events, {
     } else scale = clamp(scale,minZoom,maxZoom);
     scaleChanged();
   }
-  function stopDrag() {
-    if (!detail) return;
-    step = model.step;
-    energy = 0;
-  }
   function fit() {
-    stopDrag();
     fitted = true;
     measure();
   }
@@ -104,134 +92,129 @@ export function createFlatCanvas(canvas, topology, events, {
     scaleChanged(true);
   }
   function playback(play, time) {
-    spacingDirty = true;
     playing = play;
     elapsed = time;
     events.play(play, time === Infinity);
     schedule();
   }
 
-  function stroke(p,q) {
-    if (!p.alpha || !q.alpha) return;
-    if (Math.max(p.sx,q.sx) < 0 || Math.min(p.sx,q.sx) > width ||
-        Math.max(p.sy,q.sy) < 0 || Math.min(p.sy,q.sy) > height) return;
-    ctx.moveTo(p.sx,p.sy);
-    ctx.lineTo(q.sx,q.sy);
-  }
-  // 按透明度合批。两端都进入视野才绘制普通边，长线淡化，选中时另外画全邻接。
-  function detailLinks(active, stops) {
-    for (const bucket of buckets) bucket.length=0;
-    selectable.length=0;
-    for (const e of detail.edgesForDraw) {
-      if (detail.edgeStart[e]>=stops && detail.edgeStart[e]>=0) break;
-      const a=ends[2*e], b=ends[2*e+1];
-      const p=nodes[a], q=nodes[b];
-      if (!p.alpha || !q.alpha) continue;
-      if (p===active || q===active) {
-        if (events.selectEdges!==false) selectable.push({a,b});
-        continue;
-      }
-      if (!p.inset || !q.inset) continue;
-      const length=Math.hypot(p.sx-q.sx,p.sy-q.sy);
-      const weight=1-.72*detailOpacity(0,(length-66)*.16/145);
-      const opacity=Math.min(p.alpha,q.alpha,detailOpacity(detail.edgeStart[e],stops))
-        * Math.min(p.inset,q.inset)*weight;
-      if (!opacity) continue;
-      buckets[Math.ceil(opacity*buckets.length)-1].push(e);
-      if (events.selectEdges!==false && opacity>=.12) selectable.push({a,b});
-    }
-    for (const [index,bucket] of buckets.entries()) {
-      if (!bucket.length) continue;
-      ctx.globalAlpha=(index+1)/buckets.length*(active ? .32 : 1);
-      ctx.beginPath();
-      for (const e of bucket) stroke(nodes[ends[2*e]],nodes[ends[2*e+1]]);
-      ctx.stroke();
-    }
+  // 前景使用真实邻接表。对比全景绘制层的短线时，两者不共享名额。
+  function neighbor(id,j) {
+    const k = (adjacent ?? layout).links[j]*2;
+    return nodes[ends[k] === id ? ends[k+1] : ends[k]];
   }
 
+  function locatePoint(p) {
+    const room = clamp(events.selectionTop(),height/2,height);
+    const limits = [];
+    for (let j=(adjacent ?? layout).offsets[p.id]; j<(adjacent ?? layout).offsets[p.id+1]; j++) {
+      const q = neighbor(p.id,j);
+      if (!hidden.has(q.id)) limits.push(Math.min(
+        (width/2-22)/Math.abs(p.x-q.x), (room/2-32)/Math.abs(p.y-q.y)));
+    }
+    limits.sort((a,b)=>b-a);
+    // 只用于取景，关联点与总数不做截断。没有邻居时保留一小片上下文。
+    const target = limits.length ? limits[Math.min(5,limits.length)-1] : fitScale*2.4;
+    zoom(Math.max(fitScale,Math.min(fitScale*3.2,target)));
+    cx = p.x;
+    cy = p.y + (height-room)/(2*scale);
+  }
+
+  function edgeStrength(p,q,focus,first) {
+    const fade = Math.min(p.margin,q.margin);
+    if (!fade || focus) return fade;
+    const d = Math.hypot(p.sx-q.sx,p.sy-q.sy);
+    const reach = Math.min(width,height)*(first ? .85 : .32-.12*crowd);
+    return fade * clamp((reach-d)/(reach*.48),0,1);
+  }
+  function stroke(p,q,opacity,gradient) {
+    if (!opacity) return;
+    if (gradient) {
+      const line = ctx.createLinearGradient(p.sx,p.sy,q.sx,q.sy);
+      line.addColorStop(0,'#d7d7d7');
+      line.addColorStop(.52,'#bcbcbcb9');
+      line.addColorStop(1,'#d7d7d7');
+      ctx.strokeStyle = line;
+    }
+    ctx.globalAlpha = opacity;
+    ctx.beginPath();
+    ctx.moveTo(p.sx,p.sy);
+    ctx.lineTo(q.sx,q.sy);
+    ctx.stroke();
+  }
   function links(active, stops) {
-    ctx.lineWidth = .86;
-    ctx.strokeStyle = '#3F3F3F';
-    if (detail) detailLinks(active,stops);
-    else for (const layer of layers) {
+    ctx.lineWidth = nodes.length < 150 ? .8 : .64;
+    for (const layer of layers) {
       const opacity = layerOpacity(layer.start, stops);
       if (!opacity) break;
-      ctx.globalAlpha = opacity * (active ? .32 : 1);
-      ctx.beginPath();
+      const first = layer === layers[0];
+      const fade = opacity * (active ? .24 : 1) * (first ? .53-.09*crowd : .42);
+      ctx.strokeStyle = '#848484';
       for (const {a,b} of layer.edges) {
-        if (a !== active?.id && b !== active?.id) stroke(nodes[a],nodes[b]);
+        const p = nodes[a], q = nodes[b];
+        if (active === p || active === q) continue;
+        const strength = edgeStrength(p,q,false,first);
+        if (strength) stroke(p,q,fade*strength,first);
       }
-      ctx.stroke();
     }
-    // 选中时直接从邻接表读取，避免只显示当前缩放层中的少量关联。
     if (!active) return;
-    const { offsets, links } = detail ?? layout;
-    ctx.beginPath();
-    for (let j = offsets[active.id]; j < offsets[active.id+1]; j++) {
-      const i = links[j] * 2;
-      const other = nodes[ends[i] === active.id ? ends[i+1] : ends[i]];
-      other.lit = true;
-      stroke(active, other);
+    const {offsets} = adjacent ?? layout;
+    const degree = offsets[active.id+1]-offsets[active.id];
+    const power = .8/Math.sqrt(1+.036*Math.max(0,degree-6));
+    ctx.lineWidth = .9;
+    for (let j=offsets[active.id]; j<offsets[active.id+1]; j++) {
+      const q = neighbor(active.id,j);
+      q.lit = true;
+      stroke(active,q,power*edgeStrength(active,q,true),true);
     }
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = 2;
-    ctx.stroke();
   }
   function draw(time) {
     frame = null;
     if (disposed || suspended || !width || !height) return;
     const dt = clamp(time - lastTime, 1, 34);
     lastTime = time;
-    if (playing || energy > .001) spacingDirty = true;
     if (playing) {
       elapsed += dt;
       if (elapsed >= span + 400) playback(false, Infinity);
     }
     if (energy > .001) {
       step(energy,held);
-      if (!held) energy *= .94;
-      if (energy <= .001) stopDrag();
+      if (!held) {
+        energy *= .94;
+        if (energy <= .001) step = model.step;
+      }
     }
     const active = held ?? hot ?? selected;
     ctx.clearRect(0,0,width,height);
-    const stops = Math.log2(scale / fitScale);
-    const factor = dotScale(scale / fitScale) * (detail ? .86+.14*detailOpacity(0,stops*.16/3) : 1);
-    linked.clear();
-    if (detail && active) {
-      for (let j=detail.offsets[active.id];j<detail.offsets[active.id+1];j++) {
-        const i=detail.links[j]*2;
-        linked.add(ends[i]===active.id ? ends[i+1] : ends[i]);
-      }
-    }
+    const factor = dotScale(scale / fitScale);
+    const detail = detailZoom(nodes.length,width,height,scale);
+    const close = clamp(Math.log2(scale/fitScale)/3,0,1);
     visible = [];
     for (const p of nodes) {
-      const growth = hidden.has(p.id) ? 0 : elapsed === Infinity ? 1 :
+      p.alpha = hidden.has(p.id) ? 0 : elapsed === Infinity ? 1 :
         1 - (1-clamp((elapsed - interval*p.id) / 400,0,1)) ** 3;
-      p.lit = p === active || linked.has(p.id);
-      p.alpha = detail && !p.lit && p!==selected ? growth*detailOpacity(detail.pointStart[p.id],stops) : growth;
-      if (!p.alpha) continue;
+      if (!p.alpha) { p.margin = 0; continue; }
       const origin = nodes[origins[p.id]];
-      p.sx = width/2 + (origin.x + (p.x-origin.x) * growth - cx) * scale;
-      p.sy = height/2 + (origin.y + (p.y-origin.y) * growth - cy) * scale;
-      p.r = overviewRadius(p.degree, factor, sizePivot);
-      const padding = detail ? 36 : 8;
-      if (p.sx >= -padding && p.sy >= -padding && p.sx <= width+padding && p.sy <= height+padding) {
-        visible.push(p);
-      } else if (detail) p.inset=0;
+      p.sx = width/2 + (origin.x + (p.x-origin.x) * p.alpha - cx) * scale;
+      p.sy = height/2 + (origin.y + (p.y-origin.y) * p.alpha - cy) * scale;
+      p.lit = p === active;
+      const margin = Math.min(p.sx,p.sy,width-p.sx,height-p.sy);
+      p.margin = p.alpha * clamp((margin+12)/32,0,1);
+      if (p.sx >= -8 && p.sy >= -8 && p.sx <= width+8 && p.sy <= height+8) visible.push(p);
     }
-    if (detail) {
-      spread(visible,width,height,scale/fitScale,held ?? hot,spacingDirty);
-      spacingDirty = false;
-      for (const p of visible) p.inset = detailOpacity(0,Math.min(p.sx,p.sy,width-p.sx,height-p.sy)*.16/12);
-    }
-    links(active, stops);
+    links(active, Math.log2(scale / fitScale));
     if (selected) {
       const bottom = Math.min(height,events.selectionTop());
       events.indicate(selectionGuide({x:selected.sx,y:selected.sy,view:[0,0,1]},width,bottom,height/2));
     }
-    ctx.fillStyle = '#B3B3B3';
+    ctx.fillStyle = '#d4d4d4';
     for (const p of visible) {
-      ctx.globalAlpha = p.alpha * (active && !p.lit ? .38 : 1);
+      // 每份资产至少有一个灰点。放大只改变灰度和点径，坐标与命中不跳变。
+      const show = p.lead ? Math.max(close,visibility(layout.levels[p.id],detail)) : close;
+      const normal = factor * (p.base + (p.size-p.base)*show);
+      const tone = p.dim + (p.bright-p.dim)*show;
+      p.r = Math.min(3,p.lit ? Math.max(normal,1.85,overviewRadius(p.degree,factor)) : normal);
+      ctx.globalAlpha = p.alpha * (p.lit ? 1 : active ? .38*tone : tone);
       ctx.beginPath();
       ctx.arc(p.sx,p.sy,p.r,0,Math.PI*2);
       ctx.fill();
@@ -253,7 +236,7 @@ export function createFlatCanvas(canvas, topology, events, {
     if (label && !hidden.has(label.id)) return label;
     let best = null, distance = 8;
     for (const p of visible) {
-      if (hidden.has(p.id) || (detail && p.alpha<.35)) continue;
+      if (hidden.has(p.id)) continue;
       const d = Math.hypot(p.sx-x,p.sy-y);
       if (d < distance) { best = p; distance = d; }
     }
@@ -262,12 +245,12 @@ export function createFlatCanvas(canvas, topology, events, {
   function hitEdge(x,y) {
     let best = null, distance = 4;
     const active = held ?? hot ?? selected;
-    const candidates = detail ? [{start:-Infinity, edges:selectable}] : layers;
-    for (const layer of candidates) {
+    for (const layer of layers) {
       const shown = layerOpacity(layer.start,Math.log2(scale / fitScale)) >= .12;
       for (const edge of layer.edges) {
         const p = nodes[edge.a], q = nodes[edge.b];
-        if ((!shown && p !== active && q !== active) || !p.alpha || !q.alpha) continue;
+        const focus = p === active || q === active;
+        if ((!shown && !focus) || edgeStrength(p,q,focus,layer===layers[0]) < .12) continue;
         const dx = q.sx-p.sx, dy = q.sy-p.sy;
         const t = ((x-p.sx)*dx+(y-p.sy)*dy) / (dx*dx+dy*dy);
         if (!(t > 0 && t < 1)) continue;
@@ -284,17 +267,19 @@ export function createFlatCanvas(canvas, topology, events, {
   const unbind = bindGestures(canvas,{
     get scale() { return scale; },
     hitNode, hitEdge, zoom, selectEdges: events.selectEdges,
-    press() { stopDrag(); touching = true; },
+    press() {
+      if (!model.step) { energy = 0; step = null; }
+      touching = true;
+    },
     idle() { touching = false; },
     hover(point) { if (point !== hot) { hot = point; schedule(); } },
     move(point,dx,dy) {
-      spacingDirty = true;
       if (point) {
-        if (!step) step = createDragStep(point, nodes, detail, ends);
+        if (!step && adjacent) step = createDragStep(point,nodes,adjacent,ends);
         held = point;
         point.x += dx / scale;
         point.y += dy / scale;
-        energy = .3;
+        if (step) energy = .3;
       } else {
         cx -= dx / scale;
         cy -= dy / scale;
@@ -321,25 +306,16 @@ export function createFlatCanvas(canvas, topology, events, {
     setSuspended(value) {
       if (suspended === value) return;
       suspended = value;
-      if (value) {
-        stopDrag();
-        globalThis.cancelAnimationFrame(frame);
-        frame = null;
-      }
+      if (value) { globalThis.cancelAnimationFrame(frame); frame = null; }
       else resize();
     },
     select(id,locate = false) {
       selected = nodes[id] ?? null;
       if (selected && elapsed !== Infinity) playback(false,Infinity);
-      if (selected && locate) {
-        cx = selected.x;
-        cy = selected.y;
-        fitted = false;
-        zoom(Math.max(scale,1.1));
-      }
+      if (selected && locate) locatePoint(selected);
       schedule();
     },
-    remove(i) { spacingDirty = true; hidden.add(i); if (hot?.id === i) hot = null; schedule(); },
+    remove(i) { hidden.add(i); if (hot?.id === i) hot = null; schedule(); },
     slider:value => zoom(minZoom * Math.exp(value/100 * Math.log(maxZoom/minZoom))),
     change:factor => zoom(scale * factor),
     toggleGrowth() {
@@ -347,7 +323,6 @@ export function createFlatCanvas(canvas, topology, events, {
       playback(!playing,elapsed === Infinity ? 0 : elapsed);
     },
     destroy() {
-      stopDrag();
       disposed = true;
       observer.disconnect();
       unbind();

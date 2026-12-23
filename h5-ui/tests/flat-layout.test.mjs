@@ -24,7 +24,7 @@ it('grows dots gently with the zoom buttons and caps the diameter at six CSS pix
   expect(overviewRadius(49_999, dotScale(100))).toBe(3);
 });
 
-it('initializes natural positions off-thread and keeps all 1,500 points and 3,000 distinct links', async () => {
+it('projects the shared layout off-thread and keeps all 1,500 points and 3,000 distinct links', async () => {
   const pairs = [];
   for (let i = 0; i < 1320; i++) {
     for (let k = 1; k <= (i < 360 ? 3 : 2); k++) pairs.push(i, (i + k) % 1320);
@@ -48,7 +48,8 @@ it('initializes natural positions off-thread and keeps all 1,500 points and 3,00
   expect(Math.max(...radii) - Math.min(...radii)).toBeGreaterThan(400);
   const visible = zoom => layers.filter(layer => layerOpacity(layer.start, Math.log2(zoom)) > 0)
     .flatMap(layer => layer.edges);
-  expect(visible(1)).toHaveLength(180);
+  expect(visible(1).length).toBeGreaterThan(0);
+  expect(visible(1).length).toBeLessThanOrEqual(50);
   expect(visible(2).length).toBeGreaterThan(180);
   expect(visible(4).length).toBeLessThan(3000);
   expect(visible(8)).toHaveLength(3000);
@@ -71,22 +72,44 @@ it('falls back to independent coordinates on a worker error and uses the full de
   const input = fixture(4, [0, 1, 0, 2]);
   input.topology.degrees = Uint32Array.of(3, 1, 1, 1);
   const { nodes, layers } = await prepare(input);
-  expect(nodes[0]).toMatchObject({ id: 0, x: 1, y: 2, degree: 3 });
-  expect(layers).toEqual([{ start: -Infinity, edges: [{a: 0, b: 1}, {a: 0, b: 2}] }]);
+  expect(nodes[0]).toMatchObject({ id: 0, x: 0, y: 0, degree: 3 });
+  expect(layers).toHaveLength(1);
+  expect(layers[0].start).toBe(-Infinity);
+  expect(layers[0].edges.toSorted((p,q) => p.b-q.b)).toEqual([{a:0,b:1},{a:0,b:2}]);
   nodes[0].x = 120;
   expect(input.layout.xy[0]).toBe(1);
 });
 
-it('reuses the large graph without starting another simulation or sharing mutable coordinates', async () => {
-  const worker = vi.fn();
-  vi.stubGlobal('Worker', worker);
+it('uses the shared display layout without a simulation or mutable shared coordinates on large graphs', async () => {
+  vi.stubGlobal('Worker',undefined);
   const input = fixture(2001, [0, 1]);
-  const { nodes, step } = await prepare(input);
-  expect(worker).not.toHaveBeenCalled();
+  const layout = input.layout;
+  layout.display = layout.xy.slice().reverse();
+  const original = globalThis.structuredClone(input);
+  const { nodes, radius, step } = await prepare(input);
   expect(step).toBeNull();
-  expect(nodes[1]).toEqual({ id: 1, x: 3, y: 4, degree: 1 });
+  expect(nodes[1]).toMatchObject({ id: 1, degree: 1 });
+  expect(nodes[1].x).toBeGreaterThan(0);
+  expect(nodes.every(p => Math.hypot(p.x,p.y)<=radius+.001)).toBe(true);
   nodes[1].x = 7;
-  expect(input.layout.xy[2]).toBe(3);
+  expect(input).toEqual(original);
+});
+
+it('retains every isolated asset without creating a single connection', async () => {
+  const input = fixture(73,[]);
+  input.layout.xy.fill(0);
+  const {nodes,layers,radius} = await prepare(input);
+  expect(new Set(nodes.map(p=>p.id)).size).toBe(73);
+  expect(new Set(nodes.map(p=>p.x+','+p.y)).size).toBe(73);
+  expect(layers.flatMap(l=>l.edges)).toEqual([]);
+  expect(nodes.every(p=>Math.hypot(p.x,p.y)<=radius+.001)).toBe(true);
+});
+
+it('uses only real edges for the small overview and retains cycles in later layers', async () => {
+  const {nodes,layers}=await prepare(fixture(4,[0,1,1,2,2,0,2,3]));
+  expect(layers[0].edges).toHaveLength(3);
+  expect(layers.flatMap(l=>l.edges)).toHaveLength(4);
+  expect(nodes[2]).toMatchObject({x:0,y:0,degree:3});
 });
 
 it('ignores a late result after switching away from the flat view', async () => {
@@ -103,4 +126,24 @@ it('ignores a late result after switching away from the flat view', async () => 
   deliver({ data: [] });
   expect(terminate).toHaveBeenCalledOnce();
   expect(ready).not.toHaveBeenCalled();
+});
+
+it('keeps the overview readable and every real association available on zoom', async () => {
+  const edges = [];
+  for (let a=0; a<100; a++) {
+    for (let k=1; k<=10; k++) edges.push(a,(a+k)%100);
+  }
+  const input = fixture(100,edges);
+  const {nodes,layers} = await prepare(input);
+  const overview = layers[0].edges;
+  expect(overview.length).toBeGreaterThan(0);
+  expect(overview.length).toBeLessThanOrEqual(15);
+  const side = (p,q,r) => (q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
+  for (const {a,b} of overview) for (const {a:u,b:v} of overview) {
+    const p = nodes[a], q = nodes[b], r = nodes[u], s = nodes[v];
+    expect(side(p,q,r)*side(p,q,s)<0 && side(r,s,p)*side(r,s,q)<0).toBe(false);
+  }
+  const restored = layers.flatMap(layer => layer.edges.map(e => e.a*100+e.b));
+  expect(restored).toHaveLength(1000);
+  expect(new Set(restored)).toEqual(new Set(Array.from({length:1000}, (_,i) => edges[2*i]*100 + edges[2*i+1])));
 });

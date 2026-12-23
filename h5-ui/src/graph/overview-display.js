@@ -82,13 +82,13 @@ function softenRim(points, radius) {
 }
 
 // 拉开过近的点。以平均间距作尺度，网格只检查相邻的九个格子。
-function separate(points, radius) {
+export function separate(points, radius, gap = 1.14, passes = 3) {
   const count = points.length / 2;
-  const spacing = radius * 1.14 / Math.sqrt(count);
+  const spacing = radius * gap / Math.sqrt(count);
   const stride = Math.ceil(2 * radius / spacing) + 3;
   const first = new Int32Array(stride * stride);
   const next = new Int32Array(count);
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     first.fill(-1);
     for (let i = 0; i < count; i++) {
       const x = points[i * 2], y = points[i * 2 + 1];
