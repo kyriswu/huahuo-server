@@ -1,6 +1,6 @@
 import { Alert, Button, Drawer, Empty, Input, Modal, Popconfirm, Radio, Select, Skeleton, Switch, Tag } from 'antd';
 import { useEffect, useRef, useState } from 'react';
-import { publishedRandomFields, sampleConfig } from '../../src/modules/app-configs/random-fields';
+import { groupCount, sampleConfig, type RandomFields } from '../../src/modules/app-configs/random-fields';
 import { isAppConfigKey } from '../../src/modules/app-configs/constraints';
 import type { AppConfigItem, JsonValue } from '../../src/modules/app-configs/model';
 import {
@@ -151,10 +151,13 @@ type Content = {
   templateRevision: number;
   published: boolean;
   value: JsonValue;
+  randomFields: RandomFields | null;
+  pendingRandomChanges: boolean;
 };
 function display(f: TemplateField, value: JsonValue | undefined) {
   if (value === undefined || value === null) return '—';
   if (typeof value === 'boolean') return value ? '是' : '否';
+  if (f.groups) return f.groups.map(g => g.name + ' × ' + groupCount(g, value)).join('、');
   if (f.component === 'random') return '从 ' + f.options?.length + ' 项中随机抽取 ' + value + ' 项';
   if (f.component === 'select') return f.options?.find((o) => o.value === value)?.label ?? String(value);
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
@@ -241,7 +244,7 @@ export function ConfigRecords({
   const d = data?.definition ?? template.definition;
   const rows = data?.rows ?? [];
   const shown = d.fields.filter((f) => f.showInList);
-  const randomFields = data && publishedRandomFields(d, rows);
+  const randomFields = data?.randomFields;
   function previewResponse() {
     if (!data) return;
     setPreview(sampleConfig(data.value, randomFields ?? null));
@@ -336,6 +339,10 @@ export function ConfigRecords({
             </Button>
           }
         />
+      )}
+      {data?.pendingRandomChanges && (
+        <Alert type="warning" showIcon title="模板中的随机规则已变更，查看返回值仍展示当前发布版本。"
+          description="请核对各组数量，再保存配置数据。新增分组和已失效的数量将使用模板默认值。" />
       )}
       {!data ? (
         <Skeleton active />

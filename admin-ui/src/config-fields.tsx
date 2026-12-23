@@ -1,6 +1,6 @@
 import { Button, Input, InputNumber, Select, Switch } from 'antd';
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
-import { drawValues } from '../../src/modules/app-configs/random-fields';
+import { drawValues, groupCount } from '../../src/modules/app-configs/random-fields';
 import { configFileLimit } from '../../src/modules/app-configs/file-limits';
 import type { JsonValue } from '../../src/modules/app-configs/model';
 import { fieldError, type ConfigRecord, type TemplateField } from '../../src/modules/app-configs/template';
@@ -131,6 +131,61 @@ function FileInput({ field, value, preview, ossUrl, published, onChange }: Field
   );
 }
 
+function GroupedRandomInput({ field, value, onChange }: FieldProps) {
+  const [sample, setSample] = useState<string[]>([]);
+  const groups = field.groups!;
+  const overrides = value && typeof value === 'object' && !(value instanceof File) && !Array.isArray(value)
+    ? value : undefined;
+  function update(next?: Record<string, JsonValue>) {
+    setSample([]);
+    onChange(next);
+  }
+  return (
+    <div className="grid gap-2">
+      {!field.required && <div className="inline-actions">
+        <Switch checked={!!overrides} aria-label={field.label + '启用分组抽取'}
+          onChange={checked => update(checked ? {} : undefined)} />
+        返回该字段
+      </div>}
+      {(overrides || field.required) && <>
+        {groups.map(group => (
+          <div key={group.id} className="config-random-group">
+            <div className="inline-actions">
+              <strong className="wrap-anywhere">{group.name}</strong>
+              <span>从 {group.values.length} 项中抽取</span>
+              <InputNumber
+                aria-label={group.name + '抽取数量'}
+                value={groupCount(group, overrides) || null}
+                min={1} max={group.values.length} precision={0}
+                onChange={v => {
+                  const next = { ...overrides };
+                  if (v === group.count) delete next[group.id];
+                  else next[group.id] = v ?? 0;
+                  update(next);
+                }}
+              />
+              <span>项</span>
+            </div>
+            <details className="stacked-meta">
+              <summary className="cursor-pointer">查看候选值</summary>
+              {group.values.map(item => <div className="wrap-anywhere" key={item}>{item}</div>)}
+            </details>
+          </div>
+        ))}
+        <div className="inline-actions">
+          <Button disabled={!!fieldError(field, overrides)}
+            onClick={() => setSample(groups.flatMap(g => drawValues(g.values, groupCount(g, overrides))))}>
+            试抽一次
+          </Button>
+          <Button type="text" onClick={() => update({})}>恢复模板数量</Button>
+        </div>
+        {!!sample.length && <code className="wrap-anywhere" aria-live="polite">{JSON.stringify(sample)}</code>}
+        <small className="stacked-meta">每次请求按组独立抽取，再按上方顺序合并。试抽结果不会保存。</small>
+      </>}
+    </div>
+  );
+}
+
 function RandomInput({ field, value, onChange }: FieldProps) {
   const [sample, setSample] = useState<string[]>([]);
   const options = field.options ?? [];
@@ -177,7 +232,7 @@ export function FieldControl(props: FieldProps) {
     case 'image':
       return <FileInput {...props} />;
     case 'random':
-      return <RandomInput {...props} />;
+      return f.groups ? <GroupedRandomInput {...props} /> : <RandomInput {...props} />;
     case 'number':
       return (
         <InputNumber
@@ -234,7 +289,7 @@ export function FieldControl(props: FieldProps) {
 export function editValues(fields: TemplateField[], row?: ConfigRecord) {
   const values: EditValues = {};
   for (const field of fields) {
-    const v = row ? row.data[field.key] : (field.defaultValue ?? (field.component === 'switch' ? false : undefined));
+    const v = row ? row.data[field.key] : (field.groups ? {} : field.defaultValue ?? (field.component === 'switch' ? false : undefined));
     if (v !== undefined) values[field.key] = field.component === 'json' ? JSON.stringify(v, null, 2) : v;
   }
   return values;

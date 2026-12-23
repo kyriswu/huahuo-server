@@ -27,7 +27,7 @@ export function registerAppConfigRoutes(app: FastifyInstance, configs: AppConfig
   app.get<{ Querystring: Static<typeof publicConfigQuery> }>('/app-config', {
     schema: {
       summary: 'App 展示配置',
-      description: '登录前可读取。不传 keys 时返回全部已发布的公开配置。传入 keys 时只返回匹配的公开配置，保留原始 JSON 类型，未命中任何键时返回空对象。包含随机值时每次请求重新抽取，返回不重复的字符串数组，响应不缓存。',
+      description: '登录前可读取。不传 keys 时返回全部已发布的公开配置。传入 keys 时只返回匹配的公开配置，保留原始 JSON 类型，未命中任何键时返回空对象。包含随机值时每次请求重新抽取，返回字符串数组。普通随机不重复，分组随机按组顺序合并，组内不重复，组间可重复，响应不缓存。',
       querystring: publicConfigQuery,
       response: { 200: Envelope(PublicConfig), 400: ErrorSchema, 500: ErrorSchema, 503: ErrorSchema },
     },
@@ -41,7 +41,7 @@ export function registerAppConfigRoutes(app: FastifyInstance, configs: AppConfig
   app.get<{ Params: { key: string } }>('/app-config/:key', {
     schema: {
       summary: '按键读取公开的 App 展示配置',
-      description: '登录前可读取。data 只包含指定的配置键，值保留原始 JSON 类型。随机值字段每次请求重新抽取，返回不重复的字符串数组，响应不缓存。键不存在、未发布或需要登录时均返回 404。',
+      description: '登录前可读取。data 只包含指定的配置键，值保留原始 JSON 类型。随机值字段每次请求重新抽取，返回字符串数组。普通随机不重复，分组随机按组顺序合并，组内不重复，组间可重复，响应不缓存。键不存在、未发布或需要登录时均返回 404。',
       params: keyParams,
       querystring: Type.Object({}, Strict),
       response: { 200: Envelope(PublicConfig), 400: ErrorSchema, 404: ErrorSchema, 500: ErrorSchema, 503: ErrorSchema },

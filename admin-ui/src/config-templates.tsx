@@ -11,6 +11,7 @@ import {
   type TemplateField,
   type Widget,
 } from '../../src/modules/app-configs/template';
+import { RandomSettings } from './config-random-groups';
 import { DynamicFields, editValues, FieldControl, fileField } from './config-fields';
 import { failure, mutate, type SessionProps } from './config-api';
 
@@ -23,14 +24,17 @@ function FieldSettings({
   locked,
   optionalOnly,
   minFileMB,
+  wasGrouped,
 }: {
   field: TemplateField;
   change: (patch: Partial<TemplateField>) => void;
   locked: boolean;
   optionalOnly: boolean;
   minFileMB: number;
+  wasGrouped: boolean;
 }) {
   const choice = ['select', 'multiSelect', 'random'].includes(f.component);
+  const optionsLocked = locked && !wasGrouped;
   return (
     <div className="config-settings">
       <div className="config-columns">
@@ -66,6 +70,7 @@ function FieldSettings({
               component,
               defaultValue: component === 'random' ? 1 : undefined,
               options: undefined,
+              groups: undefined,
               accept: undefined,
               maxLength: undefined,
               allowExternalUrl: undefined,
@@ -94,7 +99,13 @@ function FieldSettings({
         </Checkbox>
       </div>
       {optionalOnly && <small className="stacked-meta">已有数据缺少这个字段，新增字段只能设为选填。</small>}
-      {choice && (
+      {f.component === 'random' && <>
+        <RandomSettings field={f} change={change} />
+        {locked && <small className="stacked-meta">
+          调整分组或切换模式后，请在配置管理中核对抽取数量并保存数据，App 才会使用新规则。
+        </small>}
+      </>}
+      {choice && !f.groups && (
         <div className="config-field">
           {f.component === 'random' ? '候选名称与返回值' : '选项名称与对应值'}
           {f.component === 'random' && (
@@ -105,7 +116,7 @@ function FieldSettings({
               {(['label', 'value'] as const).map((k) => (
                 <Input
                   key={k}
-                  disabled={locked && k === 'value'}
+                  disabled={optionsLocked && k === 'value'}
                   placeholder={k === 'label' ? '名称' : '选项值'}
                   value={o[k]}
                   onChange={(e) =>
@@ -115,7 +126,7 @@ function FieldSettings({
               ))}
               <Button
                 danger
-                disabled={locked}
+                disabled={optionsLocked}
                 onClick={() => change({ options: f.options?.filter((_, j) => i !== j) })}
               >
                 移除
@@ -123,7 +134,7 @@ function FieldSettings({
             </div>
           ))}
           <Button
-            disabled={locked || (f.options?.length ?? 0) >= 100}
+            disabled={optionsLocked || (f.options?.length ?? 0) >= 100}
             onClick={() => change({ options: [...(f.options ?? []), { label: '', value: '' }] })}
           >
             {f.component === 'random' ? '添加候选值' : '添加选项'}
@@ -201,7 +212,7 @@ function FieldSettings({
             </Checkbox>
           </div>
         </>
-      ) : f.component === 'random' ? (
+      ) : f.groups ? null : f.component === 'random' ? (
         <label className="config-field">
           默认抽取数量
           <InputNumber
@@ -412,7 +423,7 @@ export function TemplateEditor({
                 <button type="button" onClick={() => select(i)}>
                   <strong>{f.label || '新字段'}</strong>
                   <small>
-                    {widgets[f.component]} · {f.key || '设置标识'}
+                    {f.groups ? '分组随机' : widgets[f.component]} · {f.key || '设置标识'}
                   </small>
                 </button>
                 {i >= lockedCount && (
@@ -454,6 +465,7 @@ export function TemplateEditor({
           <FieldSettings
             key={active}
             locked={active < lockedCount}
+            wasGrouped={!!source.definition?.fields[active]?.groups}
             minFileMB={active < lockedCount ? (source.definition!.fields[active]!.maxSizeMB ?? maxConfigFileMB) : 1}
             optionalOnly={active >= lockedCount && !!source.hasRecords}
             field={d.fields[active]!}

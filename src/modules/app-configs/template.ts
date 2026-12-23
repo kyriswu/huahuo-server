@@ -19,7 +19,9 @@ export const widgets = {
 };
 export const modes = { scalar: '单值', object: '单对象', list: '列表' };
 export type Widget = keyof typeof widgets;
+export type RandomGroup = { id: string; name: string; count: number; values: string[] };
 export type TemplateField = {
+  groups?: RandomGroup[];
   key: string;
   label: string;
   component: Widget;
@@ -108,6 +110,16 @@ export function fieldError(field: TemplateField, value: unknown): string | undef
         ? undefined
         : invalid;
     case 'random':
+      if (field.groups) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid;
+        for (const [id, count] of Object.entries(value)) {
+          const group = field.groups.find(g => g.id === id);
+          if (!group) return invalid;
+          if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > group.values.length)
+            return '「' + group.name + '」的抽取数量必须是 1 到 ' + group.values.length + ' 之间的整数';
+        }
+        return;
+      }
       return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= (field.options?.length ?? 0)
         ? undefined
         : '「' + field.label + '」的抽取数量必须是 1 到 ' + (field.options?.length ?? 0) + ' 之间的整数';
@@ -178,7 +190,23 @@ export function definitionError(d: Definition): string | undefined {
         (!Array.isArray(f.accept) || f.accept.some((e) => typeof e !== 'string' || !/^[a-z0-9]{1,12}$/.test(e))))
     )
       return '请检查「' + f.label + '」的字段设置';
-    if (f.options !== undefined || ['select', 'multiSelect', 'random'].includes(f.component)) {
+    if (f.groups !== undefined) {
+      if (f.component !== 'random' || f.options !== undefined || f.defaultValue !== undefined ||
+          !Array.isArray(f.groups) || !f.groups.length || f.groups.length > 100)
+        return '请为「' + f.label + '」设置 1 至 100 个随机分组';
+      const ids = new Set<string>();
+      for (const group of f.groups) {
+        if (!group || typeof group.id !== 'string' || !isAppConfigKey(group.id) || ids.has(group.id) || !text(group.name))
+          return '请填写「' + f.label + '」的分组名称并检查分组标识';
+        ids.add(group.id);
+        const { values, name, count } = group;
+        if (!Array.isArray(values) || !values.length || values.length > 100 ||
+            values.some(v => !text(v) || v !== v.trim()) || new Set(values).size !== values.length)
+          return '请为「' + name + '」设置 1 至 100 个不重复的候选值，每项最多 120 个字符，首尾不能有空格';
+        if (!Number.isInteger(count) || count < 1 || count > values.length)
+          return '「' + name + '」的默认抽取数量必须是 1 到 ' + values.length + ' 之间的整数';
+      }
+    } else if (f.options !== undefined || ['select', 'multiSelect', 'random'].includes(f.component)) {
       if (
         !Array.isArray(f.options) ||
         !f.options.length ||
