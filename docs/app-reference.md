@@ -1,3 +1,7 @@
+## 后台用户列表录音卡 SN
+
+只读核对 App `535fcb2` 的录音卡配对与绑定请求，确认 `deviceId` 对应 SN。[源码和哈希](acceptance/admin-users.md#录音卡-sn2026-12-23)
+
 ## 腾讯云实时语音识别参照（2026-12-23）
 
 用户确认使用实时 SDK。本机 App `535fcb20` 的听写入口仍为 `speech_to_text`，未发现腾讯云代码；此次只读并记录文件哈希，未修改 App，不宣称真机接通。[参照与新接口](acceptance/tencent-realtime-speech.md#源码参照与调用链)
