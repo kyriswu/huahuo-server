@@ -54,10 +54,18 @@ beforeAll(async () => {
       VALUES($1,$2,'phone',$3,$4,$5,$6)`, [randomUUID(), ids[0], randomUUID().replaceAll('-', '').repeat(2),
       `138****000${index}`, verified ? new Date() : null, new Date(Date.UTC(2026, 0, 1, 0, 0, index))]);
   }
+  // The second user now owns a card previously bound to the first user.
+  await root.query(`INSERT INTO recorder_bindings
+    (binding_id,user_id,device_id,binding_code,transfer_mode,bound_at,unbound_at) VALUES
+    (gen_random_uuid(),$1,'SN-001','private','auto','2026-01-01',NULL),
+    (gen_random_uuid(),$1,'SN-002','private','auto','2026-01-02',NULL),
+    (gen_random_uuid(),$1,'SN-003','private','auto','2026-01-03','2026-01-04'),
+    (gen_random_uuid(),$2,'SN-003','private','auto','2026-01-05',NULL)`, [ids[0], ids[1]]);
 }, 20000);
 
 afterAll(async () => {
   await app?.close();
+  await root.query('DELETE FROM recorder_bindings WHERE user_id=ANY($1::uuid[])', [ids]);
   await root.query('DELETE FROM user_identities WHERE user_id=ANY($1::uuid[])', [ids]);
   await root.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [ids]);
   await root.query('DELETE FROM admin_sessions WHERE admin_id=ANY($1::uuid[])', [adminIds]);
@@ -72,7 +80,7 @@ async function list(query: Record<string, string> = {}, cookie = cookies[0]) {
 }
 
 describe('basic read-only user management with real PostgreSQL and runtime grants', () => {
-  it('allows both admin roles, returns only basic fields and a verified masked phone', async () => {
+  it('allows both admin roles and returns only approved fields including a verified masked phone', async () => {
     for (const cookie of cookies) {
       const response = await list({}, cookie);
       expect(response.statusCode).toBe(200);
@@ -83,8 +91,15 @@ describe('basic read-only user management with real PostgreSQL and runtime grant
       expect(data.pageSize).toBe(20);
       expect(data.items.find(user => user.userId === ids[0])?.phoneMasked).toBe('138****0001');
       expect(data.items.find(user => user.userId === ids[1])?.phoneMasked).toBeNull();
-      expect(data.items.every(user => Object.keys(user).sort().join(',') === 'createdAt,displayName,phoneMasked,status,userId')).toBe(true);
+      expect(data.items.every(user => Object.keys(user).sort().join(',') === 'createdAt,displayName,phoneMasked,recorderSns,status,userId')).toBe(true);
     }
+  });
+
+  it('lists only currently bound recorder SNs per user, newest first', async () => {
+    const data = (await list()).json().data as AdminUserList;
+    expect(data.items.find(user => user.userId === ids[0])?.recorderSns).toEqual(['SN-002', 'SN-001']);
+    expect(data.items.find(user => user.userId === ids[1])?.recorderSns).toEqual(['SN-003']);
+    expect(data.items.find(user => user.userId === ids[2])?.recorderSns).toEqual([]);
   });
 
   it('paginates deterministically by registration time and user ID with no duplicates', async () => {
@@ -136,6 +151,8 @@ describe('basic read-only user management with real PostgreSQL and runtime grant
 
   it('keeps identity hashes and user sessions inaccessible and never permits user writes', async () => {
     for (const sql of ['SELECT subject_hash FROM user_identities', 'SELECT provider_subject FROM user_identities',
+      'SELECT binding_code FROM recorder_bindings', 'SELECT * FROM recorder_bindings',
+      'UPDATE recorder_bindings SET unbound_at=now() WHERE false', 'DELETE FROM recorder_bindings WHERE false',
       'SELECT * FROM user_sessions', 'SELECT * FROM refresh_tokens', 'SELECT * FROM user_api_keys',
       "UPDATE users SET display_name='forbidden' WHERE false", 'DELETE FROM users WHERE false']) {
       await expect(limited.query(sql)).rejects.toMatchObject({ code: '42501' });

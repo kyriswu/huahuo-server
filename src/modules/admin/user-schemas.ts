@@ -18,6 +18,7 @@ export const AdminUserList = Type.Object({
     userId: Id,
     displayName: Type.String(),
     phoneMasked: Type.Union([Type.String(), Type.Null()]),
+    recorderSns: Type.Array(Type.String({ minLength: 1, maxLength: 128 })),
     status: UserStatus,
     createdAt: Type.String({ format: 'date-time' }),
   }, Strict)),

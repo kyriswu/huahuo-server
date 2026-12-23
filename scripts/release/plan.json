@@ -1,25 +1,16 @@
 {
   "version": 1,
-  "id": "20261223-asset-default-titles",
-  "baseRevision": "fe75300c3656a217bf71ea52e488256f2841438e",
+  "id": "20261223-admin-recorder-sn",
+  "baseRevision": "a97f09e2d3b0d9834c164cd17ba1869d067fb450",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0081_content_asset_titles.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261223-asset-default-titles/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/content-asset-titles.test.ts",
-      "caseName": "default titles for interpreted pictures and recorder transcripts preserves legacy task writes after expanding the kind constraint"
-    },
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261223-admin-recorder-sn/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅扩展任务种类 CHECK，保留全部现有种类；不改资产表，不回填用户数据。"
+      "reason": "用户列表直接读取当前有效的录音卡绑定。测试环境运行账号已具备查询权限，不改结构、授权或数据。"
     }
   },
   "configuration": {
@@ -40,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "图片解读及录音卡转写成功后异步替换默认资产标题。Worker 执行、Scheduler 恢复，API 共用资产服务；新增迁移按规范覆盖 Admin。H5 不变。",
-    "steps": "确认 fe75300c 成功回执与目标基准、逐角色镜像和账本一致；执行 0081 并核对旧任务种类和资产标题约束。依次更新 Worker、Scheduler、API、Admin，保留 H5 镜像。",
-    "recovery": "保留已提交的扩展约束和原标题；核对在途标题任务与实际角色镜像，优先前向修复，不将新任务交给不识别该类型的旧 Worker。模型未知结果不自动重发。"
+    "impact": "仅 Admin 用户列表响应新增 recorderSns 和对应展示列。旧页面忽略新字段，新页面遇到旧响应显示占位符。客户端 API、任务、调度、H5 和运行配置不变。",
+    "steps": "核对 a97f09e2 成功记录、各角色镜像和迁移账本。只读检查录音卡绑定字段、索引和测试环境运行账号权限。仅更新 Admin 并验证就绪状态和入口。",
+    "recovery": "预检失败时保留现有服务。切换异常时核对 Admin 实际镜像和健康状态，按已部署版本向前修复。无需数据库回退或回填。"
   },
   "smoke": "health"
 }
