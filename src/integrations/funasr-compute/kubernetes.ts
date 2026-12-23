@@ -92,7 +92,8 @@ export function createKubernetesTransport(connection: KubernetesConnection): Kub
       const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
       signal.throwIfAborted();
 
-      const headers: OutgoingHttpHeaders = { accept: responseType === 'text' ? 'text/plain' : 'application/json' };
+      // Pod log GETs negotiate the API serializer before streaming plain text.
+      const headers: OutgoingHttpHeaders = { accept: responseType === 'text' ? 'application/json, */*' : 'application/json' };
       let json: string | undefined;
       if (body !== undefined) {
         json = JSON.stringify(body);

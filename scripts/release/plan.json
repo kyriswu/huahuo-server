@@ -1,22 +1,23 @@
 {
   "version": 1,
-  "id": "20261223-asset-title-no-title",
-  "baseRevision": "24138129c6377564e57cda072fd7970486cb100c",
+  "id": "20261223-admin-kubernetes-log-media-type",
+  "baseRevision": "b245f183769bfdd01a95f01022ca8c239477b941",
   "services": [
-    "worker"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅修改标题生成提示词和 Worker 结果判断，沿用已有任务成功路径，无需迁移或回填。"
+      "reason": "修复读取 Pod 日志的 API 内容协商，无数据结构或数据写入变化。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [],
+    "verifyFile": "scripts/release/changes/20261223-admin-kubernetes-log-media-type/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "资产标题任务收到 NO_TITLE 时成功结束并保留原标题。现有队列载荷、接口和存储格式兼容。",
-    "steps": "核对测试环境成功版本和 0082 账本，仅滚动 Worker，核对镜像和就绪状态。",
-    "recovery": "若出现异常，核对任务状态并按既有发布流程恢复上一成功 Worker 镜像，避免重放结果未知的调用。"
+    "impact": "Admin Kubernetes 日志请求声明 application/json, */* 以通过 API serializer 协商，再按纯文本读取日志；错误仅记录上游 HTTP 状态。原 JSON 请求保持兼容。",
+    "steps": "以 #473 Worker 成功发布回执为本候选启用条件。沿用已验证的只读权限和关闭写操作的配置。CI 通过且基准回执确认后，仅滚动 Admin，验证真实运行中 Pod 日志可读及状态自动刷新。",
+    "recovery": "如日志读取仍异常，依据 Admin 只记录的上游状态码和 ACK 原生日志核对原因，沿现有发布流程前向修复。"
   },
   "smoke": "health"
 }
