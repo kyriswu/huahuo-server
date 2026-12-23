@@ -131,3 +131,15 @@ App 本机 HEAD 为 `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，工作树 clean
 发布前在同一测试 API 容器对照：无代理真实 STS 5014ms 超时；显式代理真实 STS 71ms 成功，三项临时凭据齐全、剩余 1800 秒。不输出凭据，不调用语音识别。此时旧应用尚未加载新配置，不能把该探针等同于接口已恢复。
 
 候选 build/typecheck/lint 通过，7 项语音单元测试（含专用代理优先级、标准 HTTPS_PROXY、NO_PROXY 与 SDK 回退隔离）通过；标准隔离升级演练 80→80、16 项真实 PostgreSQL/Redis 集成通过，集成测试的 STS 使用替身。CodeGraph 在当前工作树复查 API→TencentSpeechSts 与 loadConfig→loadSpeechConfig，源码确认非 API 角色提前返回。Apifox 公共调用契约未变，跳过契约重写。部署后仍须使用新镜像的实际适配器验证真实 STS，并核对带身份请求恢复。
+
+### 代理修复部署与新容器实测
+
+[PR #462](https://github.com/kyriswu/huahuo-server/pull/462) 已合入 test，业务版本 `5fb42e5788452b008daed47b5db9f6d906ae1f47` 经 [发布 #51252632518](https://github.com/kyriswu/huahuo-server/actions/runs/51252632518) 成功部署。完整 CI、实际配置预检、数据库/运行依赖核验、API 切换和公网冒烟通过；无数据库迁移。
+
+独立回读确认仅 API 更新为 `sha256:663391f3f6acab8675c78efb5472f91b7e71e7e4c0d750b817ce70d67acaf0e6`，其他四个角色保持前次成功镜像，五个服务均 1/1 就绪。
+
+在该新 API 容器内，直接调用镜像中的 `loadSpeechConfig('api-server', process.env)` 和 `TencentSpeechSts.issue()`，确认专用代理已加载、AppId 与实际配置一致、三项临时凭据完整，真实签发耗时 176ms、有效期 1800 秒。没有打印临时或永久凭据，没有调用音频识别。首次验收脚本漏传 env 导致检查失败，未执行到 STS；修正脚本后上述实际适配器实测通过，不将首次失败计为成功。
+
+公网 `/health/ready` 返回 200（347ms），匿名语音请求返回 401（144ms）。使用现有 Apifox 页面选择测试环境发送无体 POST，返回 401 UNAUTHORIZED（317ms），traceId `3789710b98a3641f70c1850cc01094da`，说明该调试上下文没有有效登录。未伪造会话或绕过鉴权。带有效登录的接口成功响应待客户端重试后核对；不把容器 STS 成功或匿名拒绝视为端到端接口验收完成。
+
+Apifox 原条目仅更新验证范围至当前部署版本及以上已验/未验边界，回读确认描述一致，方法、路径、请求、鉴权、响应和占位示例均保持不变。
