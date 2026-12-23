@@ -87,6 +87,31 @@ class ReleaseStateTest(unittest.TestCase):
         self.assertEqual(record["roleDigests"], {**state["roleDigests"], "h5": NEW_DIGEST})
         self.assertEqual(record["updatedRoles"], ["h5"])
 
+    def test_first_web_release_preserves_every_existing_digest(self):
+        state = deployed_state()
+        result = release.prepare(plan(["web"]), state, CANDIDATE_SHA,
+                                 has_h5=True, had_h5=True, has_web=True)
+        record = release.success_record(result, CANDIDATE_SHA, NEW_DIGEST)
+        self.assertEqual(record["roleDigests"], {**state["roleDigests"], "web": NEW_DIGEST})
+        self.assertEqual(record["updatedRoles"], ["web"])
+        self.assertTrue(release.matches(record["roleDigests"], deployments(record["roleDigests"]), REPOSITORY))
+        later = release.prepare(plan(["admin"], base_revision=CANDIDATE_SHA), record, "e" * 40,
+                                has_h5=True, had_h5=True, has_web=True, had_web=True)
+        self.assertEqual(later["roleDigests"]["web"], NEW_DIGEST)
+
+    def test_web_requires_explicit_first_release_and_cannot_be_silently_removed(self):
+        with self.assertRaises(ValueError):
+            release.prepare(plan(["admin"]), deployed_state(), CANDIDATE_SHA,
+                            has_h5=True, had_h5=True, has_web=True)
+        with self.assertRaises(ValueError):
+            release.prepare(plan(["web"]), deployed_state(), CANDIDATE_SHA,
+                            has_h5=True, had_h5=True, has_web=False)
+        state = deployed_state()
+        state["roleDigests"]["web"] = NEW_DIGEST
+        with self.assertRaises(ValueError):
+            release.prepare(plan(["admin"]), state, CANDIDATE_SHA,
+                            has_h5=True, had_h5=True, has_web=False, had_web=True)
+
     def test_stale_base_revision_rejects_but_replay_uses_the_actual_deployed_sha(self):
         stale_plan = plan(base_revision=NEXT_SHA)
         with self.assertRaises(ValueError):

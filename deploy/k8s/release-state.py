@@ -5,7 +5,8 @@ import re
 import sys
 from pathlib import Path
 
-SERVICES = ("worker", "scheduler", "api-server", "admin", "h5")
+DATABASE_SERVICES = ("worker", "scheduler", "api-server", "admin")
+SERVICES = (*DATABASE_SERVICES, "h5", "web")
 RUNTIME = ("worker", "scheduler", "api", "admin")
 SHA = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
@@ -26,7 +27,7 @@ def role(service):
     return "api" if service == "api-server" else service
 
 
-def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
+def prepare(plan, state, sha, *, has_h5, had_h5, has_web=False, had_web=False, maintenance=False):
     require(valid(SHA, sha) and state.get("version") == 1 and state.get("status") == "deployed"
             and valid(SHA, state.get("sha")) and valid(DIGEST, state.get("digest")))
     require(valid(SHA, plan.get("baseRevision")))
@@ -38,7 +39,10 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
     require(not had_h5 or has_h5)
     require("h5" not in services or has_h5)
     require(not (has_h5 and not had_h5) or "h5" in services)
-    expected = (*RUNTIME, *(("h5",) if had_h5 else ()))
+    require(not had_web or has_web)
+    require("web" not in services or has_web)
+    require(not (has_web and not had_web) or "web" in services)
+    expected = (*RUNTIME, *(("h5",) if had_h5 else ()), *(("web",) if had_web else ()))
     digests = state.get("roleDigests", {item: state["digest"] for item in expected})
     require(isinstance(digests, dict) and set(digests) == set(expected)
             and all(valid(DIGEST, value) for value in digests.values()))
@@ -46,7 +50,7 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
     require(isinstance(dependencies, list))
     migrations = plan["database"]["migrations"]
     require(isinstance(migrations, list) and all(valid(MIGRATION, item) for item in migrations))
-    require(not migrations or set(SERVICES[:-1]).issubset(services))
+    require(not migrations or set(DATABASE_SERVICES).issubset(services))
     automatic_migrations = []
     maintenance_migrations = []
     if maintenance:
@@ -61,7 +65,7 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
                     "database": approved.get("databaseCompatible", False), "api": approved["apiCompatible"],
                     "tasks": approved.get("tasksCompatible", True),
                     "configuration": approved.get("configurationCompatible", True)}
-                and set(services) == set(SERVICES[:-1]) and migrations == approved["migrations"]
+                and set(services) == set(DATABASE_SERVICES) and migrations == approved["migrations"]
                 and plan["database"].get("preflightSql") == f"scripts/release/changes/{plan_id}/preflight-db.sql")
         maintenance_migrations = [int(item[:4]) for item in migrations]
     elif "rollout" in plan:
@@ -86,7 +90,7 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
         require(change.get("operation") in ("add", "change", "remove") and type(change.get("required")) is bool)
         if change["operation"] != "remove" or change["required"]:
             require(all(item == "migrate" or item in services for item in targets))
-    return {"revision": sha, "baseRevision": state["sha"], "hasH5": has_h5, "automaticMigrations": automatic_migrations,
+    return {"revision": sha, "baseRevision": state["sha"], "hasH5": has_h5, "hasWeb": has_web, "automaticMigrations": automatic_migrations,
             "maintenanceMigrations": maintenance_migrations, "checkExternal": bool(dependencies),
             "services": [item for item in SERVICES if item in services], "roleDigests": dict(digests)}
 
@@ -96,7 +100,7 @@ def success_record(prepared, sha, digest):
     digests = dict(prepared["roleDigests"])
     for service in prepared["services"]:
         digests[role(service)] = digest
-    expected = {*RUNTIME, *({"h5"} if prepared["hasH5"] else set())}
+    expected = {*RUNTIME, *({"h5"} if prepared["hasH5"] else set()), *({"web"} if prepared.get("hasWeb") else set())}
     require(set(digests) == expected and all(valid(DIGEST, value) for value in digests.values()))
     return {"version": 1, "sha": sha, "status": "deployed", "digest": digest,
             "roleDigests": digests, "updatedRoles": list(prepared["services"])}
@@ -127,7 +131,7 @@ def matches(role_digests, deployments, repository, *, paused_runtime=False):
             if type(desired) is not int or type(generation) is not int or generation < 1:
                 return False
             if paused_runtime:
-                if desired < 0 or (key == "h5" and desired < 1):
+                if desired < 0 or (key in ("h5", "web") and desired < 1):
                     return False
                 # The recovery controller checks observed generation and actual Pods after drain.
                 found_paused |= key in RUNTIME and desired == 0
@@ -158,6 +162,8 @@ def main():
     selection.add_argument("--sha", required=True)
     selection.add_argument("--has-h5", choices=("true", "false"), required=True)
     selection.add_argument("--had-h5", choices=("true", "false"), required=True)
+    selection.add_argument("--has-web", choices=("true", "false"), default="false")
+    selection.add_argument("--had-web", choices=("true", "false"), default="false")
     baseline = commands.add_parser("matches")
     baseline.add_argument("--digests", required=True)
     baseline.add_argument("--repository", required=True)
@@ -169,17 +175,19 @@ def main():
     initial.add_argument("--sha", required=True)
     initial.add_argument("--digest", required=True)
     initial.add_argument("--has-h5", choices=("true", "false"), required=True)
+    initial.add_argument("--has-web", choices=("true", "false"), default="false")
     args = parser.parse_args()
     try:
         if args.command == "prepare":
             with args.state.open() as stream:
                 state = read_json(stream)
             result = prepare(read_json(sys.stdin), state, args.sha,
-                             has_h5=args.has_h5 == "true", had_h5=args.had_h5 == "true", maintenance=args.maintenance)
+                             has_h5=args.has_h5 == "true", had_h5=args.had_h5 == "true", has_web=args.has_web == "true",
+                             had_web=args.had_web == "true", maintenance=args.maintenance)
         elif args.command == "matches":
             digests = json.loads(args.digests)
             require(isinstance(digests, dict) and set(RUNTIME).issubset(digests)
-                    and set(digests).issubset((*RUNTIME, "h5"))
+                    and set(digests).issubset((*RUNTIME, "h5", "web"))
                     and all(valid(DIGEST, value) for value in digests.values()))
             return 0 if matches(digests, read_json(sys.stdin), args.repository,
                                 paused_runtime=args.paused_runtime) else 1
@@ -187,8 +195,10 @@ def main():
             result = success_record(read_json(sys.stdin), args.sha, args.digest)
         else:
             has_h5 = args.has_h5 == "true"
-            result = success_record({"revision": args.sha, "roleDigests": {}, "hasH5": has_h5,
-                                     "services": list(SERVICES if has_h5 else SERVICES[:-1])}, args.sha, args.digest)
+            has_web = args.has_web == "true"
+            selected = [*DATABASE_SERVICES, *(["h5"] if has_h5 else []), *(["web"] if has_web else [])]
+            result = success_record({"revision": args.sha, "roleDigests": {}, "hasH5": has_h5, "hasWeb": has_web,
+                                     "services": selected}, args.sha, args.digest)
         print(json.dumps(result, separators=(",", ":")))
         return 0
     except (OSError, ValueError, KeyError, TypeError):

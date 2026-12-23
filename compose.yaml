@@ -281,6 +281,24 @@ services:
     mem_limit: ${H5_MEMORY_LIMIT:-256m}
     cpus: ${H5_CPU_LIMIT:-0.5}
 
+  huahuo-web:
+    <<: *backend
+    profiles: [web]
+    image: ${WEB_IMAGE:-${BACKEND_IMAGE:-huahuo-server:dev}}
+    command: ['node', '--enable-source-maps', 'dist/entrypoints/web.js']
+    environment:
+      NODE_ENV: production
+      SERVICE_ROLE: web
+      HOST: 0.0.0.0
+      PORT: '3000'
+      HEALTHCHECK_URL: http://127.0.0.1:3000/health/ready
+    ports:
+      - '${WEB_BIND_HOST:-127.0.0.1}:${WEB_HOST_PORT:-3003}:3000'
+    healthcheck: *health
+    stop_grace_period: 30s
+    mem_limit: ${WEB_MEMORY_LIMIT:-256m}
+    cpus: ${WEB_CPU_LIMIT:-0.5}
+
   worker:
     <<: *backend
     tmpfs: []

@@ -1,23 +1,24 @@
 {
   "version": 1,
-  "id": "20261223-app-config-group-random",
-  "baseRevision": "944a2df25f93c9ab41bbfdc079668ff95333e82a",
+  "id": "20261223-huahuo-web",
+  "baseRevision": "ab542a1bbf1c65e47b5a95d8b27d462f769bb4a2",
   "services": [
-    "api-server",
-    "admin"
+    "web"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261223-app-config-group-random/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用 app_configs.random_fields 与模板和数据现有 JSONB 列，不自动更改模板或发布快照。"
+      "reason": "独立 Web 静态资源服务无需数据库。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "compose.yaml"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -32,9 +33,13 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "App 内容配置增加分组随机。普通随机和已有快照继续可读，分组按顺序独立抽取并返回一维字符串数组。首页缓存沿用快照与失效通知。无迁移、ENV、队列及外部依赖变更。",
-    "steps": "核对测试基准、迁移账本、随机规则列与权限。先滚动 API，再滚动 Admin。验收完成后再启用分组，模板变更须逐配置保存数据才会发布。",
-    "recovery": "异常时暂停使用分组，核对服务版本、现有模板和发布快照并向前修复。旧 API 只能按普通随机解释扁平候选池，旧后台无法编辑分组，启用新规则后不要直接退回旧逻辑。"
+    "impact": "新增 Web 静态页面服务和 Electron 客户端源码。Web 独立 Deployment、Service 和健康检查。现有 API、Admin、Worker、Scheduler、H5 的运行镜像和接口均不变。",
+    "steps": "核对已部署基准及权限，在现有 ACK 集群创建或滚动 Web 服务；确认服务就绪、HTTPS 页面及脚本加载正常。",
+    "recovery": "核对实际 Web Deployment 和成功镜像记录，依据集群状态恢复。现有数据库与其他运行服务不涉及该次切换。",
+    "pendingPrerequisites": [
+      "受保护 main 发布控制须完成审核与合并。",
+      "目标测试账号须授予既有发布身份 Web 工作负载权限，并配置 web-test.hzkeyouxiang.cn 的 HTTPS 入口。"
+    ]
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }

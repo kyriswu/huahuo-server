@@ -12,10 +12,10 @@
     "pnpm": "10.15.1"
   },
   "scripts": {
-    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && pnpm build:admin-ui && pnpm build:h5-ui",
+    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && pnpm build:admin-ui && pnpm build:h5-ui && pnpm build:web-ui",
     "build:admin-ui": "vite build admin-ui",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p admin-ui/tsconfig.json",
-    "lint": "eslint src tests scripts/*.mjs scripts/release/*.mjs admin-ui h5-ui",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p admin-ui/tsconfig.json && tsc -p web-ui/tsconfig.json",
+    "lint": "eslint src tests scripts/*.mjs scripts/release/*.mjs admin-ui h5-ui web-ui",
     "release:smoke": "node scripts/release/smoke.mjs",
     "release:check": "node dist/entrypoints/release-plan.js",
     "release:review": "node dist/entrypoints/release-plan.js --review",
@@ -58,7 +58,12 @@
     "build:h5-ui": "vite build h5-ui",
     "start:h5": "node --enable-source-maps dist/entrypoints/h5.js",
     "dev:h5-ui": "vite h5-ui",
-    "dev:h5": "node --watch --import tsx src/entrypoints/h5.ts"
+    "dev:h5": "node --watch --import tsx src/entrypoints/h5.ts",
+    "dev:web-ui": "vite web-ui",
+    "dev:desktop": "pnpm --dir electron dev",
+    "build:web-ui": "vite build web-ui",
+    "dev:web": "node --watch --import tsx src/entrypoints/web.ts",
+    "start:web": "node --enable-source-maps dist/entrypoints/web.js"
   },
   "dependencies": {
     "@alicloud/dysmsapi20170525": "4.6.0",
