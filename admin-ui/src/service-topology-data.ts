@@ -1,4 +1,5 @@
-import type { KubernetesOverview, KubernetesWorkload } from '../../src/contracts/admin-kubernetes.js';
+import type { KubernetesOverview, KubernetesPod, KubernetesWorkload } from '../../src/contracts/admin-kubernetes.js';
+import type { ComputeStatus } from '../../src/contracts/compute-status.js';
 
 export type FlowKind = 'access' | 'intelligence' | 'async' | 'storage' | 'monitor';
 export type Scene = 'all' | 'doc' | 'speech' | 'semantic' | 'chat';
@@ -60,13 +61,28 @@ export const flowLabels: Record<FlowKind, string> = { access: '业务请求', in
 export const workloadStateLabels: Record<KubernetesWorkload['state'], string> = {
   ready: '已就绪', starting: '未就绪 / 更新中', degraded: '异常 / 未就绪', stopped: '已停止', stopping: '停止中',
 };
+export interface ComputeReport { snapshot: ComputeStatus | null; ackUnavailable?: boolean }
+export type ElasticReports = Partial<Record<string, ComputeReport>>;
+
+// A zero-sized pool is healthy standby only when the Worker confirms zero demand,
+// and every existing compute Pod is unscheduled specifically because of node selection.
+// Retain the Kubernetes reason for inspection, and never mask a failed container.
+export function isElasticStandby(row: KubernetesWorkload, pods: KubernetesPod[], reports: ElasticReports, now = Date.now()): boolean {
+  if (row.namespace !== 'ns-applications' || row.desired === 0 || row.ready !== 0 || (row.reason && row.reason !== 'ProgressDeadlineExceeded')) return false;
+  const report = reports[row.name], status = report?.snapshot;
+  if (report?.ackUnavailable || !status || status.target.device !== 'cpu' || status.state !== 'standby' || status.nodes?.actual !== 0 || status.nodes.desired !== 0
+    || status.queued !== 0 || status.active !== 0 || Math.abs(now - status.observedAt) > 60_000) return false;
+  const owned = pods.filter(pod => pod.namespace === row.namespace && pod.owner === `${row.kind}/${row.name}`);
+  return owned.length > 0 && owned.every(pod => pod.state === 'pending' && !pod.nodeName && pod.reason === 'Unschedulable'
+    && /node affinity\/selector/.test(pod.message ?? ''));
+}
 export type StatusTone = 'success' | 'warning' | 'danger' | 'neutral';
 export interface ServiceSnapshot {
   label: string; tone: StatusTone; count: string; workloads: KubernetesWorkload[];
-  missing: string[]; nodes: number | null;
+  missing: string[]; nodes: number | null; standby: string[];
 }
-export function getServiceSnapshot(service: ServiceNode, overview?: KubernetesOverview): ServiceSnapshot {
-  const unavailable = { label: '状态未知', tone: 'neutral' as const, count: '—', workloads: [], missing: [], nodes: null };
+export function getServiceSnapshot(service: ServiceNode, overview?: KubernetesOverview, reports: ElasticReports = {}): ServiceSnapshot {
+  const unavailable = { label: '状态未知', tone: 'neutral' as const, count: '—', workloads: [], missing: [], nodes: null, standby: [] };
   if (overview?.status !== 'available') return unavailable;
   const workloads = overview.workloads.filter(row => service.namespace ? row.namespace === service.namespace
     : row.namespace === 'ns-applications' && service.workloads?.includes(row.name));
@@ -77,11 +93,12 @@ export function getServiceSnapshot(service: ServiceNode, overview?: KubernetesOv
   const nodes = new Set(pods.flatMap(pod => pod.nodeName ? [pod.nodeName] : [])).size;
   const ready = workloads.reduce((sum, row) => sum + row.ready, 0), desired = workloads.reduce((sum, row) => sum + row.desired, 0);
   const elastic = (row: KubernetesWorkload) => service.elastic?.includes(row.name);
-  const expectedElastic = workloads.some(row => elastic(row) && row.ready < row.desired);
-  const failed = pods.some(pod => pod.state === 'failed') || workloads.some(row => row.state === 'degraded' && (!elastic(row) || Boolean(row.reason)));
+  const standby = workloads.filter(row => elastic(row) && isElasticStandby(row, overview.pods, reports)).map(row => row.uid);
+  const expectedElastic = workloads.some(row => elastic(row) && !standby.includes(row.uid) && row.ready < row.desired);
+  const failed = pods.some(pod => pod.state === 'failed') || workloads.some(row => row.state === 'degraded' && !standby.includes(row.uid) && (!elastic(row) || Boolean(row.reason)));
   const unsettled = workloads.some(row => !elastic(row) && row.state !== 'ready');
   const stopped = desired === 0 && workloads.every(row => row.state === 'stopped');
-  const label = failed ? '异常' : missing.length ? '部分未观测' : stopped ? '已停止' : unsettled ? '未就绪' : expectedElastic ? '按需 / 未就绪' : service.external?.length ? '集群组件就绪' : '已就绪';
+  const label = failed ? '异常' : missing.length ? '部分未观测' : stopped ? '已停止' : unsettled ? '未就绪' : expectedElastic ? '按需 / 未就绪' : standby.length ? '按需待命' : service.external?.length ? '集群组件就绪' : '已就绪';
   const tone = failed ? 'danger' : stopped && !missing.length ? 'neutral' : unsettled || expectedElastic || missing.length ? 'warning' : 'success';
-  return { label, tone, count: `${ready} / ${desired}`, workloads, missing, nodes };
+  return { label, tone, count: `${ready} / ${desired}`, workloads, missing, nodes, standby };
 }

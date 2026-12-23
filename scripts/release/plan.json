@@ -31,7 +31,7 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "管理后台 Kubernetes 运维新增默认服务拓扑，展示九个服务分组及实时副本状态，点击查看工作负载和 Pod。仅 Admin 静态资源变化，API Server、Worker、Scheduler、H5 无业务变更。",
+    "impact": "管理后台 Kubernetes 运维新增默认服务拓扑，展示九个服务分组及实时副本状态，点击查看工作负载和 Pod。仅 Admin 静态资源变化，API Server、Worker、Scheduler、H5 无业务变更。 结合已有处理节点状态接口，只在 Worker 确认零节点零任务且 Pod 因节点选择未调度时标记按需待命，保留 Kubernetes 原因。",
     "steps": "待核实 #475 Admin 日志兼容补丁 48d369d9 实际成功发布回执后，以该版本为基准，通过 Server CI 后仅滚动 Admin。发布后只读核对服务拓扑、场景切换和 Pod 下钻。",
     "recovery": "若页面或状态展示异常，核对 Admin 镜像及现有 Kubernetes 查询接口并按现有流程前向修复。"
   },

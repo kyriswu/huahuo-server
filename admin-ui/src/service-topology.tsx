@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { KubernetesOverview, KubernetesWorkload } from '../../src/contracts/admin-kubernetes';
 import { Icon } from './icons';
 import { Pill } from './ui';
-import { flowLabels, getServiceSnapshot, scenes, serviceEdges, serviceNodes, workloadStateLabels, type Scene, type ServiceNode, type ServiceSnapshot } from './service-topology-data';
+import { flowLabels, getServiceSnapshot, scenes, serviceEdges, serviceNodes, workloadStateLabels, type Scene, type ServiceNode, type ServiceSnapshot, type ElasticReports } from './service-topology-data';
 import { isActiveEdge, TopologyWires } from './service-topology-wires';
 import './service-topology.css';
 
@@ -23,7 +23,7 @@ function ServiceDetails({ service, snapshot, onSelect, onPods }: { service: Serv
     <header><h3>{service.name}</h3><Pill tone={snapshot.tone}>{snapshot.label}</Pill><span className="topology-detail-count">{snapshot.count} 就绪 / 期望{snapshot.nodes !== null && ` · ${snapshot.nodes} 台运行节点`}</span></header>
     <p>{service.description}</p>
     <div className="topology-members">
-      {snapshot.workloads.map(row => <div key={row.uid} className="topology-member"><span><strong>{row.name}</strong><small>{workloadStateLabels[row.state]}{row.reason && ` · ${row.reason}`}</small></span>
+      {snapshot.workloads.map(row => <div key={row.uid} className="topology-member"><span><strong>{row.name}</strong><small>{snapshot.standby.includes(row.uid) ? `按需待命 · K8s：${workloadStateLabels[row.state]}` : workloadStateLabels[row.state]}{row.reason && ` · ${row.reason}`}</small></span>
         <span>{row.ready} / {row.desired}<Button type="link" size="small" onClick={() => onPods(row)}>查看 Pod</Button></span></div>)}
       {snapshot.missing.map(name => <div key={name} className="topology-member"><span>{name}</span><small>未观测到</small></div>)}
       {service.external?.map(name => <div key={name} className="topology-member"><span>{name}</span><small>独立健康状态待接入</small></div>)}
@@ -35,7 +35,7 @@ function ServiceDetails({ service, snapshot, onSelect, onPods }: { service: Serv
     })}</Space>
   </section>;
 }
-export function ServiceTopology({ overview, onPods }: { overview?: KubernetesOverview; onPods: (row: KubernetesWorkload) => void }) {
+export function ServiceTopology({ overview, reports, onPods }: { overview?: KubernetesOverview; reports: ElasticReports; onPods: (row: KubernetesWorkload) => void }) {
   const map = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
   const [scene, setScene] = useState<Scene>('all');
@@ -57,11 +57,11 @@ export function ServiceTopology({ overview, onPods }: { overview?: KubernetesOve
     <div className="topology-legend">{Object.entries(flowLabels).map(([kind, label]) => <span key={kind} className={`topology-${kind}`}><i />{label}</span>)}</div>
     <div className="topology-map" ref={map} data-compact={compact}>
       <TopologyWires map={map} scene={scene} compact={compact} />
-      <div className="topology-grid">{serviceNodes.map(service => <ServiceCard key={service.id} service={service} snapshot={getServiceSnapshot(service, overview)} selected={selected === service.id}
+      <div className="topology-grid">{serviceNodes.map(service => <ServiceCard key={service.id} service={service} snapshot={getServiceSnapshot(service, overview, reports)} selected={selected === service.id}
         active={scene === 'all' || activeNodes.has(service.id)} compact={compact} onSelect={() => setSelected(service.id)} />)}</div>
     </div>
     <p className="topology-note">粒子表示数据流向 · 副本数为就绪 / 期望 · 点击服务查看组成、节点数及 Pod</p>
     <p className="topology-route" aria-live="polite">{activeScene.description}</p>
-    <ServiceDetails service={selectedService} snapshot={getServiceSnapshot(selectedService, overview)} onSelect={setSelected} onPods={onPods} />
+    <ServiceDetails service={selectedService} snapshot={getServiceSnapshot(selectedService, overview, reports)} onSelect={setSelected} onPods={onPods} />
   </div>;
 }

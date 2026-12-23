@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { ComputeStatus } from '../../src/contracts/compute-status.js';
 import type { KubernetesOverview, KubernetesPod, KubernetesWorkload } from '../../src/contracts/admin-kubernetes.js';
-import { getServiceSnapshot, serviceNodes, serviceEdges } from '../../admin-ui/src/service-topology-data.js';
+import { getServiceSnapshot, isElasticStandby, serviceNodes, serviceEdges } from '../../admin-ui/src/service-topology-data.js';
 
 function workload(name: string, ready: number, desired: number, state: KubernetesWorkload['state'] = 'ready'): KubernetesWorkload {
   return { name, namespace: 'ns-applications', kind: 'Deployment', uid: name, generation: 1, ready, desired, current: desired,
@@ -32,6 +33,22 @@ describe('admin service topology', () => {
     const rows = [workload('docling-cpu', 0, 5, 'degraded'), workload('funasr-cpu', 0, 1, 'starting'), workload('huahuo-voiceprint', 1, 1)];
     expect(getServiceSnapshot(service('compute'), overview(rows, [pod('Deployment/docling-cpu', null, 'pending')]))).toMatchObject({ label: '按需 / 未就绪', count: '1 / 7', tone: 'warning' });
     expect(getServiceSnapshot(service('compute'), overview(rows, [pod('Deployment/docling-cpu', 'node-a', 'failed')]))).toMatchObject({ label: '异常', tone: 'danger' });
+  });
+  it('uses a fresh zero-node Worker standby report to explain progress deadline without hiding errors', () => {
+    const now = Date.now();
+    const row = { ...workload('funasr-cpu', 0, 1, 'degraded'), reason: 'ProgressDeadlineExceeded' };
+    const pending = { ...pod('Deployment/funasr-cpu', null, 'pending'), reason: 'Unschedulable', message: "0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector." };
+    const report: ComputeStatus = { target: { kind: 'ack-node-pool', device: 'cpu', regionId: 'test', clusterId: 'test', nodePoolId: 'pool', name: 'pool' },
+      state: 'standby', queued: 0, active: 0, nodes: { actual: 0, desired: 0 }, submissionSlots: null, releaseEligibleAt: null, observedAt: now };
+    const reports = { 'funasr-cpu': { snapshot: report } };
+    expect(isElasticStandby(row, [pending], reports, now)).toBe(true);
+    const view = overview([workload('docling-cpu', 5, 5), row, workload('huahuo-voiceprint', 1, 1)], [pending]);
+    expect(getServiceSnapshot(service('compute'), view, reports)).toMatchObject({ label: '按需待命', count: '6 / 7', standby: [row.uid] });
+    expect(isElasticStandby(row, [pending], reports, now + 61_000)).toBe(false);
+    expect(isElasticStandby(row, [pending], { 'funasr-cpu': { snapshot: { ...report, queued: 1 } } }, now)).toBe(false);
+    expect(isElasticStandby(row, [{ ...pending, state: 'failed' }], reports, now)).toBe(false);
+    expect(isElasticStandby(row, [{ ...pending, message: 'Insufficient cpu' }], reports, now)).toBe(false);
+    expect(getServiceSnapshot(service('compute'), view)).toMatchObject({ label: '异常', tone: 'danger' });
   });
   it('has no dangling or overlapping catalog positions', () => {
     const ids = new Set(serviceNodes.map(node => node.id));

@@ -6,6 +6,7 @@ import { TabStrip } from './navigation';
 import { useAdminRead } from './session';
 import { CopyValue, Pill } from './ui';
 import { ServiceTopology } from './service-topology';
+import { isElasticStandby, type ComputeReport, type ElasticReports } from './service-topology-data';
 import './kubernetes-dashboard.css';
 
 const tabs = [{ key: 'topology', label: '服务拓扑' }, { key: 'services', label: '服务' }, { key: 'pods', label: '当前 Pod' }, { key: 'history', label: '历史 Pod' }, { key: 'nodes', label: '节点' }] as const;
@@ -32,7 +33,7 @@ function Metric({ label, value, detail, tone, onClick }: { label: string; value:
     <span>{label}</span><strong>{value}</strong><small>{detail}</small>
   </button>;
 }
-function ServiceTable({ rows, pods, loading, operationsEnabled, onPods, onAction }: { rows: KubernetesWorkload[]; pods: KubernetesPod[]; loading: boolean; operationsEnabled: boolean; onPods: (row: KubernetesWorkload) => void; onAction: (command: WorkloadCommand) => void }) {
+function ServiceTable({ rows, pods, reports, loading, operationsEnabled, onPods, onAction }: { rows: KubernetesWorkload[]; pods: KubernetesPod[]; reports: ElasticReports; loading: boolean; operationsEnabled: boolean; onPods: (row: KubernetesWorkload) => void; onAction: (command: WorkloadCommand) => void }) {
   const placements = new Map<string, Set<string>>();
   for (const pod of pods) {
     if (!pod.owner || !pod.nodeName) continue;
@@ -42,7 +43,11 @@ function ServiceTable({ rows, pods, loading, operationsEnabled, onPods, onAction
   }
   const columns: TableProps<KubernetesWorkload>['columns'] = [
     { title: '服务 / 工作负载', width: 245, render: (_, row) => <div className="kubernetes-cell"><strong>{row.name}</strong><small>{row.namespace} · {row.kind}</small></div> },
-    { title: '运行状态', width: 132, render: (_, row) => <div className="kubernetes-cell"><Pill tone={workloadStates[row.state][1]}>{workloadStates[row.state][0]}</Pill>{row.reason && <small>{row.reason}</small>}</div> },
+    { title: '运行状态', width: 164, render: (_, row) => {
+      const standby = isElasticStandby(row, pods, reports);
+      return <div className="kubernetes-cell"><Pill tone={standby ? 'neutral' : workloadStates[row.state][1]}>{standby ? '按需待命' : workloadStates[row.state][0]}</Pill>
+        {standby && <small>节点池 0 / 0 · 无任务</small>}{row.reason && <small>{standby ? `K8s：${row.reason}` : row.reason}</small>}</div>;
+    } },
     { title: '就绪 / 期望', width: 104, render: (_, row) => `${row.ready} / ${row.desired}` },
     { title: '当前副本', dataIndex: 'current', width: 88 },
     { title: '运行节点', width: 190, render: (_, row) => {
@@ -115,6 +120,9 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
   const [historyRevision, refreshHistory] = useKubernetesRefresh(60_000);
   const live = useAdminRead<KubernetesOverview>('kubernetes/overview', revision, onSessionExpired, true);
   const history = useAdminRead<KubernetesHistory>('kubernetes/history', historyRevision, onSessionExpired, true);
+  const asr = useAdminRead<ComputeReport>('asr/compute-status', revision, onSessionExpired, true);
+  const docling = useAdminRead<ComputeReport>('document-parser/compute-status', revision, onSessionExpired, true);
+  const reports: ElasticReports = { 'funasr-cpu': asr.data, 'docling-cpu': docling.data };
   const liveAvailable = live.data?.status === 'available';
   const historyAvailable = history.data?.status === 'available';
   const operationsEnabled = liveAvailable && live.data?.operationsEnabled === true;
@@ -132,11 +140,13 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
   const selectedPods = shownPods.filter(pod => selected.includes(pod.uid) && pod.state === 'evicted');
   const readyWorkloads = workloads.filter(row => row.state === 'ready').length;
   const stoppedWorkloads = workloads.filter(row => row.state === 'stopped').length;
-  const unsettledWorkloads = workloads.length - readyWorkloads - stoppedWorkloads;
+  const standbyWorkloads = workloads.filter(row => isElasticStandby(row, pods, reports));
+  const unsettledWorkloads = workloads.length - readyWorkloads - stoppedWorkloads - standbyWorkloads.length;
   const readyPods = pods.filter(row => row.state === 'ready').length;
   const evicted = oldPods.filter(row => row.state === 'evicted').length;
   const readyNodes = nodes.filter(row => row.ready).length;
   const activeIssues = pods.filter(row => ['failed', 'pending', 'unknown'].includes(row.state)).length;
+  const standbyPods = pods.filter(pod => standbyWorkloads.some(row => pod.namespace === row.namespace && pod.owner === `${row.kind}/${row.name}`)).length;
   useEffect(() => { setSelected([]); }, [tab, namespace, podState, search, workload]);
   function changeTab(next: Tab) { setTab(next); setPodState(''); setWorkload(''); setSearch(''); }
   function showMetric(next: Tab) { changeTab(next); setNamespace(''); }
@@ -158,15 +168,15 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
     {(live.error || live.data?.status !== 'available' && live.data && !live.loading) && <Alert type="warning" showIcon
       title={live.data?.status === 'unconfigured' ? '当前环境未接入 Kubernetes' : '暂时无法读取集群，请检查运行权限或稍后刷新。'} />}
     <div className="kubernetes-metrics">
-      <Metric label="服务就绪" value={liveAvailable ? `${readyWorkloads} / ${workloads.length}` : '—'} detail={liveAvailable ? `${unsettledWorkloads} 个未就绪 · ${stoppedWorkloads} 个已停止` : '等待数据'} tone={unsettledWorkloads ? 'warning' : undefined} onClick={() => showMetric('services')} />
-      <Metric label="当前 Pod" value={liveAvailable ? `${readyPods} / ${pods.length}` : '—'} detail={liveAvailable ? `${activeIssues} 个待调度或异常` : '等待数据'} tone={activeIssues ? 'warning' : undefined} onClick={() => showMetric('pods')} />
+      <Metric label="服务就绪" value={liveAvailable ? `${readyWorkloads} / ${workloads.length}` : '—'} detail={liveAvailable ? `${unsettledWorkloads} 个未就绪 · ${standbyWorkloads.length} 个按需待命 · ${stoppedWorkloads} 个已停止` : '等待数据'} tone={unsettledWorkloads ? 'warning' : undefined} onClick={() => showMetric('services')} />
+      <Metric label="当前 Pod" value={liveAvailable ? `${readyPods} / ${pods.length}` : '—'} detail={liveAvailable ? `${activeIssues} 个待调度或异常${standbyPods ? `（${standbyPods} 个按需待命）` : ''}` : '等待数据'} tone={activeIssues > standbyPods ? 'warning' : undefined} onClick={() => showMetric('pods')} />
       <Metric label="历史驱逐" value={historyAvailable ? String(evicted) : '—'} detail={historyAvailable ? `${oldPods.length} 个终态记录` : '等待历史数据'} onClick={() => { showMetric('history'); setPodState('evicted'); }} />
       <Metric label="节点就绪" value={liveAvailable ? `${readyNodes} / ${nodes.length}` : '—'} detail={liveAvailable ? `${nodes.filter(node => node.pressures.length).length} 台存在资源压力` : '等待数据'} onClick={() => showMetric('nodes')} />
     </div>
     {feedback && <Alert type={feedback.type} showIcon title={feedback.text} closable onClose={() => setFeedback(undefined)} />}
     <TabStrip sticky={false} label="Kubernetes 运维" items={tabs} value={tab} onChange={changeTab} controls="kubernetes-panel" />
     <div id="kubernetes-panel" role="tabpanel" aria-label={tabs.find(item => item.key === tab)?.label} className="grid min-w-0 gap-3">
-      {tab === 'topology' && <ServiceTopology overview={live.data} onPods={viewPods} />}
+      {tab === 'topology' && <ServiceTopology overview={live.data} reports={reports} onPods={viewPods} />}
       {tab !== 'topology' && <div className="kubernetes-filters">
         {tab !== 'nodes' && <Select aria-label="命名空间" options={namespaces} value={namespace} onChange={setNamespace} />}
         {tab === 'pods' || tab === 'history' ? <Select aria-label="Pod 状态" value={podState} onChange={setPodState}
@@ -177,7 +187,7 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
         {tab === 'history' && operationsEnabled && <Button danger disabled={!historyAvailable || !selectedPods.length || selectedPods.length > 20}
           onClick={() => setCleanup(selectedPods)}>清理所选 ({selectedPods.length})</Button>}
       </div>}
-      {tab === 'services' && <ServiceTable rows={filteredWorkloads} pods={pods} operationsEnabled={operationsEnabled} loading={!live.data && Boolean(live.loading)} onPods={viewPods} onAction={setCommand} />}
+      {tab === 'services' && <ServiceTable rows={filteredWorkloads} pods={pods} reports={reports} operationsEnabled={operationsEnabled} loading={!live.data && Boolean(live.loading)} onPods={viewPods} onAction={setCommand} />}
       {tab === 'nodes' && <NodeTable rows={nodes.filter(row => contains(row.name, row.hostname))} loading={!live.data && Boolean(live.loading)} />}
       {tab === 'history' && <>
         <p className="text-sm text-console-muted">显示 Kubernetes 仍保留的终态 Pod，每分钟刷新。{operationsEnabled && '最多选择 20 条已驱逐记录进行清理。'}{history.data?.observedAt && `最近采集 ${formatDate(history.data.observedAt)}`}</p>
