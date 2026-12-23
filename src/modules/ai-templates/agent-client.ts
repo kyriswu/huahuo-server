@@ -92,9 +92,10 @@ export class AiTemplateAgentClient {
         await response.body?.cancel().catch(() => undefined);
         // A task can retry an explicit rejection. A gateway or transport error
         // does not establish whether the Agent accepted the original request.
+        const options = {cause: new Error('Template agent HTTP ' + response.status)};
         if (idempotencyKey && [400, 401, 403, 404, 422, 429].includes(response.status))
-          throw new DomainError(502, 'AI_TEMPLATE_AGENT_REJECTED');
-        throw new DomainError(response.status === 503 ? 503 : 502, 'AI_TEMPLATE_GENERATION_FAILED');
+          throw new DomainError(502, 'AI_TEMPLATE_AGENT_REJECTED', false, options);
+        throw new DomainError(response.status === 503 ? 503 : 502, 'AI_TEMPLATE_GENERATION_FAILED', false, options);
       }
       const expected = input.stream ? 'application/x-ndjson' : 'application/json';
       if (!response.body || response.headers.get('content-type')?.split(';')[0]?.trim() !== expected) {
@@ -125,7 +126,7 @@ export class AiTemplateAgentClient {
       if (signal.aborted) throw signal.reason;
       if (error instanceof DomainError) throw error;
       if (error instanceof ServiceHttpError) throw badResponse();
-      throw new DomainError(503, 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
+      throw new DomainError(503, 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',false,{cause:error});
     } finally {
       await prepared?.release();
     }

@@ -120,7 +120,7 @@ export class ApplicationTelemetry {
     };
   }
   setLogger(logger: { info(fields: Record<string, unknown>, message: string): unknown }) { this.logger = logger; }
-  logClient(fields: { dependency: string; operation: string; method: string; status?: number; outcome: string; durationMs: number; traceId?: string; inputChunkCount?: number }) {
+  logClient(fields: { dependency: string; operation: string; method: string; status?: number; outcome: string; durationMs: number; traceId?: string; taskId?: string; err?: unknown; inputChunkCount?: number }) {
     const { status, ...observation } = fields;
     try { this.logger?.info({ event: 'http.client.completed', ...observation, statusCode: status, ...currentTelemetryFields() }, 'Outbound request completed'); }
     catch { /* Logging cannot alter a provider result. */ }

@@ -5,6 +5,7 @@ import type { AppConfig } from '../../config/config.js';
 import { JevError } from '../../lib/jev/index.js';
 import { EmbeddingError } from '../../integrations/embedding.js';
 import { SearchIndexError } from '../../lib/search-index/types.js';
+import { withTraceId } from '../../lib/trace.js';
 import { WorkGate } from '../../lib/work-gate.js';
 import { MAX_ASSET_GRAPH_CONCURRENCY } from '../tasks/task-policy.js';
 import { observeTaskMetrics, type GraphJobOutcome, type TaskMetrics } from '../../plugins/metrics.js';
@@ -26,7 +27,7 @@ type Receipt = {
   graph_source: GraphSource;
   graph_attempts: number;
 };
-type Claim = Receipt & {lease: string};
+type Claim = Receipt & {lease: string; stage?: string};
 type Source = {title: string; text: string; recommendations_ready: boolean; semantics: SemanticItem[] | null; index_generation: string | null; indexed: boolean};
 type Outcome = Exclude<GraphJobOutcome, 'lease_lost' | 'contended'>;
 type InvalidAttempt = 'invalidExtractionAttempts' | 'invalidSelectionAttempts';
@@ -282,6 +283,7 @@ export class GraphProcessor {
   }
 
   private async process(r: Claim, signal: AbortSignal): Promise<GraphJobOutcome> {
+    r.stage = 'semantic_source';
     const scope = this.scope(r);
     const source = await this.database.run(async () => {
       if (!await accountActive(this.pool, r.user_id)) throw new DomainError(401, 'AUTH_ACCOUNT_INACTIVE');
@@ -298,6 +300,7 @@ export class GraphProcessor {
     let items = source.semantics;
     let generation = source.index_generation;
     if (!items) {
+      r.stage = 'semantic_extraction';
       await this.authorize(r, signal);
       items = await extractSemantics(source.text, this.generate, scope, signal, (r.graph_source.invalidExtractionAttempts ?? 0) > 0);
       const result = await this.prepare(r, items, signal);
@@ -305,6 +308,7 @@ export class GraphProcessor {
       generation = result.generation;
       r.graph_attempts = 0;
     }
+    r.stage = 'semantic_index';
     if (!generation) throw new Error('GRAPH_GENERATION_MISSING');
     const key: IndexSource = {userId: r.user_id, assetId: r.object_id, version: r.graph_source.version, generation};
     const terms = graphKeywordTerms(items);
@@ -330,6 +334,7 @@ export class GraphProcessor {
         if (!current.rowCount) throw new DomainError(409, 'GRAPH_SOURCE_SUPERSEDED');
       }), signal);
     }
+    r.stage = 'semantic_recall';
     const hits: Awaited<ReturnType<GraphVectorIndex['nearest']>>[] = [];
     for (const vector of vectors) hits.push(await this.index.nearest(key, vector, signal));
     const keywordHits = await this.index.keywords(key, terms, signal);
@@ -339,6 +344,7 @@ export class GraphProcessor {
     const review = mergeGraphCandidates(candidates);
     const chosen: Recommendation[] = [];
     if (review.length) {
+      r.stage = 'semantic_review';
       const selections = await this.select(review, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
         onUsage: usage => this.logger?.info({event: 'asset_graph.jev_usage', traceId: r.event_id, assetId: r.object_id, ...usage},
           'Asset graph Jev usage')});
@@ -352,6 +358,7 @@ export class GraphProcessor {
         byId.delete(assetId);
       }
     }
+    r.stage = 'semantic_publish';
     const {outcome, published} = await this.publish(r, generation, chosen);
     this.logger?.info({event:'asset_graph.candidates',traceId:r.event_id,assetId:r.object_id,
       directions:items.length,excerpts:items.flatMap(evidenceSnippets).length,candidates:candidates.deep.map(candidate => candidate.asset_id),
@@ -374,7 +381,7 @@ export class GraphProcessor {
       return true;
     }
     let outcome: GraphJobOutcome;
-    try { outcome = await this.process(r, signal); }
+    try { outcome = await withTraceId(r.event_id, () => this.process(r, signal)); }
     catch (error) {
       if (leaseLost(error)) {
         outcome = 'lease_lost';
@@ -382,19 +389,19 @@ export class GraphProcessor {
         // #348 permits replay only after explicit upstream rejection due to capacity.
         outcome = await this.finish(r, error.retryable ? 'retry' : 'failed', {retryAfterMs: error.retryAfterMs});
         this.logger?.warn({event: 'asset_graph.jev_review_failed', traceId: r.event_id,
-          reason: error.code, retryAfterMs: error.retryAfterMs, outcome}, 'Asset graph Jev review interrupted');
+          assetId: r.object_id, stage: r.stage, err: error, reason: error.code, retryAfterMs: error.retryAfterMs, outcome}, 'Asset graph Jev review interrupted');
       } else if (error instanceof GraphInvalidExtractionError || error instanceof GraphInvalidSelectionError) {
         const extract = error instanceof GraphInvalidExtractionError;
         const invalid = extract ? 'invalidExtractionAttempts' : 'invalidSelectionAttempts';
         const attempt = (r.graph_source[invalid] ?? 0) + 1;
         outcome = await this.finish(r, attempt >= 2 ? 'failed' : 'retry', {invalid});
         this.logger?.warn({event: extract ? 'asset_graph.extraction_invalid' : 'asset_graph.selection_invalid',
-          traceId: r.event_id, reason: error.reason, attempt, outcome}, 'Invalid asset graph model output');
+          traceId: r.event_id, assetId: r.object_id, stage: r.stage, err: error, reason: error.reason, attempt, outcome}, 'Invalid asset graph model output');
       } else {
         const authorizationLost = error instanceof DomainError && error.statusCode === 401;
         const permanent = error instanceof GraphAgentRequestError && !error.retryable;
         outcome = await this.finish(r, authorizationLost ? 'authorization_lost' : permanent ? 'failed' : 'retry');
-        this.logger?.warn({event: 'asset_graph.job_error', traceId: r.event_id, outcome,
+        this.logger?.warn({event: 'asset_graph.job_error', traceId: r.event_id, assetId: r.object_id, stage: r.stage, err: error, outcome,
           reason: signal.aborted ? 'interrupted' : error instanceof GraphAgentRequestError || error instanceof GraphVectorError
             ? error.message : error instanceof SearchIndexError || error instanceof EmbeddingError ? error.code : 'processing_error'},
         'Asset graph processing interrupted');

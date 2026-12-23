@@ -66,7 +66,8 @@ export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): G
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       if (response.status === 422) throw invalidOutput();
-      throw new GraphAgentRequestError(response.status === 408 || response.status === 429 || response.status >= 500);
+      throw new GraphAgentRequestError(response.status === 408 || response.status === 429 || response.status >= 500,
+        {cause: new Error('Graph agent HTTP ' + response.status)});
     }
     let raw: unknown;
     try { raw = await readJsonResponse(response, 8192); }

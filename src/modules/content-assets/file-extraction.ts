@@ -186,6 +186,7 @@ export class AssetFileExtractionJobs {
     }
     if (reference?.phase==='complete') await this.extractor.acknowledgeCompleted(a);
     if(a.task.cancel_requested_at)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
+    a.diagnosticStage='document_publish';
     return {digest:hash(documentId),bytes:0,apply:async(tx:pg.PoolClient)=>{
       const document=await current(tx);
       if(!document)return;
@@ -195,6 +196,7 @@ export class AssetFileExtractionJobs {
   }
 
   async execute(a: Attempt): Promise<{digest:string;bytes:number;apply?:(tx:pg.PoolClient)=>Promise<void>}> {
+    a.diagnosticStage='document_source';
     const {task} = a;
     const userId = task.user_id;
     if (!userId || task.workspace_id || task.input_id !== task.id) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_INPUT_MISSING');
@@ -203,7 +205,10 @@ export class AssetFileExtractionJobs {
     if (!row) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_INPUT_MISSING');
     if (task.kind===fileDocumentParseKind) return this.executeShared(a,userId,JSON.parse(row.body));
     const input: FileExtractionInput | ImageNoteInput = JSON.parse(row.body);
-    if (input.source==='image-interpretation') return this.interpretImages(a,input,userId);
+    if (input.source==='image-interpretation') {
+      a.diagnosticStage='image_interpretation';
+      return this.interpretImages(a,input,userId);
+    }
     if (input.source!=='single-image') throw new DocumentPreparationError('DOCUMENT_EXTRACTION_INPUT_MISSING');
     const state = decodeDocumentReference(task.external_reference ?? null);
     // The parser receipt and the asset write share a commit. A redelivery only acknowledges that receipt.
@@ -231,6 +236,7 @@ export class AssetFileExtractionJobs {
       });
     }
     await this.extractor.acknowledgeCompleted(a);
+    a.diagnosticStage='document_publish';
     return {digest:hash(''),bytes:0};
   }
 }

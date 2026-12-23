@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261223-graph-arc-light-d",
-  "baseRevision": "3a8ca7ad3d35ce4384a286192cfdf623dc6543ac",
+  "baseRevision": "69cac4dfaf950b33a875889a1a5f2c6d21a2f973",
   "services": [
     "h5"
   ],
@@ -32,7 +32,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "仅 H5 知识图谱的 3D 光影、稀疏全景线和对应绘制降级。2D GPU 与渐进补边延续 #469 的已发布实现。关联数据及查询协议不变。",
-    "steps": "核对 #469 实际成功回执，CI 通过后仅滚动 H5，核验公网入口和图谱静态资源。原生 iOS/Android WebView 复核不同规模、转球、双指和 2D 切换。",
+    "steps": "核对 #470 实际成功回执（保留 #469 已发布 H5），CI 通过后仅滚动 H5，核验公网入口和图谱静态资源。原生 iOS/Android WebView 复核不同规模、转球、双指和 2D 切换。",
     "recovery": "按既有 H5 发布流程核查镜像、资源和健康并前向修复。"
   },
   "smoke": "health"

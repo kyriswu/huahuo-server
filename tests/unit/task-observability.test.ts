@@ -12,6 +12,15 @@ import { type Attempt } from '../../src/modules/tasks/engine.js';
 import { taskLogFields, withTaskTrace } from '../../src/modules/tasks/observability.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { ParserExecutionDeferred } from '../../src/lib/document-parser-machine/index.js';
+import { ManagedDocumentExtractor } from '../../src/modules/ingestion/document-extraction.js';
+import { encodeDocumentReference } from '../../src/modules/ingestion/document-reference.js';
+import { canonical, digest } from '../../src/lib/crypto.js';
+import { createErrorSerializer } from '../../src/lib/error-log.js';
+import { currentTaskId } from '../../src/lib/trace.js';
+import { ServiceHttpClient } from '../../src/integrations/http-client.js';
+import { sampleExtraction } from '../support/document-extraction.js';
+import { config } from '../helpers.js';
+import type { StoragePort } from '../../src/modules/storage/port.js';
 
 afterEach(()=>vi.useRealTimers());
 const parent={traceparent:'00-1234567890abcdef1234567890abcdef-1234567890abcdef-01',tracestate:'fixture=accepted'};
@@ -75,6 +84,52 @@ describe('durable task trace metadata',()=>{
   expect(result.trace_id).toMatch(/^[a-f0-9]{32}$/);
   expect(result.trace_id).not.toBe(parent.traceparent.split('-')[1]);
  });
+});
+
+it('retains the original network failure and task correlation when a completed parser receipt fails document write-back',async()=>{
+ const row={...task(),workspace_id:null,attempt_no:4,resume_count:3};
+ const attempt:Attempt={task:row,owner:'worker',version:1,attempt:4};
+ const source={url:'urn:uuid:fixture',fileName:'fixture.pdf',mimeType:'application/pdf'};
+ const snapshot={sourceResourceId:'resource',parseRunId:row.id};
+ const fingerprint=digest(canonical({sourceUrl:source.url,fileName:source.fileName,mime:source.mimeType,...snapshot}));
+ const requestId=row.id+':parse:1',jobId='fixture-job';
+ const reference=encodeDocumentReference({phase:'job',requestId,fingerprint,jobId,receiptAttempt:attempt.attempt});
+ attempt.task.external_reference=reference;
+ const receipt={task_id:row.id,fingerprint,job_id:jobId,terminal_state:'completed',consumed:false,expired:false,result:sampleExtraction()};
+ const query=vi.fn(async(sql:string)=>{
+  if(sql.includes('WITH locked AS MATERIALIZED'))return {rows:[row],rowCount:1};
+  if(sql.includes('FROM tasks WHERE id='))return {rows:[{external_reference:reference}],rowCount:1};
+  if(sql.includes('FROM document_parse_callbacks'))return {rows:[receipt],rowCount:1};
+  if(sql.includes('FROM processing_node_assignments'))return {rows:[{settled:true,snapshot:{}}],rowCount:1};
+  return {rows:[],rowCount:1};
+ });
+ const client=Object.assign(new EventEmitter(),{query,release:vi.fn()});
+ const pool={connect:async()=>client,query} as unknown as pg.Pool;
+ const cfg=config('worker'),serialize=createErrorSerializer(cfg);
+ const runtime=new ApplicationTelemetry({env:'test',service:'fixture',role:'worker',version:'fixture',service_instance_id:'worker-instance'});
+ const info=vi.fn();
+ runtime.setLogger({info});
+ const extractor=new ManagedDocumentExtractor(pool,cfg,{} as StoragePort);
+ const networkCause=Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});
+ const failure=new TypeError('fetch failed',{cause:networkCause});
+ const http=new ServiceHttpClient({dependency:'manticore',fetchImpl:vi.fn<typeof fetch>().mockRejectedValue(failure)});
+ try{
+  await withTelemetryRuntime(runtime,()=>withTaskTrace(attempt,async()=>{
+   const error=await extractor.parse(attempt,source,snapshot,{
+    open:async()=>{throw Error('The completed parser receipt should be reused');},
+    prepareSave:async()=>{await http.request('http://fixture.local/bulk', {method:'POST'}, {timeoutMs:1000,operation:'bulk'},async()=>undefined);},
+    save:async()=>{throw Error('Cannot publish an unwritten document');},
+   }).catch((error:unknown)=>error);
+   expect(error).toMatchObject({code:'DOCUMENT_EXTRACTION_UNKNOWN',retryable:true,cause:failure});
+   expect(serialize(error)).toMatchObject({code:'DOCUMENT_EXTRACTION_UNKNOWN',cause:{type:'TypeError',message:'fetch failed',cause:{code:'ECONNREFUSED'}}});
+   expect(taskLogFields(attempt)).toMatchObject({taskId:row.id,traceId:row.trace_id,stage:'document_write_back',retryAttempt:1,resumeCount:3});
+  }));
+  expect(info).toHaveBeenCalledWith(expect.objectContaining({
+   event:'http.client.completed',dependency:'manticore',operation:'bulk',outcome:'network_error',
+   taskId:row.id,traceId:row.trace_id,err:failure,
+  }),'Outbound request completed');
+  expect(currentTaskId()).toBeUndefined();
+ }finally{await extractor.close();await runtime.shutdown();}
 });
 
 describe('terminal observations follow the actual committed transition',()=>{

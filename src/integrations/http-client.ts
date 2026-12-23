@@ -1,4 +1,4 @@
-import { traceHeaders, currentTraceId } from '../lib/trace.js';
+import { traceHeaders, currentTraceId, currentTaskId } from '../lib/trace.js';
 import { SpanKind } from '@opentelemetry/api';
 import { startOperation, logClientObservation } from '../observability/telemetry.js';
 import { currentApplicationMetrics, clientDependency, clientOperation, type ClientOutcome } from '../plugins/metrics.js';
@@ -60,6 +60,7 @@ export class ServiceHttpClient {
     let response: Response | undefined;
     let inputChunkCount: number | undefined;
     let outcome: ClientOutcome = 'network_error';
+    let transportError: unknown;
     try {
       signal.throwIfAborted();
       inputChunkCount = options.inputChunkCount;
@@ -78,6 +79,7 @@ export class ServiceHttpClient {
         catch { /* A diagnostic getter must not replace the original exception. */ }
         outcome = error instanceof ServiceHttpError || /RESPONSE|INVALID|MISMATCH|TOO_LARGE|EMPTY/.test(code) ? 'response_error' : 'business_error';
       }
+      if (outcome === 'network_error' || outcome === 'timeout') transportError = error;
       throw error;
     } finally {
       clearTimeout(timer);
@@ -86,7 +88,8 @@ export class ServiceHttpClient {
       const seconds = Number(process.hrtime.bigint() - started) / 1e9;
       try { currentApplicationMetrics()?.recordOutbound?.({ dependency, operation, method, status: response?.status, outcome, seconds }); } catch { /* Telemetry never changes business results. */ }
       logClientObservation({ dependency, operation, method, status: response?.status, outcome, durationMs: seconds * 1000,
-        traceId: currentTraceId(), ...(inputChunkCount === undefined ? {} : { inputChunkCount }) });
+        traceId: currentTraceId(), taskId: currentTaskId(), ...(transportError === undefined ? {} : { err: transportError }),
+        ...(inputChunkCount === undefined ? {} : { inputChunkCount }) });
       span.end({ outcome, 'http.response.status_code': response?.status, ...(outcome === 'success' ? {} : { 'error.type': outcome }) }, outcome !== 'success');
     }
     });

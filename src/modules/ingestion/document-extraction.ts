@@ -65,16 +65,16 @@ function observeDocling(document: ExtractionDocument) {
   ] as const;
   for (const [stage, seconds] of pairs) if (typeof seconds === 'number') documentStage(stage, seconds);
 }
-export class ManagedExtractionError extends Error {constructor(readonly code:string,readonly retryable=false){super(code);}}
+export class ManagedExtractionError extends Error {constructor(readonly code:string,readonly retryable=false,options?:ErrorOptions){super(code,options);}}
 function decode(value:string|null|undefined):ParseState|undefined{
-  try{return decodeDocumentReference(value??null);}catch{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');}
+  try{return decodeDocumentReference(value??null);}catch(error){throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID',false,{cause:error});}
 }
 const admissionTimeout = (reason: 'startup' | 'capacity') => new ManagedExtractionError(
   reason === 'startup' ? 'DOCUMENT_PARSER_STARTUP_TIMEOUT' : 'DOCUMENT_PARSER_QUEUE_TIMEOUT');
 function preparationFailure(error: unknown) {
   if(error instanceof ManagedExtractionError||error instanceof DocumentPreparationError)return error;
-  if(error instanceof SearchIndexError)return new ManagedExtractionError(error.code,error.retryable);
-  if(error instanceof DomainError)return new ManagedExtractionError(error.code,error.statusCode===503);
+  if(error instanceof SearchIndexError)return new ManagedExtractionError(error.code,error.retryable,{cause:error});
+  if(error instanceof DomainError)return new ManagedExtractionError(error.code,error.statusCode===503,{cause:error});
 }
 export class ManagedDocumentExtractor {
   private readonly nodes:ProcessingNodes;
@@ -171,11 +171,12 @@ export class ManagedDocumentExtractor {
     });
     if(!state.local){
       try{await this.nodes.acknowledgeSettled({requestId:state.requestId,fingerprint:state.fingerprint});}
-      catch{throw new ManagedExtractionError('DOCUMENT_PARSER_SETTLEMENT_PENDING',true);}
+      catch(error){throw new ManagedExtractionError('DOCUMENT_PARSER_SETTLEMENT_PENDING',true,{cause:error});}
     }
     return state;
   }
   async acknowledgeCompleted(a:Attempt){
+    a.diagnosticStage='document_acknowledgement';
     const state=await this.state(a);if(state?.phase!=='complete')return;
     if(a.task.kind===fileDocumentParseKind){await this.confirmSharedReceipt(a,state);return;}
     if(state.local)return;
@@ -397,7 +398,7 @@ export class ManagedDocumentExtractor {
       return false;
     });
     if(cancelled)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
-    throw new ManagedExtractionError(error.code,error.retryable);
+    throw error instanceof ManagedExtractionError ? error : new ManagedExtractionError(error.code,error.retryable,{cause:error});
   }
   private async deferAdmission(a: Attempt, state: ParseState, deferred: ParserExecutionDeferred): Promise<never> {
     if (!deferred.admission) throw deferred;
@@ -467,6 +468,7 @@ export class ManagedDocumentExtractor {
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,save:SaveArtifacts):Promise<SavedExtraction>;
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,original:NativeOriginal):Promise<void>;
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,output:SaveArtifacts|NativeOriginal):Promise<SavedExtraction|void>{
+    a.diagnosticStage='document_source';
     const original = typeof output==='function' ? undefined : output;
     let externalSource = false;
     let previous=await this.state(a);
@@ -484,6 +486,7 @@ export class ManagedDocumentExtractor {
     }
     const resume=previous?.phase==='job'||previous?.phase==='cancelling';
     if(identifiedParserIntent(previous)){
+      a.diagnosticStage='document_parser';
       if(externalInbox?.terminal_state)throw new ParserExecutionDeferred('external',0);
       return this.recoverSubmission(a,previous);
     }
@@ -524,6 +527,7 @@ export class ManagedDocumentExtractor {
       }
     };
     const persist = async (response: ExtractionResponse, configHash: string, local: boolean) => {
+      a.diagnosticStage='document_write_back';
       const began = performance.now();
       const content = response.results[0]!.content;
       const finish = async (tx:pg.PoolClient, save: () => Promise<void>, artifacts?: Pick<SavedExtraction,'canonicalUri'|'artifactUri'|'manifestUri'>) => {
@@ -562,6 +566,7 @@ export class ManagedDocumentExtractor {
         : await this.submissionSource(a,source,snapshot,true);
       const format = lightweightFormat(candidate);
       if (format && candidate.open) {
+        a.diagnosticStage='document_probe';
         const began = performance.now();
         const result = await probeDocument(format,candidate.open,candidate.sizeBytes,a.signal);
         documentStage('probe',(performance.now()-began)/1000);
@@ -589,12 +594,14 @@ export class ManagedDocumentExtractor {
         if (a.signal?.aborted) throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
       }
     }
+    a.diagnosticStage='document_admission';
     // Existing bound attempts keep their request identity and any assignment.
     if(!resume&&previous?.phase!=='bound') {
       state.startedAt = Date.now();
       await this.setState(a,state);
     }
     const complete = async (node:ProcessingNode, context?:ParserContext) => {
+        a.diagnosticStage='document_parser';
         const extraction=nodeDocumentConfig(node);
         // The ACK Docling service accepts file bytes. Registered URI parsers
         // keep their existing protocol and assigned endpoint.
@@ -617,6 +624,7 @@ export class ManagedDocumentExtractor {
           if(resume&&inbox?.expired)throw new ParserExecutionDeferred('external',0);
           if(!resume&&state.startedAt!==undefined)documentStage('node_admission',(Date.now()-state.startedAt)/1000);
           if(!resume)try{
+            a.diagnosticStage='document_source';
             if(original)await original.validateContent?.();
             else if(streamInput && externalSource) {
               const signal = a.signal ? AbortSignal.any([context.signal,a.signal]) : context.signal;
@@ -624,8 +632,9 @@ export class ManagedDocumentExtractor {
             } else requestSource=await this.submissionSource(a,source,snapshot,streamInput);
           }catch(error){
             const failure=preparationFailure(error);
-            throw new DocumentExtractionError(failure?.code??'DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',failure?.retryable??true);
+            throw new DocumentExtractionError(failure?.code??'DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',failure?.retryable??true,undefined,undefined,{cause:error});
           }
+          a.diagnosticStage='document_parser';
           const prepared=await transaction(this.pool,async tx=>{await this.fence(tx,a);return this.callbacks.prepare(tx,{requestId:state.requestId,fingerprint,taskId:a.task.id,contexts,timeoutMs:extraction.timeoutMs,maxResponseBytes:extraction.maxResponseBytes});});
           const nativeOptions = node.ackPool && lightweightFormat(requestSource)==='pdf'
             ? { ...original?.options, ocrEnabled: original?.options?.ocrEnabled ?? true, nativeFastPath: true }
@@ -639,7 +648,7 @@ export class ManagedDocumentExtractor {
             exportImages:streamInput ? true : undefined,
             beforeSubmit:async()=>{
               if (original) try { await original.validate?.(); }
-              catch (error) { if (error instanceof DocumentPreparationError) throw new DocumentExtractionError(error.code,'settled'); throw error; }
+              catch (error) { if (error instanceof DocumentPreparationError) throw new DocumentExtractionError(error.code,'settled',false,undefined,undefined,{cause:error}); throw error; }
               const intent=await transaction(this.pool,async tx=>{
               await this.fence(tx,a);
               const row=(await tx.query('SELECT external_reference FROM tasks WHERE id=$1',[a.task.id])).rows[0];
@@ -650,14 +659,14 @@ export class ManagedDocumentExtractor {
                 if(original?.canSubmit && !await original.canSubmit(tx))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
               }catch(error){
                 const failure=preparationFailure(error);
-                if(failure)throw new DocumentExtractionError(failure.code,'settled',failure.retryable);
+                if(failure)throw new DocumentExtractionError(failure.code,'settled',failure.retryable,undefined,undefined,{cause:error});
                 throw error;
               }
               if(await this.cancellationRequested(tx,a))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
               // Startup/queueing can outlast a signed URL. Recheck before recording
               // intent so an expired source never becomes an ambiguous submission.
               try{if (!original && !requestSource.open) validateSourceUri(requestSource.url,this.config);}
-              catch(error){if(error instanceof DocumentPreparationError)throw new DocumentExtractionError(error.code,'settled',error.retryable);throw error;}
+              catch(error){if(error instanceof DocumentPreparationError)throw new DocumentExtractionError(error.code,'settled',error.retryable,undefined,undefined,{cause:error});throw error;}
               const identified=node.ackPool&&extraction.mode==='async'?await this.callbacks.identifySubmission(tx,state.requestId):undefined;
               if((identified??await this.callbacks.forRequest(state.requestId,tx))?.expired)
                 throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TIMEOUT','settled');
@@ -738,11 +747,11 @@ export class ManagedDocumentExtractor {
           const task=await this.fence(tx,a);
           await this.recordParseFailure(tx,task,state,settled.code,settled.retryable);
         });
-        throw new ManagedExtractionError(settled.code,settled.retryable);
+        throw new ManagedExtractionError(settled.code,settled.retryable,{cause:settled});
       }
       const failure=businessFailure??preparationFailure(error)??
-        (error instanceof ParserMachineError ? new ManagedExtractionError(error.code,!['DOCUMENT_PARSER_DUPLICATE','DOCUMENT_PARSER_CONFLICT'].includes(error.code))
-        : new ManagedExtractionError('DOCUMENT_EXTRACTION_UNKNOWN',true));
+        (error instanceof ParserMachineError ? new ManagedExtractionError(error.code,!['DOCUMENT_PARSER_DUPLICATE','DOCUMENT_PARSER_CONFLICT'].includes(error.code),{cause:error})
+        : new ManagedExtractionError('DOCUMENT_EXTRACTION_UNKNOWN',true,{cause:error}));
       if(!resume&&(!failure.retryable||a.task.attempt_no-a.task.resume_count>=a.task.max_attempts)){
         const current=await this.state(a);
         if(current?.phase==='bound'&&current.requestId===state.requestId)return this.closeBound(a,current,failure);
