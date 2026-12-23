@@ -330,7 +330,6 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       // 已经选中时，抵消这个点在两次布局间的位移，保留用户当前的旋转和倍率。
       orientation = compose(orientation,fromTo(stars[selected].normal,previous.normal));
     } else if (atHome && !animation && selected === null) orientation = panorama.orientation;
-    sky.setSurface?.(stars);
     mapRadius = sphere.radius;
     region = null;
     retarget();
@@ -477,7 +476,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       packed[j++] = s.exposure;
     }
     renderer.draw(packed,j/8,{ width,height,centerY,radius,zoom:scale,density,focus:shade(),
-      count,style,dense:region.dense,rotation:matrix(orientation) });
+      count,style,dense:region.dense });
   }
   function paintEdges() {
     ctx.save();

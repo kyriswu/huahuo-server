@@ -2,7 +2,7 @@
 export const identity = [0, 0, 0, 1];
 export const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
 
-// 全图的视觉参数只在数据集变化时计算。裁剪、标签和 LOD 都不改变球体的材质。
+// 全景尺寸和点的样式只按全图资产数计算，缩放和裁剪不改变分布。
 export function sphereStyle(count) {
   const n = Math.max(1,count);
   function growth(start, end) {
@@ -13,7 +13,6 @@ export function sphereStyle(count) {
   return {
     radiusRatio:.37+.093*growth(3,3000),
     sparse,
-    material:Math.min(1,sparse*1.10),
     largePoint:Math.max(0,1-Math.log(n)/Math.log(3000)),
   };
 }
@@ -102,6 +101,14 @@ function grain(id) {
   return ((hash ^ (hash >>> 15)) >>> 0) / 4294967296;
 }
 
+// 使用旋转前的方向和资产的稳定散列，让相邻区域有起伏，每个点也有自己的深度。
+// 只压缩向外突出的部分，避免硬裁剪把最外层的点堆成一圈。
+function starRadius([x,y,z],exposure) {
+  const warp = .045*Math.sin(4*x+2*y-3*z) + .05*Math.sin(5*y-3*x+1.7*z);
+  const radius = .70 + .40*exposure + warp;
+  return radius > 1 ? 1 + .054*Math.tanh((radius-1)/.054) : radius;
+}
+
 export function sphereLayout({ ids, moves, degrees }, { xy, display, offsets }, threshold) {
   const positions = display ?? xy;
   const n = ids.length;
@@ -139,9 +146,9 @@ export function sphereLayout({ ids, moves, degrees }, { xy, display, offsets }, 
     const seed = grain(ids[i]);
     // 同一深度也有细小的亮点与较柔的暗点。每份资产的明度和尺寸独立且稳定。
     const exposure = (seed * 1031.73) % 1;
-    // 细微的径向起伏产生前后遮叠。关联丰富的点更接近外层。
-    const shell = 1 - .082 * (1-exposure)**2 * 3 / (3+degree);
-    const star = { id:i, normal:[x*factor,y*factor,1-2*d*d], degree, grain:seed, exposure, shell, hub:false };
+    const normal = [x*factor,y*factor,1-2*d*d];
+    const shell = starRadius(normal,exposure);
+    const star = { id:i, normal, degree, grain:seed, exposure, shell, hub:false };
     stars.push(star);
     if (degree > 0 && degree >= threshold) candidates.push(star);
   }
@@ -195,32 +202,13 @@ export function pathDistance(path, x, y) {
   return Math.sqrt(best);
 }
 
-// 双通道体纹理。第一通道是连续色阶的细节，第二通道累积真实节点的局部密度。
-// 在球体自身坐标系采样，无经度接缝，也不会在旋转时跟着屏幕滑动。
-export function surfaceField(stars, size) {
-  const volume = new Float32Array(size**3);
-  const texels = new Uint8Array(size**3*2);
-  const span = size/2-2;
-  for (const {normal, degree} of stars) {
-    const x = span*normal[0]+size/2-.5;
-    const y = span*normal[1]+size/2-.5;
-    const z = span*normal[2]+size/2-.5;
-    const weight = 1 + 2*degree/(degree+5);
-    for (let k = Math.round(z)-1; k <= Math.round(z)+1; k++) {
-      for (let j = Math.round(y)-1; j <= Math.round(y)+1; j++) {
-        for (let i = Math.round(x)-1; i <= Math.round(x)+1; i++) {
-          const d = (x-i)**2 + (y-j)**2 + (z-k)**2;
-          volume[i+size*(j+k*size)] += weight*Math.max(0,1-d/3)**2;
-        }
-      }
-    }
-  }
+// 远景薄雾只使用固定噪声，与资产数据无关。
+export function skyNoise(size) {
+  const texels = new Uint8Array(size**3);
   let state = 194;
-  const scale = 4*Math.PI*span*span / (4.5*stars.length);
-  for (let i = 0; i < volume.length; i++) {
+  for (let i=0; i<texels.length; i++) {
     state = (Math.imul(1664525,state)+1013904223) >>> 0;
-    texels[2*i] = state >>> 24;
-    texels[2*i+1] = 255*(1-Math.exp(-volume[i]*scale));
+    texels[i] = state >>> 24;
   }
   return texels;
 }

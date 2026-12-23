@@ -11,6 +11,15 @@ const { document, location } = globalThis;
 export async function renderGraph() {
   let mock, initialLayout, bridge, session, navigation, ui;
   let disposed = false;
+  const theme = document.querySelector('meta[name="theme-color"]');
+  const initialColor = theme?.content || '#090a10';
+
+  // 全屏时安全区在图谱组件外，跟随实际显示的视图切换，避免布局准备期间提前变色。
+  function setProjectionColor(flat) {
+    const color = flat ? '#1d1d1d' : initialColor;
+    document.documentElement.style.backgroundColor = color;
+    if (theme) theme.content = color;
+  }
 
   function windowVisible() {
     if (!document.hidden) void navigation?.refreshViewport();
@@ -26,6 +35,7 @@ export async function renderGraph() {
     else bridge?.dispose();
     mock?.dispose();
     ui?.destroy();
+    setProjectionColor(false);
     document.body.replaceChildren();
   }
 
@@ -63,6 +73,7 @@ export async function renderGraph() {
       onSearch: (query,signal)=>api.search(query,signal),
       onMetadata: (ids,signal)=>api.assets(ids,signal),
       onTitleChange: title => navigation?.setTitle(title),
+      onProjectionChange: setProjectionColor,
     });
     navigation = createGraphNavigation(bridge, ui.backButton, ui.notice, safeArea => {
       for (const side of ['top', 'right', 'bottom', 'left']) {
