@@ -1,5 +1,7 @@
 import { separate } from './overview-display.js';
 import { baseRadius } from './regions.js';
+import { adjacency } from './layout-core.js';
+import { alignedFlatEnds } from './flat-detail.js';
 
 const clamp = value => Math.min(1, Math.max(0, value));
 const grain = id => (Math.imul((id + 13) ^ (id >>> 2), 0x9e3779b1) >>> 0) / 4294967296;
@@ -92,30 +94,47 @@ function cross(p,q,r) {
   return (q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
 }
 
-// 首屏选短线，避免交叉或扎堆。多余的线仍放回原有的渐进缩放层。
-function linkLayers(nodes, ends, radius, candidates) {
-  const count = nodes.length;
-  const small = count < 16;
-  const limit = small ? Math.max(1,count-1) : Math.min(50,Math.floor(1.55*Math.sqrt(count)));
-  const ranked = [];
-  const key = (a,b) => Math.min(a,b)*count+Math.max(a,b);
-  const candidateKeys = candidates === ends || !candidates ? null : new Set(
-    Array.from({length:candidates.length/2}, (_,i) => key(candidates[2*i],candidates[2*i+1])));
+function overviewLimit(count) {
+  return count < 16 ? Math.max(1,count-1) : Math.min(50,Math.floor(1.55*Math.sqrt(count)));
+}
 
-  const maxLength = radius * (small ? 2 : count < 125 ? .66 : count < 500 ? .48 : .32);
+function rankLinks(nodes, ends) {
+  const small = nodes.length < 16;
+  const ranked = [];
   for (let i=0; i<ends.length; i+=2) {
     const a = ends[i], b = ends[i+1];
     const p = nodes[a], q = nodes[b];
     const length = Math.hypot(p.x-q.x,p.y-q.y);
     const weight = small ? 1 : 1 + .42 * Math.log2(1 + Math.max(p.degree,q.degree)) + .85*(p.lead+q.lead);
-    ranked.push({ a,b, length, score:length/weight, eligible:!candidateKeys || candidateKeys.has(key(a,b)) });
+    ranked.push({ a,b, length, score:length/weight });
   }
-  ranked.sort((a,b) => a.score - b.score);
+  return ranked.sort((a,b) => a.score - b.score);
+}
+
+function detailLayers(later,limit,include = () => true) {
+  const layers = [];
+  const span = Math.log1p(later.length/limit);
+  for (const [i,{a,b}] of later.entries()) {
+    if (!include(a,b)) continue;
+    const start = Math.floor(20*Math.log1p(i/limit)/span)/8;
+    if (layers.at(-1)?.start !== start) layers.push({start,edges:[]});
+    layers.at(-1).edges.push({a,b});
+  }
+  return layers;
+}
+
+// 首屏选短线，避免交叉或扎堆。多余的线仍放回原有的渐进缩放层。
+function linkLayers(nodes, ends, radius) {
+  const count = nodes.length;
+  const small = count < 16;
+  const limit = overviewLimit(count);
+  const ranked = rankLinks(nodes,ends);
+  const maxLength = radius * (small ? 2 : count < 125 ? .66 : count < 500 ? .48 : .32);
   const overview = [], later = [];
   const used = new Uint8Array(count);
   const groups = small ? nodes.map(p => p.id) : null;
-  function admit({a,b,length,eligible}) {
-    if (!eligible || overview.length >= limit || length > maxLength) return false;
+  function admit({a,b,length}) {
+    if (overview.length >= limit || length > maxLength) return false;
     if (small) {
       if (groups[a] === groups[b]) return false;
       const prev = groups[b];
@@ -145,17 +164,10 @@ function linkLayers(nodes, ends, radius, candidates) {
     p.dim = Math.max(p.dim,.91);
     p.bright = Math.max(p.bright,.91);
   }
-  const layers = [{start:-Infinity, edges:overview}];
-  const span = Math.log1p(later.length/limit);
-  for (const [i,edge] of later.entries()) {
-    const start = Math.floor(20*Math.log1p(i/limit)/span)/8;
-    if (layers.at(-1).start !== start) layers.push({start,edges:[]});
-    layers.at(-1).edges.push(edge);
-  }
-  return layers;
+  return [{start:-Infinity,edges:overview},...detailLayers(later,limit)];
 }
 
-export function flatOverview({ xy, offsets, degrees, ends, totalEdges, levels, candidates }) {
+export function flatOverview({ xy, offsets, degrees, ends, totalEdges, levels }) {
   const count = xy.length/2;
   const radius = 49*Math.sqrt(Math.max(1,count));
   const nodes = Array.from({length:count}, (_,id) => ({
@@ -167,5 +179,23 @@ export function flatOverview({ xy, offsets, degrees, ends, totalEdges, levels, c
     p.y = points[p.id*2+1];
   }
   tones(nodes,radius,(2*totalEdges || ends.length)/Math.max(1,count),levels);
-  return {nodes, radius, layers:linkLayers(nodes,ends,radius,candidates)};
+  return {nodes, radius, layers:linkLayers(nodes,ends,radius)};
+}
+
+// 已有点位与显示层原样保留。完整邻接只补入原先未取得的真实边。
+export function flatRelations({ topology, full, xy, leaders, overview }) {
+  const ends = alignedFlatEnds(topology,full);
+  if (!ends) return null;
+  const count = topology.ids.length;
+  const nodes = Array.from({length:count},(_,id)=>({
+    x:xy[id*2], y:xy[id*2+1], degree:topology.degrees[id], lead:leaders[id],
+  }));
+  const key = (a,b) => Math.min(a,b)*count+Math.max(a,b);
+  const known = new Set();
+  for (let i=0; i<topology.ends.length; i+=2) known.add(key(topology.ends[i],topology.ends[i+1]));
+  const first = new Set(overview.map(({a,b})=>key(a,b)));
+  const later = rankLinks(nodes,ends).filter(({a,b})=>!first.has(key(a,b)));
+  const layers = detailLayers(later,overviewLimit(count),(a,b)=>!known.has(key(a,b)));
+  const added = Uint8Array.from({length:ends.length/2},(_,i)=>!known.has(key(ends[i*2],ends[i*2+1])));
+  return {ends,detail:adjacency(count,ends),layers,added};
 }

@@ -1,7 +1,6 @@
 import { adjacency } from './layout-core.js';
-import { alignedFlatEnds } from './flat-detail.js';
 import { naturalLayoutLimit } from './layout.js';
-import { flatOverview } from './flat-overview.js';
+import { flatOverview, flatRelations } from './flat-overview.js';
 
 // 画布每放大 1.3 倍，点径只增加全景值的 2%，最粗为 6 个 CSS 像素。
 export function dotScale(relativeZoom) {
@@ -21,7 +20,8 @@ export function layerOpacity(start, zoomStops) {
 }
 
 // 拖动只牵动近邻。对布局施加位移差，避免一碰就让整个圆盘重新按边长收缩。
-function elasticity(nodes, {offsets,links}, ends) {
+export function createFlatStep(nodes, {offsets,links}, ends) {
+  if (nodes.length > naturalLayoutLimit) return null;
   const rest = nodes.map(({x,y}) => ({x,y}));
   for (const p of nodes) p.vx = p.vy = 0;
   let previous;
@@ -58,65 +58,89 @@ function elasticity(nodes, {offsets,links}, ends) {
   };
 }
 
-// 平面视图独占可拖动的点和边，不向球面布局、缓存或拓扑写入显示状态。
-export function prepareFlatLayout(topology, layout, ready, loadFull, failed) {
-  const { ids, degrees, totalEdges } = topology;
-  let { ends } = topology;
-  let worker, request, done = false;
+function runFlatWorker(input, calculate, ready, failed) {
+  let worker, done = false;
   function cancel() {
     done = true;
-    request?.abort();
     worker?.terminate();
     worker = null;
   }
-
-  globalThis.queueMicrotask(async () => {
+  function finish(result) {
     if (done) return;
-    // 沿用大图补全机制。圆盘的常显线仍从原有球面候选选取，完整邻接用于放大、选中和拖动。
-    if (ids.length > naturalLayoutLimit && loadFull && totalEdges > ends.length/2 && totalEdges <= 300_000) {
-      request = new globalThis.AbortController();
-      try {
-        const full = await loadFull(request.signal);
-        if (done) return;
-        if (full && full.owner !== topology.owner) throw new Error('AUTH_REQUIRED');
-        ends = alignedFlatEnds(topology,full) ?? ends;
-      } catch (error) {
-        if (done) return;
-        if (['AUTH_REQUIRED','AUTH_SESSION_REPLACED','FORBIDDEN','ASSET_GRAPH_DISABLED'].includes(error.message)) {
-          cancel();
-          failed?.(error);
-          return;
-        }
-      }
-      request = null;
-    }
-    const detail = ends === topology.ends && layout.offsets && layout.links
-      ? {offsets:layout.offsets,links:layout.links}
-      : adjacency(ids.length,ends);
-    const input = {xy:layout.display ?? layout.xy, offsets:detail.offsets, levels:layout.levels,
-      ends, degrees, totalEdges, candidates:topology.ends};
-    function finish(model) {
-      if (done) return;
-      cancel();
-      model ??= flatOverview(input);
-      const {nodes} = model;
-      const step = nodes.length <= naturalLayoutLimit ? elasticity(nodes,detail,ends) : null;
-      ready({...model,step,detail,ends,partial:totalEdges > ends.length/2});
-    }
-
+    cancel();
+    ready(result);
+  }
+  function fallback() {
+    if (done) return;
+    let result;
+    try { result = calculate(input); }
+    catch (error) { cancel(); failed?.(error); return; }
+    finish(result);
+  }
+  globalThis.queueMicrotask(() => {
+    if (done) return;
     const { Worker, URL } = globalThis;
-    if (!Worker) return finish();
+    if (!Worker) return fallback();
     try {
       worker = new Worker(new URL('./flat-worker.js', import.meta.url), { type: 'module' });
       worker.onmessage = event => finish(event.data);
       worker.onerror = worker.onmessageerror = event => {
         event.preventDefault?.();
-        finish();
+        fallback();
       };
       worker.postMessage(input);
     } catch {
-      finish();
+      fallback();
     }
   });
   return cancel;
+}
+
+// 先用球面快照独立排布平面点，不等待完整关系，也不写入球面布局。
+export function prepareFlatLayout(topology, layout, ready, failed) {
+  const { ids, degrees, totalEdges, ends } = topology;
+  const detail = layout.offsets && layout.links
+    ? {offsets:layout.offsets,links:layout.links}
+    : adjacency(ids.length,ends);
+  const input = {xy:layout.display ?? layout.xy, offsets:detail.offsets, levels:layout.levels,
+    ends, degrees, totalEdges};
+  return runFlatWorker(input,flatOverview,model => {
+    const step = createFlatStep(model.nodes,detail,ends);
+    ready({...model,step,detail,ends,partial:totalEdges > ends.length/2});
+  },failed);
+}
+
+export function completeFlatLayout(topology, model, ready, loadFull, failed) {
+  const { ids, degrees, totalEdges, ends, owner } = topology;
+  if (!model.partial || !loadFull || !degrees || totalEdges > 300_000) return null;
+  const request = new globalThis.AbortController();
+  let cancelWorker;
+  globalThis.queueMicrotask(async () => {
+    if (request.signal.aborted) return;
+    try {
+      const full = await loadFull(request.signal);
+      if (request.signal.aborted) return;
+      if (full && full.owner !== owner) throw new Error('AUTH_REQUIRED');
+      if (!full) { ready(null); return; }
+      // 对齐和排序在 Worker 内完成，只复制当前点坐标和轻量重点标记。
+      const xy = new Float32Array(ids.length*2), leaders = new Uint8Array(ids.length);
+      for (const p of model.nodes) {
+        xy[p.id*2] = p.x;
+        xy[p.id*2+1] = p.y;
+        leaders[p.id] = p.lead;
+      }
+      const input = {topology:{ids,degrees,totalEdges,ends,owner},
+        full:{ids:full.ids,ends:full.ends,owner:full.owner}, xy, leaders, overview:model.layers[0].edges};
+      cancelWorker = runFlatWorker(input,flatRelations,result => {
+        if (!request.signal.aborted) ready(result);
+      },() => {
+        if (!request.signal.aborted) ready(null);
+      });
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (['AUTH_REQUIRED','AUTH_SESSION_REPLACED','FORBIDDEN','ASSET_GRAPH_DISABLED'].includes(error.message)) failed?.(error);
+      else ready(null);
+    }
+  });
+  return () => { request.abort(); cancelWorker?.(); };
 }

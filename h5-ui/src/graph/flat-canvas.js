@@ -1,7 +1,8 @@
 import { bindGestures } from './gestures.js';
-import { dotScale, layerOpacity, overviewRadius } from './flat-layout.js';
+import { createFlatStep, dotScale, layerOpacity, overviewRadius } from './flat-layout.js';
 import { createFlatLabels } from './flat-labels.js';
 import { createDragStep } from './flat-motion.js';
+import { createFlatDots } from './flat-gl.js';
 import { detailZoom, visibility } from './regions.js';
 import { selectionGuide } from './sphere-detail.js';
 
@@ -15,7 +16,8 @@ export function createFlatCanvas(canvas, topology, events, {
   const ctx = canvas.getContext('2d');
   const doc = canvas.ownerDocument;
   const { ids } = topology;
-  const { nodes, layers, radius, detail:adjacent, ends = topology.ends } = model;
+  const { nodes, radius } = model;
+  let { layers, detail:adjacent, ends = topology.ends } = model;
   let step = model.step;
   const fill = .69+.31*clamp(Math.log(nodes.length/8)/Math.log(58),0,1);
   const crowd = clamp(Math.log(nodes.length/80)/Math.log(3000/80),0,1);
@@ -25,16 +27,40 @@ export function createFlatCanvas(canvas, topology, events, {
   let suspended = initiallySuspended, disposed = false, touching = false;
   let selected = null, hot = null, held = null, energy = 0;
   let frame = null, lastTime = 0, visible = [];
+  let pendingRelations, addedRelations, fadeStart, relationFade = 1;
+  // Small graphs already reach the display's refresh rate with Canvas2D.
+  let dots = nodes.length >= 5000 ? createFlatDots(doc,nodes.length,schedule) : null;
   const hidden = new Set();
   const span = Math.min(9000, (nodes.length - 1) * 180);
   const interval = span / Math.max(1, nodes.length - 1);
   let playing = false, elapsed = Infinity;
-  // 拓扑按创建时间升序排列，回放从已经出现的相邻资产长出。
-  const origins = Uint32Array.from(nodes, p => p.id);
-  for (let i = 0; i < ends.length; i += 2) {
-    const a = ends[i], b = ends[i + 1];
-    const later = Math.max(a, b);
-    origins[later] = Math.min(origins[later], a, b);
+  let origins;
+  // 回放开始时固定起点，补全关系不会改变正在播放的点。
+  function startGrowth() {
+    origins = Uint32Array.from(nodes,p => p.id);
+    for (let i=0; i<ends.length; i+=2) {
+      const a = ends[i], b = ends[i+1];
+      const later = Math.max(a,b);
+      origins[later] = Math.min(origins[later],a,b);
+    }
+    fit();
+  }
+
+  function applyRelations(time) {
+    const result = pendingRelations;
+    pendingRelations = null;
+    layers = model.layers = [...layers,...result.layers.map(layer => ({...layer,added:true}))]
+      .sort((a,b)=>a.start-b.start);
+    adjacent = model.detail = result.detail;
+    ends = model.ends = result.ends;
+    step = model.step = createFlatStep(nodes,adjacent,ends);
+    energy = 0;
+    // 补全时不重建画布或重算镜头。已出现的边不动，只淡入新增可见关系。
+    if (time !== undefined && (held || hot || selected || scale > fitScale) &&
+        !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      addedRelations = result.added;
+      fadeStart = time;
+    }
   }
 
   function schedule() {
@@ -75,11 +101,16 @@ export function createFlatCanvas(canvas, topology, events, {
     if (disposed || suspended) return;
     const box = canvas.getBoundingClientRect();
     if (!box.width || !box.height) return;
+    const ratio = Math.min(nodes.length > 2000 ? 2 : 3, globalThis.devicePixelRatio || 1);
+    const pixelsX = Math.round(box.width * ratio), pixelsY = Math.round(box.height * ratio);
+    if (width === box.width && height === box.height && canvas.width === pixelsX && canvas.height === pixelsY) {
+      schedule();
+      return;
+    }
     width = box.width;
     height = box.height;
-    const ratio = Math.min(nodes.length > 2000 ? 2 : 3, globalThis.devicePixelRatio || 1);
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
+    canvas.width = pixelsX;
+    canvas.height = pixelsY;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     measure();
   }
@@ -148,7 +179,9 @@ export function createFlatCanvas(canvas, topology, events, {
       const opacity = layerOpacity(layer.start, stops);
       if (!opacity) break;
       const first = layer === layers[0];
-      const fade = opacity * (active ? .24 : 1) * (first ? .53-.09*crowd : .42);
+      const fade = opacity * (active ? .24 : 1) * (first ? .53-.09*crowd : .42) *
+        (layer.added ? relationFade : 1);
+      if (!fade) continue;
       ctx.strokeStyle = '#848484';
       for (const {a,b} of layer.edges) {
         const p = nodes[a], q = nodes[b];
@@ -158,14 +191,15 @@ export function createFlatCanvas(canvas, topology, events, {
       }
     }
     if (!active) return;
-    const {offsets} = adjacent ?? layout;
-    const degree = offsets[active.id+1]-offsets[active.id];
+    const {offsets,links} = adjacent ?? layout;
+    const degree = active.degree;
     const power = .8/Math.sqrt(1+.036*Math.max(0,degree-6));
     ctx.lineWidth = .9;
     for (let j=offsets[active.id]; j<offsets[active.id+1]; j++) {
       const q = neighbor(active.id,j);
-      q.lit = true;
-      stroke(active,q,power*edgeStrength(active,q,true),true);
+      const strength = addedRelations?.[links[j]] ? relationFade : 1;
+      q.lit = strength;
+      stroke(active,q,power*edgeStrength(active,q,true)*strength,true);
     }
   }
   function draw(time) {
@@ -184,6 +218,12 @@ export function createFlatCanvas(canvas, topology, events, {
         if (energy <= .001) step = model.step;
       }
     }
+    if (pendingRelations && !touching && energy <= .001 && !playing) applyRelations(time);
+    if (addedRelations) {
+      const t = clamp((time-fadeStart)/240,0,1);
+      relationFade = t*t*(3-2*t);
+      if (t === 1) addedRelations = null;
+    }
     const active = held ?? hot ?? selected;
     ctx.clearRect(0,0,width,height);
     const factor = dotScale(scale / fitScale);
@@ -194,10 +234,10 @@ export function createFlatCanvas(canvas, topology, events, {
       p.alpha = hidden.has(p.id) ? 0 : elapsed === Infinity ? 1 :
         1 - (1-clamp((elapsed - interval*p.id) / 400,0,1)) ** 3;
       if (!p.alpha) { p.margin = 0; continue; }
-      const origin = nodes[origins[p.id]];
+      const origin = p.alpha === 1 ? p : nodes[origins[p.id]];
       p.sx = width/2 + (origin.x + (p.x-origin.x) * p.alpha - cx) * scale;
       p.sy = height/2 + (origin.y + (p.y-origin.y) * p.alpha - cy) * scale;
-      p.lit = p === active;
+      p.lit = p === active ? 1 : 0;
       const margin = Math.min(p.sx,p.sy,width-p.sx,height-p.sy);
       p.margin = p.alpha * clamp((margin+12)/32,0,1);
       if (p.sx >= -8 && p.sy >= -8 && p.sx <= width+8 && p.sy <= height+8) visible.push(p);
@@ -207,28 +247,38 @@ export function createFlatCanvas(canvas, topology, events, {
       const bottom = Math.min(height,events.selectionTop());
       events.indicate(selectionGuide({x:selected.sx,y:selected.sy,view:[0,0,1]},width,bottom,height/2));
     }
-    ctx.fillStyle = '#d4d4d4';
     for (const p of visible) {
       // 每份资产至少有一个灰点。放大只改变灰度和点径，坐标与命中不跳变。
       const show = p.lead ? Math.max(close,visibility(layout.levels[p.id],detail)) : close;
       const normal = factor * (p.base + (p.size-p.base)*show);
       const tone = p.dim + (p.bright-p.dim)*show;
-      p.r = Math.min(3,p.lit ? Math.max(normal,1.85,overviewRadius(p.degree,factor)) : normal);
-      ctx.globalAlpha = p.alpha * (p.lit ? 1 : active ? .38*tone : tone);
-      ctx.beginPath();
-      ctx.arc(p.sx,p.sy,p.r,0,Math.PI*2);
-      ctx.fill();
-      if (p === active) {
+      p.r = Math.min(3,p.lit ? normal + p.lit*(Math.max(normal,1.85,overviewRadius(p.degree,factor))-normal) : normal);
+      const background = active ? .38*tone : tone;
+      p.opacity = p.alpha * (background + p.lit*(1-background));
+    }
+    ctx.globalAlpha = 1;
+    if (!dots?.paint(ctx,visible,width,height)) {
+      dots?.destroy();
+      dots = null;
+      ctx.fillStyle = '#d4d4d4';
+      for (const p of visible) {
+        ctx.globalAlpha = p.opacity;
         ctx.beginPath();
-        ctx.arc(p.sx,p.sy,p.r+4,0,Math.PI*2);
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = '#B3B3B3';
-        ctx.stroke();
+        ctx.arc(p.sx,p.sy,p.r,0,Math.PI*2);
+        ctx.fill();
       }
+    }
+    if (active?.alpha && visible.includes(active)) {
+      ctx.globalAlpha = active.alpha;
+      ctx.beginPath();
+      ctx.arc(active.sx,active.sy,active.r+4,0,Math.PI*2);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#B3B3B3';
+      ctx.stroke();
     }
     ctx.globalAlpha = 1;
     const fading = labels.draw(visible,active,{width,height,scale,fitScale,dt,titlesVisible});
-    if (playing || (!held && energy > .001) || fading) schedule();
+    if (playing || (!held && energy > .001) || fading || addedRelations) schedule();
   }
 
   function hitNode(x,y) {
@@ -246,6 +296,7 @@ export function createFlatCanvas(canvas, topology, events, {
     let best = null, distance = 4;
     const active = held ?? hot ?? selected;
     for (const layer of layers) {
+      if (layer.added && relationFade < .12) continue;
       const shown = layerOpacity(layer.start,Math.log2(scale / fitScale)) >= .12;
       for (const edge of layer.edges) {
         const p = nodes[edge.a], q = nodes[edge.b];
@@ -302,6 +353,11 @@ export function createFlatCanvas(canvas, topology, events, {
     get interacting() { return touching || energy > .001; },
     snapshot:()=>({large:true,flat:true,cx,cy,scale,fitted,selectedId:ids[selected?.id]}),
     setPositions(next) { layout = next; schedule(); },
+    completeRelations(result) {
+      model.partial = false;
+      pendingRelations = result;
+      schedule();
+    },
     setTitles(value) { titlesVisible = value; schedule(); },
     setSuspended(value) {
       if (suspended === value) return;
@@ -319,13 +375,15 @@ export function createFlatCanvas(canvas, topology, events, {
     slider:value => zoom(minZoom * Math.exp(value/100 * Math.log(maxZoom/minZoom))),
     change:factor => zoom(scale * factor),
     toggleGrowth() {
-      if (elapsed === Infinity) fit();
+      if (elapsed === Infinity) startGrowth();
       playback(!playing,elapsed === Infinity ? 0 : elapsed);
     },
     destroy() {
       disposed = true;
+      if (pendingRelations) applyRelations();
       observer.disconnect();
       unbind();
+      dots?.destroy();
       labels.destroy();
       doc.removeEventListener('visibilitychange',schedule);
       if (frame !== null) globalThis.cancelAnimationFrame(frame);
