@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261223-graph-2d-3d",
-  "baseRevision": "4d793bcafa6e60bf825d156eff7ffcb1f6ec2805",
+  "id": "20261223-graph-depth-safe-area",
+  "baseRevision": "2977f1e4ada7f01038ac83fc2366f61896f35a1b",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅更新 H5 知识图谱的显示和交互，沿用原有数据与接口。"
+      "reason": "仅调整知识图谱的 3D 渲染和全屏安全区底色，沿用现有资产、关系与接口。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "支持平面和球形两种视图，默认保留 3D，无需更新 App、数据库、配置或任务。",
-    "steps": "以测试环境回执 51066623005 对应的 4d793bca 为基准，CI 通过后仅更新 H5，核验健康、图谱入口、页面模块和布局 Worker。",
-    "recovery": "若异常先核对实际 H5 镜像、成功回执和公网资源，必要时按原发布流程提交前端修复。"
+    "impact": "3D 节点前后错开并移除球形亮边，2D 安全区与画布同色。保留原有手势、接口及 App 桥接协议。",
+    "steps": "以测试环境回执 51208635167 对应的 2977f1e4 为基准，CI 通过后仅更新 H5。核验健康、图谱资源、3D 旋转、视图切换与横竖屏安全区。",
+    "recovery": "异常时先核对实际 H5 镜像、发布回执和公网资源，按原流程恢复 H5 或提交前端修复。"
   },
   "smoke": "health"
 }

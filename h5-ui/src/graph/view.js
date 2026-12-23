@@ -44,6 +44,7 @@ function supportsDrawing(canvas) {
 export function createAssetGraphView(container, {
   modal = false, appNavigation = false, simulation = false, initialLayout,
   onBack, onFocus, onOverview, onMore, onRefresh, onAssetOpen, onTitleChange, onSearch, onMetadata,
+  onProjectionChange,
 } = {}) {
   const host = document.createElement('div');
   const shadow = host.attachShadow({ mode: 'open' });
@@ -92,6 +93,7 @@ export function createAssetGraphView(container, {
   const removed = new Set();
   function showProjection(flat) {
     root.classList.toggle('planar', flat);
+    onProjectionChange?.(flat);
     plane.setAttribute('aria-pressed', String(flat));
     globe.setAttribute('aria-pressed', String(!flat));
     growth.hidden = !flat;

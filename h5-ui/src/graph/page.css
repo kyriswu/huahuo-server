@@ -1,6 +1,8 @@
+html.graph-page { background: #090a10; }
+.graph-page body, #graph-page { background: inherit; }
 html.graph-page, .graph-page body {
   overflow: hidden; overscroll-behavior: none; margin: 0;
-  color-scheme: dark; background: #090a10; color: #eee;
+  color-scheme: dark; color: #eee;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .graph-page body > button:only-child { display: block; margin: 40vh auto; padding: 12px; }

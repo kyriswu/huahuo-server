@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { bindGestures } from '../src/graph/gestures.js';
 import { arcPath, compose, crowding, fromTo, identity, interpolate, lens, matrix, overviewOrientation, pathDistance,
-  rotate, sphereLayout, sphereStyle, surface, surfaceField, turn } from '../src/graph/sphere.js';
+  rotate, sphereLayout, sphereStyle, surface, skyNoise, turn } from '../src/graph/sphere.js';
 import { chronologicalNodes } from '../src/graph/model.js';
 import { prepareLayout, smallTopology } from '../src/graph/large-canvas.js';
 import { createCanvasSky } from '../src/graph/sphere-canvas.js';
@@ -23,7 +23,7 @@ it('uses the same projected point coordinates and depth without WebGL, independe
   for (const count of [8,10000]) {
     painted.length=0;
     sky.draw(points,2,{width:400,centerY:255,radius:160,style:sphereStyle(count),
-      focus:0,rotation:matrix(identity),dense:crowding(count,1),zoom:1});
+      height:510,focus:0,dense:crowding(count,1),zoom:1});
     expect(painted).toHaveLength(2);
     near(painted[0].slice(0,2),[280,215]);
     near(painted[1].slice(0,2),[120,295]);
@@ -59,12 +59,11 @@ function near(actual, expected) {
 }
 
 it.each([
-  [1,.740,1,0], [8,.750,1,0], [73,.822,.824,0], [300,.878,.414,0],
-  [1000,.913,.113,0], [3000,.926,0,0], [5000,.926,0,.424], [10000,.926,0,1],
-])('calibrates size and surface by full asset count %i independently of zoom', (count,diameter,material,dense) => {
+  [1,.740,0], [8,.750,0], [73,.822,0], [300,.878,0],
+  [1000,.913,0], [3000,.926,0], [5000,.926,.424], [10000,.926,1],
+])('calibrates size and crowding by full asset count %i independently of zoom', (count,diameter,dense) => {
   const style = sphereStyle(count);
   expect(style.radiusRatio*2).toBeCloseTo(diameter,3);
-  expect(style.material).toBeCloseTo(material,3);
   expect(crowding(count,1)).toBeCloseTo(dense,3);
   expect(crowding(count,2)).toBe(0);
 });
@@ -82,7 +81,9 @@ it('frames the newest asset off center including microsecond and ID ties without
   const home = turn(identity,-.16,-.28);
   for (const current of stars) {
     const [x,y,z] = rotate(current.normal,matrix(overviewOrientation(current,home)));
-    expect(z).toBeGreaterThan(.85);
+    // 内层点达到同一屏幕位置时，需要比外层点更大的旋转角度。
+    expect(z).toBeGreaterThan(.74);
+    near([x,y,z],surface(.34/current.shell,-.22/current.shell));
     near([x*current.shell*lens(z),y*current.shell*lens(z)],[.34,-.22]);
   }
   expect(overviewOrientation(undefined,home)).toBe(home);
@@ -130,10 +131,30 @@ it('preserves asset identities, layout coordinates and degrees when painting the
   expect(stars.filter(s => s.hub).map(s => s.id)).toEqual([0]);
   for (const {normal} of stars) expect(Math.hypot(...normal)).toBeCloseTo(1,7);
   expect(sphereLayout(topology,data,2).stars).toEqual(stars);
-  const texels = surfaceField(stars,16);
-  expect(texels).toHaveLength(2*16**3);
-  expect(texels.some((n,i) => i%2 && n>0)).toBe(true);
-  expect(surfaceField(stars,16)).toEqual(texels);
+});
+
+it('uses a stable single channel sky texture independent of the graph', () => {
+  const texels = skyNoise(16);
+  expect(texels).toHaveLength(16**3);
+  expect(texels.some(n => n>0)).toBe(true);
+  expect(skyNoise(16)).toEqual(texels);
+});
+
+it('spreads the overview across depths without clipping or forming a hard rim', () => {
+  const ids = Array.from({length:1500},(_,i)=>String(i));
+  const display = Float32Array.from({length:2*ids.length},(_,i)=>Math.sin(i*1.7));
+  const offsets = Uint32Array.from({length:ids.length+1},(_,i)=>i*4);
+  const {stars} = sphereLayout({ids},{display,offsets},3);
+  const radii = stars.map(star=>star.shell).sort((a,b)=>a-b);
+  expect(radii[1350]-radii[150]).toBeGreaterThan(.25);
+  expect(radii[0]).toBeGreaterThanOrEqual(.605);
+  expect(radii.at(-1)*sphereStyle(ids.length).radiusRatio).toBeLessThan(.5);
+  expect(new Set(radii).size).toBe(ids.length);
+  for (const star of stars.slice(0,10)) {
+    const [x,y,z] = star.normal;
+    const r = .70 + .40*star.exposure + .045*Math.sin(4*x+2*y-3*z) + .05*Math.sin(5*y-3*x+1.7*z);
+    expect(star.shell).toBeCloseTo(r>1 ? 1+.054*Math.tanh((r-1)/.054) : r,9);
+  }
 });
 
 it('keeps a unit rotation after many drags and can face even the antipode', () => {
