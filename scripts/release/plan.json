@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261223-admin-kubernetes-dashboard",
-  "baseRevision": "d7aa029143d579959be38439d4418d0016f7c2dd",
+  "baseRevision": "836b60397e031ecc06807f113ed697e8d84f186f",
   "services": [
     "admin"
   ],
@@ -42,8 +42,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "新增超级管理员 Kubernetes 运维看板与独立管理端接口，默认只读，重启、迁移及清理须另行授权开启。共享 Kubernetes HTTPS 传输原有行为保持兼容。仅更新 Admin 镜像。 累计包含 #472 的文档解析及语音转写详情抽屉宽度与换行调整。",
-    "steps": "在确认的测试 ACK 集群仅应用 admin-pod-reader.yaml 新增的只读节点、工作负载、Pod 及日志权限，复用现有 ServiceAccount。保持 ADMIN_KUBERNETES_OPERATIONS_ENABLED 默认 false，不授予写权限；通过现有 CI 仅滚动 Admin，发布后登录后台只读核验状态与容器日志。 如 #472 尚未发布，同次验收其详情布局。",
+    "impact": "新增超级管理员 Kubernetes 运维看板与独立管理端接口，默认只读，重启、迁移及清理须另行授权开启。共享 Kubernetes HTTPS 传输原有行为保持兼容。仅更新 Admin 镜像。 顶部显示当前应用环境，并动态刷新集群节点。",
+    "steps": "在确认的测试 ACK 集群仅应用 admin-pod-reader.yaml 新增的只读节点、工作负载、Pod 及日志权限，复用现有 ServiceAccount。保持 ADMIN_KUBERNETES_OPERATIONS_ENABLED 默认 false，不授予写权限；通过现有 CI 仅滚动 Admin，发布后登录后台只读核验状态与容器日志。 已核对 #472 成功发布回执。",
     "recovery": "核实 Admin 当前镜像和 RBAC，运营接口可显示集群不可用状态；按既有发布流程前向修复。"
   },
   "smoke": "health"
