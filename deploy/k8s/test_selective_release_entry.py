@@ -147,6 +147,18 @@ elif command == "curl":
     else:
         fail()
 elif command == "docker":
+    if args[:4] == ["run", "--rm", "--network", "host"]:
+        prefix = ["run", "--rm", "--network", "host", "--read-only", "--cap-drop", "ALL",
+                  "--security-opt", "no-new-privileges:true", "--add-host", "test-api.hzkeyouxiang.cn:127.0.0.1",
+                  "--env-file", os.environ["HUAHUO_TEST_ACK_SMOKE_ENV"], "--env", "SMOKE_BASE_URL=https://test-api.hzkeyouxiang.cn",
+                  "--env", "SMOKE_REPORT_PATH=", "--env", "GITHUB_STEP_SUMMARY=", "--entrypoint", "node"]
+        if args[:len(prefix)] != prefix or len(args) != len(prefix) + 2 or args[-1] != "/app/scripts/release/smoke.mjs":
+            fail()
+        image = args[-2]
+        log = Path(os.environ["HUAHUO_TEST_ACK_STATE_DIR"]) / "auth-calls"
+        with log.open("a") as stream:
+            print(image, file=stream)
+        sys.exit(1 if image == os.environ.get("FAKE_FAIL_SMOKE_IMAGE") else 0)
     prefix = ["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
               "--security-opt", "no-new-privileges:true", "--env", "APP_ENV=test", "--env", "SERVICE_ROLE=h5",
               "--env", "HOST=0.0.0.0", "--env", "PORT=3000", "--env", "H5_PUBLIC_BASE_URL=https://h5-test.hzkeyouxiang.cn"]
@@ -220,7 +232,7 @@ for role in selected:
 
 
 def plan(services, base_revision):
-    return {"version": 1, "id": "offline-selective-release", "baseRevision": base_revision, "services": services,
+    return {"version": 1, "id": "offline-selective-release", "baseRevision": base_revision, "smoke": "health", "services": services,
             "database": {"migrations": []}, "configuration": {"mode": "candidate", "changes": []}}
 
 
@@ -385,6 +397,77 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
                                 env=self.env, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
+    def authenticated_plan(self):
+        self.initial_record(legacy=False)
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        data[H5_SHA]["plan"].update(smoke="authenticated", services=["worker"])
+        fixture.write_text(json.dumps(data))
+
+    def configure_smoke_account(self):
+        account = self.state / "smoke.env"
+        account.write_text("offline fixture")
+        self.env["HUAHUO_TEST_ACK_SMOKE_ENV"] = str(account)
+
+    def test_missing_or_rejected_credentials_stop_before_rolling(self):
+        self.authenticated_plan()
+        for configured in (False, True):
+            if configured:
+                self.configure_smoke_account()
+                self.env["FAKE_FAIL_SMOKE_IMAGE"] = f"{REPOSITORY}@{BASE_DIGEST}"
+            result = self.run_release(H5_SHA, H5_DIGEST)
+            self.assertNotEqual(result.returncode, 0)
+            receipt = json.loads(result.stdout)
+            self.assertEqual(receipt["stage"], "gateway-preflight")
+            self.assertEqual(receipt["reason"], "SMOKE_AUTHENTICATED_CHECK_FAILED" if configured else "SMOKE_ACCOUNT_CONFIG_REQUIRED")
+            self.assertFalse(self.updates.exists())
+            self.assertFalse((self.state / "last-release.json").exists())
+
+    def test_authentication_precedes_an_automatic_migration(self):
+        self.authenticated_plan()
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        candidate = data[H5_SHA]["plan"]
+        candidate.update(services=["worker", "scheduler", "api-server", "admin"],
+                         rollout={"mode": "automatic"},
+                         compatibility=dict.fromkeys(("database", "api", "tasks", "configuration"), True))
+        candidate["database"]["migrations"] = ["0071_fixture.sql"]
+        fixture.write_text(json.dumps(data))
+        result = self.run_release(H5_SHA, H5_DIGEST)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["reason"], "SMOKE_ACCOUNT_CONFIG_REQUIRED")
+        self.assertFalse(self.updates.exists())
+        self.assertFalse((self.state / "last-release.json").exists())
+
+    def test_authenticated_rollout_requires_both_gateway_checks(self):
+        self.authenticated_plan()
+        # A preceding selective release may have left a different successful API digest.
+        record_path = self.state / "first-release.json"
+        record = json.loads(record_path.read_text())
+        record["roleDigests"]["api"] = ADMIN_DIGEST
+        record_path.write_text(json.dumps(record))
+        api_path = self.cluster / "api.json"
+        api = json.loads(api_path.read_text())
+        api["spec"]["template"]["spec"]["containers"][0]["image"] = f"{REPOSITORY}@{ADMIN_DIGEST}"
+        api_path.write_text(json.dumps(api))
+        self.configure_smoke_account()
+        self.release(H5_SHA, H5_DIGEST)
+        self.assertEqual((self.state / "auth-calls").read_text().splitlines(),
+                         [f"{REPOSITORY}@{ADMIN_DIGEST}", f"{REPOSITORY}@{H5_DIGEST}"])
+
+    def test_failed_candidate_authentication_retains_last_successful_baseline(self):
+        self.authenticated_plan()
+        self.configure_smoke_account()
+        self.env["FAKE_FAIL_SMOKE_IMAGE"] = f"{REPOSITORY}@{H5_DIGEST}"
+        previous = (self.state / "first-release.json").read_bytes()
+        result = self.run_release(H5_SHA, H5_DIGEST)
+        self.assertNotEqual(result.returncode, 0)
+        receipt = json.loads(result.stdout)
+        self.assertEqual((receipt["stage"], receipt["reason"]), ("gateway-smoke", "SMOKE_AUTHENTICATED_CHECK_FAILED"))
+        self.assertTrue(self.updates.exists())
+        self.assertFalse((self.state / "last-release.json").exists())
+        self.assertEqual((self.state / "first-release.json").read_bytes(), previous)
+
     def test_api_release_retains_required_h5_gateway_check(self):
         self.initial_record(legacy=False)
         fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
@@ -453,6 +536,17 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertNotEqual(self.run_release(H5_SHA, H5_DIGEST, run=101).returncode, 0)
         self.release(ADMIN_SHA, ADMIN_DIGEST)
         self.assert_state_digests(ADMIN_SHA, ADMIN_DIGEST, {**dict.fromkeys(ROLES, H5_DIGEST), "h5": BASE_DIGEST, "admin": ADMIN_DIGEST})
+
+    def test_maintenance_honors_its_declared_authenticated_check_before_any_updates(self):
+        self.prepare_membership_maintenance()
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        data[H5_SHA]["plan"]["smoke"] = "authenticated"
+        fixture.write_text(json.dumps(data))
+        result = self.run_release(H5_SHA, H5_DIGEST, run=101)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["reason"], "SMOKE_ACCOUNT_CONFIG_REQUIRED")
+        self.assertFalse(self.updates.exists())
 
     def test_rag_maintenance_accepts_only_the_reviewed_0046_and_0047(self):
         self.prepare_membership_maintenance()

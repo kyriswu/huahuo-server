@@ -48,7 +48,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 | `HUAHUO_TEST_ACK_EXPECTED_DB_HOST` | 部署必填，预期测试 RDS 的主机名 |
 | `HUAHUO_TEST_ACK_EXPECTED_DB_PORT` | 可选，预期测试 RDS 的端口，默认 `5432` |
 | `HUAHUO_TEST_ACK_EXPECTED_DATABASE` | 部署必填，预期测试库名称 |
-| `HUAHUO_TEST_ACK_SMOKE_ENV` | 可选，宿主私有的验收账号配置文件，含现有冒烟需要的有效 JWT、用户和工作区 |
+| `HUAHUO_TEST_ACK_SMOKE_ENV` | 已有环境发布清单声明 `smoke: authenticated` 时必填。宿主私有验收账号配置文件，含现有冒烟需要的有效 JWT、用户和工作区。健康验收模式按需配置 |
 
 宿主核对 `origin/test` 仍是传入的完整 SHA，用 [build-and-push.sh](build-and-push.sh) 从 Git 归档构建并推送，取得 `仓库@sha256:…`。手动发布演练使用 `bash deploy/k8s/verify-from-ecs.sh "$TEST_SHA" --rollout`。只验收候选镜像时省略 `--rollout`。GitHub 发布只接受包含目标 SHA 和 digest 的 `deployed` 回执。构建及验收详情保存在 ECS 的私有状态目录。
 
@@ -90,7 +90,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 `last-release.json` 的 `roleDigests` 分别记录各角色的成功镜像，`updatedRoles` 记录该次选择的服务。旧的单 digest 记录在首次使用时按当时已部署的四个或五个角色展开，核对真实 Deployment 一致后才允许继续。已有 `roleDigests` 的记录必须完整且与实际运行状态一致，不再使用顶层 `digest` 覆盖其他角色。顶层 SHA 表示最近一次成功发布，顶层 digest 表示该候选镜像，不代表所有容器均已更新到这一镜像。发布完成前再次核对全体角色应使用的 digest 和就绪状态，再原子替换成功记录；中断时保留此前成功记录，先查实际部分更新，不盲目重跑。
 
-验收 Node01 上的 HTTPS 健康与匿名拒绝，配置了专用账号时继续执行带身份的冒烟。回执包含 SHA、digest 及可确认的迁移和容器进度。缺少回执时先核实现场，已有迁移提交时按账本确定恢复点。首次空库部署仍完整创建四个数据库角色及候选包含的 H5。
+Node01 验收 HTTPS 健康与匿名拒绝。常规或维护清单声明 `smoke: authenticated` 时，写库和切换前使用实际成功的 API 镜像验证专用账号，切换后使用候选镜像再验证一次。现有已暂停旧 API 的队列维护恢复路径先检查账号配置文件，待候选恢复后执行登录态验收。常规健康验收显式配置了该账号时也执行认证检查。启用前核实专用账号和短期 JWT 可覆盖实际发布时间。空库首发的账号按首发步骤准备。缺少回执时先核实现场，已有迁移提交时按账本确定恢复点。
 
 `roleDigests` 的键为 `worker`、`scheduler`、`api`、`admin` 及已部署时的 `h5`；清单中的 `api-server` 在执行器内映射为 `api`。首次选择性发布后，旧的仅支持统一 digest 的控制脚本会因基准不符而拒绝继续；回退控制代码时应保留逐角色记录的读取与校验，不能将顶层 digest 当成全体容器的镜像。
 
