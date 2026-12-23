@@ -1,6 +1,7 @@
 import { bindGestures } from './gestures.js';
 import { dotScale, layerOpacity, overviewRadius } from './flat-layout.js';
 import { createFlatLabels } from './flat-labels.js';
+import { createDragStep } from './flat-motion.js';
 import { detailZoom, visibility } from './regions.js';
 import { selectionGuide } from './sphere-detail.js';
 
@@ -13,8 +14,9 @@ export function createFlatCanvas(canvas, topology, events, {
 }) {
   const ctx = canvas.getContext('2d');
   const doc = canvas.ownerDocument;
-  const { ids, ends } = topology;
-  const { nodes, layers, step, radius } = model;
+  const { ids } = topology;
+  const { nodes, layers, radius, detail:adjacent, ends = topology.ends } = model;
+  let step = model.step;
   const fill = .69+.31*clamp(Math.log(nodes.length/8)/Math.log(58),0,1);
   const crowd = clamp(Math.log(nodes.length/80)/Math.log(3000/80),0,1);
   const labels = createFlatLabels(ctx, ids, metadata, onLabels);
@@ -98,14 +100,14 @@ export function createFlatCanvas(canvas, topology, events, {
 
   // 前景使用真实邻接表。对比全景绘制层的短线时，两者不共享名额。
   function neighbor(id,j) {
-    const k = layout.links[j]*2;
+    const k = (adjacent ?? layout).links[j]*2;
     return nodes[ends[k] === id ? ends[k+1] : ends[k]];
   }
 
   function locatePoint(p) {
     const room = clamp(events.selectionTop(),height/2,height);
     const limits = [];
-    for (let j=layout.offsets[p.id]; j<layout.offsets[p.id+1]; j++) {
+    for (let j=(adjacent ?? layout).offsets[p.id]; j<(adjacent ?? layout).offsets[p.id+1]; j++) {
       const q = neighbor(p.id,j);
       if (!hidden.has(q.id)) limits.push(Math.min(
         (width/2-22)/Math.abs(p.x-q.x), (room/2-32)/Math.abs(p.y-q.y)));
@@ -156,7 +158,7 @@ export function createFlatCanvas(canvas, topology, events, {
       }
     }
     if (!active) return;
-    const {offsets} = layout;
+    const {offsets} = adjacent ?? layout;
     const degree = offsets[active.id+1]-offsets[active.id];
     const power = .8/Math.sqrt(1+.036*Math.max(0,degree-6));
     ctx.lineWidth = .9;
@@ -177,7 +179,10 @@ export function createFlatCanvas(canvas, topology, events, {
     }
     if (energy > .001) {
       step(energy,held);
-      if (!held) energy *= .94;
+      if (!held) {
+        energy *= .94;
+        if (energy <= .001) step = model.step;
+      }
     }
     const active = held ?? hot ?? selected;
     ctx.clearRect(0,0,width,height);
@@ -262,11 +267,15 @@ export function createFlatCanvas(canvas, topology, events, {
   const unbind = bindGestures(canvas,{
     get scale() { return scale; },
     hitNode, hitEdge, zoom, selectEdges: events.selectEdges,
-    press() { touching = true; },
+    press() {
+      if (!model.step) { energy = 0; step = null; }
+      touching = true;
+    },
     idle() { touching = false; },
     hover(point) { if (point !== hot) { hot = point; schedule(); } },
     move(point,dx,dy) {
       if (point) {
+        if (!step && adjacent) step = createDragStep(point,nodes,adjacent,ends);
         held = point;
         point.x += dx / scale;
         point.y += dy / scale;

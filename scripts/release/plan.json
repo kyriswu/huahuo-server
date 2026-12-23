@@ -1,42 +1,22 @@
 {
   "version": 1,
-  "id": "20261223-speech-sts-proxy",
-  "baseRevision": "b582fd84d8b71e440fe34f4db1b62e7265e88e28",
+  "id": "20261223-graph-visual-a-g",
+  "baseRevision": "9d15ed05c50a919dcc8b66bf7e5f4e029494d903",
   "services": [
-    "api-server"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅增加实时语音 SDK 临时凭证签发，复用用户会话与 Redis；无数据库结构或数据变更。"
+      "reason": "H5 图谱显示、布局和交互调整，复用已授权资产及关联接口，无数据库写入或结构变更。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "TENCENT_ASR_PROXY_URL",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      ".env.host.example",
-      ".env.compose.local.example",
-      ".env.compose.cloud.example",
-      "compose.yaml",
-      "deploy/k8s/config/api.env.example",
-      "src/config/config.ts",
-      "src/config/speech.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261223-speech-sts-proxy/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -51,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "修复测试 API 无公网直连导致 STS 5 秒超时；仅语音签发器显式使用专用代理，公开接口不变。",
-    "steps": "配置专用 STS 代理并在测试 API 容器内验证真实签发，经 CI 后仅滚动 API，发布后再次从新容器验证签发及接口响应。",
-    "recovery": "先核对实际发布回执和 API 镜像；故障时按原发布流程恢复 API，保留数据库与其他角色，临时凭证最多 30 分钟过期。"
+    "impact": "仅 H5 知识图谱。2D 近圆、黑白灰点和渐进短线，3D 恢复原版球面与局部暖光、淡化全景连线。沿用已有资产、关联、登录与导航契约。",
+    "steps": "确认前序 #464 的实际部署成功回执与基准一致，CI 通过后仅滚动 H5。验收公开健康入口、图谱资源与真实手机图谱。",
+    "recovery": "核对 H5 部署回执及公开资源。异常时沿现有发布流程前向修复，无数据回滚。"
   },
   "smoke": "health"
 }

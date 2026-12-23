@@ -93,25 +93,29 @@ function cross(p,q,r) {
 }
 
 // 首屏选短线，避免交叉或扎堆。多余的线仍放回原有的渐进缩放层。
-function linkLayers(nodes, ends, radius) {
+function linkLayers(nodes, ends, radius, candidates) {
   const count = nodes.length;
   const small = count < 16;
   const limit = small ? Math.max(1,count-1) : Math.min(50,Math.floor(1.55*Math.sqrt(count)));
   const ranked = [];
+  const key = (a,b) => Math.min(a,b)*count+Math.max(a,b);
+  const candidateKeys = candidates === ends || !candidates ? null : new Set(
+    Array.from({length:candidates.length/2}, (_,i) => key(candidates[2*i],candidates[2*i+1])));
+
   const maxLength = radius * (small ? 2 : count < 125 ? .66 : count < 500 ? .48 : .32);
   for (let i=0; i<ends.length; i+=2) {
     const a = ends[i], b = ends[i+1];
     const p = nodes[a], q = nodes[b];
     const length = Math.hypot(p.x-q.x,p.y-q.y);
     const weight = small ? 1 : 1 + .42 * Math.log2(1 + Math.max(p.degree,q.degree)) + .85*(p.lead+q.lead);
-    ranked.push({ a,b, length, score:length/weight });
+    ranked.push({ a,b, length, score:length/weight, eligible:!candidateKeys || candidateKeys.has(key(a,b)) });
   }
   ranked.sort((a,b) => a.score - b.score);
   const overview = [], later = [];
   const used = new Uint8Array(count);
   const groups = small ? nodes.map(p => p.id) : null;
-  function admit({a,b,length}) {
-    if (overview.length >= limit || length > maxLength) return false;
+  function admit({a,b,length,eligible}) {
+    if (!eligible || overview.length >= limit || length > maxLength) return false;
     if (small) {
       if (groups[a] === groups[b]) return false;
       const prev = groups[b];
@@ -151,7 +155,7 @@ function linkLayers(nodes, ends, radius) {
   return layers;
 }
 
-export function flatOverview({ xy, offsets, degrees, ends, totalEdges, levels }) {
+export function flatOverview({ xy, offsets, degrees, ends, totalEdges, levels, candidates }) {
   const count = xy.length/2;
   const radius = 49*Math.sqrt(Math.max(1,count));
   const nodes = Array.from({length:count}, (_,id) => ({
@@ -163,5 +167,5 @@ export function flatOverview({ xy, offsets, degrees, ends, totalEdges, levels })
     p.y = points[p.id*2+1];
   }
   tones(nodes,radius,(2*totalEdges || ends.length)/Math.max(1,count),levels);
-  return {nodes, radius, layers:linkLayers(nodes,ends,radius)};
+  return {nodes, radius, layers:linkLayers(nodes,ends,radius,candidates)};
 }

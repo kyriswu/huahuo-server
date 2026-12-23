@@ -71,6 +71,7 @@ export async function renderGraph() {
       onRefresh: () => session.refresh(),
       onAssetOpen: assetId => session.open(assetId),
       onSearch: (query,signal)=>api.search(query,signal),
+      onFlatTopology: signal => api.fullTopology(signal),
       onMetadata: (ids,signal)=>api.assets(ids,signal),
       onTitleChange: title => navigation?.setTitle(title),
       onProjectionChange: setProjectionColor,

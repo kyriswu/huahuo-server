@@ -43,7 +43,7 @@ function supportsDrawing(canvas) {
 // H5 与普通网页共用展示层。加载、分页和打开资产由宿主提供。
 export function createAssetGraphView(container, {
   modal = false, appNavigation = false, simulation = false, initialLayout,
-  onBack, onFocus, onOverview, onMore, onRefresh, onAssetOpen, onTitleChange, onSearch, onMetadata,
+  onBack, onFocus, onOverview, onMore, onRefresh, onAssetOpen, onTitleChange, onSearch, onMetadata, onFlatTopology,
   onProjectionChange,
 } = {}) {
   const host = document.createElement('div');
@@ -536,7 +536,7 @@ export function createAssetGraphView(container, {
         const stop = prepareFlatLayout(target,layout,model => {
           preparedFlats.set(page,model);
           resolve();
-        });
+        }, onFlatTopology,reject);
         signal.addEventListener('abort',() => { stop(); reject(signal.reason); },{once:true});
       });
       if (signal.aborted || destroyed) return;
@@ -627,7 +627,10 @@ export function createAssetGraphView(container, {
         function mount(first) {
           showProjection(flat);
           events.play(false,true);
-          if (flat) return createFlatCanvas(canvas,topology,events,{...options(),model,camera:flatCamera});
+          if (flat) {
+            if (model.partial) notice('部分连线暂未加载');
+            return createFlatCanvas(canvas,topology,events,{...options(),model,camera:flatCamera});
+          }
           const sphere = createLargeCanvas(canvas,topology,events,{
             ...options(), camera:globeCamera, latest:indexes.get(page.latestAssetId),
             intro:first && intro, additions:first ? saved?.additions : undefined,
@@ -679,6 +682,11 @@ export function createAssetGraphView(container, {
             plane.removeAttribute('aria-busy');
             model = result;
             swap(true);
+          }, onFlatTopology,() => {
+            if (!destroyed && topology === largeTopology && preferFlat) {
+              plane.removeAttribute('aria-busy');
+              showGraphError('知识图谱暂时不可用',onRefresh);
+            }
           });
         };
         if (intro && appNavigation) stage.classList.add('arriving');

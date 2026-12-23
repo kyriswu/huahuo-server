@@ -95,8 +95,10 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
   if (details?.ids) params.set('ids', details.ids.join(','));
   if (details?.q) params.set('q', details.q);
   const query = params.toString();
+  const mediaType = operation === 'topology' ? 'application/octet-stream' : 'application/json';
   const headers = {
-    Accept: (operation === 'topology' ? 'application/octet-stream' : 'application/json') + '; profile="sphere"', Authorization: 'Bearer ' + auth.jwt, clienttype: 'app', devicename: '',
+    Accept: operation === 'topology' && details?.fullTopology ? mediaType : mediaType + '; profile="sphere"',
+    Authorization: 'Bearer ' + auth.jwt, clienttype: 'app', devicename: '',
   };
   for (const key of ['clientversion', 'timezone', 'devicename']) {
     const value = auth.clientHeaders?.[key];
@@ -254,6 +256,7 @@ export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch })
 
   return { load, clear,
     topology: signal=>load({operation:'topology',signal}),
+    fullTopology: signal=>load({operation:'topology',details:{fullTopology:true},signal}),
     assets: (ids,signal)=>load({operation:'assets',details:{ids},signal}),
     search: (q,signal)=>load({operation:'assets',details:{q},signal}),
   };
