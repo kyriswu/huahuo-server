@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261223-asset-default-titles",
-  "baseRevision": "fe75300c3656a217bf71ea52e488256f2841438e",
+  "id": "20261223-recording-title-fix",
+  "baseRevision": "a97f09e2d3b0d9834c164cd17ba1869d067fb450",
   "services": [
     "worker",
     "scheduler",
@@ -10,16 +10,16 @@
   ],
   "database": {
     "migrations": [
-      "0081_content_asset_titles.sql"
+      "0082_title_outline_revision.sql"
     ],
-    "verifySql": "scripts/release/changes/20261223-asset-default-titles/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261223-recording-title-fix/verify-db.sql",
+    "dataChange": {
+      "mode": "none",
+      "reason": "Grant API and Worker UPDATE(body) on existing task_inputs only; no columns or backfill."
+    },
     "compatibilityEvidence": {
       "test": "tests/integration/content-asset-titles.test.ts",
       "caseName": "default titles for interpreted pictures and recorder transcripts preserves legacy task writes after expanding the kind constraint"
-    },
-    "dataChange": {
-      "mode": "none",
-      "reason": "仅扩展任务种类 CHECK，保留全部现有种类；不改资产表，不回填用户数据。"
     }
   },
   "configuration": {
@@ -40,9 +40,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "图片解读及录音卡转写成功后异步替换默认资产标题。Worker 执行、Scheduler 恢复，API 共用资产服务；新增迁移按规范覆盖 Admin。H5 不变。",
-    "steps": "确认 fe75300c 成功回执与目标基准、逐角色镜像和账本一致；执行 0081 并核对旧任务种类和资产标题约束。依次更新 Worker、Scheduler、API、Admin，保留 H5 镜像。",
-    "recovery": "保留已提交的扩展约束和原标题；核对在途标题任务与实际角色镜像，优先前向修复，不将新任务交给不识别该类型的旧 Worker。模型未知结果不自动重发。"
+    "impact": "Worker/API share transcription and outline callbacks. Scheduler/Admin included for database permission migration. H5 unchanged.",
+    "steps": "Verify a97f09e2 receipt, role digests and ledger. Apply and verify 0082; update Worker, Scheduler, API, Admin. No manual configuration.",
+    "recovery": "现有任务载荷结构不变，保留原任务和原标题；核对镜像与回执，优先前向修复。旧执行器仍可读取输入，只可能保守跳过受纲要影响的标题。"
   },
   "smoke": "health"
 }

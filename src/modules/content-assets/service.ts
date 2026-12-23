@@ -1,4 +1,4 @@
-import { enqueueAssetTitle } from './title-generation.js';
+import { advanceTitleAfterAutoOutline, enqueueAssetTitle } from './title-generation.js';
 import { plainText } from '../../lib/link-extraction/index.js';
 import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
@@ -546,7 +546,7 @@ export class ContentAssetService {
    await tx.query(`UPDATE content_asset_parts SET part_revision_id=$2,revision=revision+1,content_markdown=$3,
     content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,rawRevision,text,sha(text)]);
    await this.indexContentAsset(tx, scope, id);
-   if (asset.source_kind==='recorder_card') await enqueueAssetTitle(tx,scope,id);
+   if (asset.source_kind==='recorder_card' || asset.source_kind==='home_upload') await enqueueAssetTitle(tx,scope,id);
    if (asset.initial_outline_pending) await enqueueInitialOutline(tx,scope,id,rawRevision,text);
   }
   await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
@@ -942,6 +942,9 @@ export class ContentAssetService {
     if(promoteDefault && !changed.some(([part])=>part==='raw'))changed.push(['raw',complete.raw??'']);
     await tx.query('UPDATE content_assets SET title=$2,content_asset_revision=$3,content_asset_revision_id=$4,etag=$5,folder_id=$6,selected_outline_run_id=$7,default_asset_unedited=CASE WHEN $8 THEN false ELSE default_asset_unedited END,updated_at=now() WHERE content_asset_id=$1',
      [id,title,v,rid,etag(id,v),folderId,selectedRunId,promoteDefault]);
+    if (selection?.outlineRevision !== undefined && !edit && changed.every(([part]) => part === 'outline')
+      && !refsChanged && title === asset.title && !placementChanged)
+      await advanceTitleAfterAutoOutline(tx,scope.userId,id,asset.content_asset_revision_id,rid);
     for(const [part,text] of changed){
      const revision=Number(previous.find(p=>p.part===part)?.revision??0)+1,partRevisionId=randomUUID();
      if (part==='raw') rawRevision=partRevisionId;
