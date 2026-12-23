@@ -1,40 +1,29 @@
 {
   "version": 1,
-  "id": "20261223-app-config-group-random",
-  "baseRevision": "944a2df25f93c9ab41bbfdc079668ff95333e82a",
-  "services": [
-    "api-server",
-    "admin"
-  ],
-  "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261223-app-config-group-random/verify-db.sql",
-    "dataChange": {
-      "mode": "none",
-      "reason": "复用 app_configs.random_fields 与模板和数据现有 JSONB 列，不自动更改模板或发布快照。"
-    }
-  },
+  "id": "20261223-admin-node01-terminal",
+  "baseRevision": "ab542a1bbf1c65e47b5a95d8b27d462f769bb4a2",
+  "services": ["admin"],
+  "database": { "migrations": [], "verifySql": null, "dataChange": { "mode": "none", "reason": "复用现有管理员审计表，无数据库结构变更或存量数据回填。" } },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      { "key": "ADMIN_NODE01_TERMINAL_ENABLED", "operation": "add", "roles": ["admin"], "required": false, "hasDefault": true },
+      { "key": "ALIBABA_CLOUD_ROLE_ARN", "operation": "add", "roles": ["admin"], "required": true, "hasDefault": false },
+      { "key": "ALIBABA_CLOUD_OIDC_PROVIDER_ARN", "operation": "add", "roles": ["admin"], "required": true, "hasDefault": false },
+      { "key": "ALIBABA_CLOUD_OIDC_TOKEN_FILE", "operation": "add", "roles": ["admin"], "required": true, "hasDefault": false }
+    ],
+    "reviewedFiles": ["deploy/k8s/node01-terminal/admin-rrsa-patch.yaml.template", "deploy/k8s/node01-terminal/ram-policy.json.template", "deploy/k8s/node01-terminal/rrsa-trust.json.template"],
+    "verifyFile": "scripts/release/changes/20261223-admin-node01-terminal/verify-config.mjs"
   },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": { "required": false, "reference": null },
+  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
-    "mode": "automatic",
-    "impact": "App 内容配置增加分组随机。普通随机和已有快照继续可读，分组按顺序独立抽取并返回一维字符串数组。首页缓存沿用快照与失效通知。无迁移、ENV、队列及外部依赖变更。",
-    "steps": "核对测试基准、迁移账本、随机规则列与权限。先滚动 API，再滚动 Admin。验收完成后再启用分组，模板变更须逐配置保存数据才会发布。",
-    "recovery": "异常时暂停使用分组，核对服务版本、现有模板和发布快照并向前修复。旧 API 只能按普通随机解释扁平候选池，旧后台无法编辑分组，启用新规则后不要直接退回旧逻辑。"
+    "mode": "staged",
+    "impact": "管理后台新增固定测试 Node01 的云助手交互式终端，默认关闭，只有测试环境专用 RRSA 身份配置完成后才开放。复用既有管理员鉴权、CSRF、审计及终端会话传输。API、Worker、Scheduler 与 H5 不涉及此功能。",
+    "steps": "当前只准备代码与配置模板。以后经环境负责人授权启用测试 RRSA、绑定限定 Node01 与 ecs-assist-user 的 RAM 角色，并为 Admin 准备候选配置后，重新核对实际部署基准与清单再发布。验收真实云助手会话创建、交互、身份及结束。",
+    "recovery": "关闭 Node01 功能开关并移除专用角色授权可以停用主机终端。Pod 终端继续使用现有 Kubernetes API RBAC。",
+    "pendingPrerequisites": ["环境负责人本次要求暂不调整 ACK RRSA 及 RAM 身份，必须在后续获得授权。", "实际测试集群 OIDC 提供商、专用 RAM 角色和 Admin 投射令牌尚未配置，Node01 云助手真实连接仍需验收。"]
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }
