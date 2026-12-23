@@ -1,4 +1,5 @@
-import { createLayout, naturalLayoutLimit } from './layout.js';
+import { naturalLayoutLimit } from './layout.js';
+import { flatOverview } from './flat-overview.js';
 
 // 画布每放大 1.3 倍，点径只增加全景值的 2%，最粗为 6 个 CSS 像素。
 export function dotScale(relativeZoom) {
@@ -16,42 +17,48 @@ export function layerOpacity(start, zoomStops) {
   return t * t * (3 - 2 * t);
 }
 
-// 只在初始化时排序。短边优先，同时避免少数中心点占满全景。
-function linkLayers(nodes, edges) {
-  const limit = Math.max(16, Math.round(nodes.length * .12));
-  if (edges.length <= limit) return [{ start: -Infinity, edges }];
-  const ranked = edges.map(edge => {
-    const p = nodes[edge.a], q = nodes[edge.b];
-    const length = Math.hypot(p.x - q.x, p.y - q.y);
-    const weight = 1 + .42 * Math.log2(1 + Math.max(p.degree, q.degree));
-    return { edge, score: length / weight };
-  }).sort((a, b) => a.score - b.score);
-  const overview = [], later = [];
-  const used = new Uint8Array(nodes.length);
-  for (const { edge } of ranked) {
-    const { a, b } = edge;
-    if (overview.length < limit && used[a] < 3 && used[b] < 3) {
-      overview.push(edge);
-      used[a]++;
-      used[b]++;
-    } else later.push(edge);
-  }
-
-  // 连线分组渐显，画布放大至 8 倍时所有层均已展开。
-  const layers = [{ start: -Infinity, edges: overview }];
-  const span = Math.log1p(later.length / limit);
-  for (const [index, edge] of later.entries()) {
-    const start = Math.floor(20 * Math.log1p(index / limit) / span) / 8;
-    if (layers.at(-1).start !== start) layers.push({ start, edges: [] });
-    layers.at(-1).edges.push(edge);
-  }
-  return layers;
+// 拖动只牵动近邻。对布局施加位移差，避免一碰就让整个圆盘重新按边长收缩。
+function elasticity(nodes, {offsets,links}, ends) {
+  const rest = nodes.map(({x,y}) => ({x,y}));
+  for (const p of nodes) p.vx = p.vy = 0;
+  let previous;
+  return (energy, held) => {
+    if (previous && previous !== held) {
+      // 放手后保留拖动结果，只做小幅回弹。
+      const anchor = rest[previous.id];
+      anchor.x += .83*(previous.x-anchor.x);
+      anchor.y += .83*(previous.y-anchor.y);
+    }
+    previous = held;
+    for (const p of nodes) {
+      if (p === held) {
+        p.vx = p.vy = 0;
+        continue;
+      }
+      const dx = p.x-rest[p.id].x, dy = p.y-rest[p.id].y;
+      const first = offsets[p.id], last = offsets[p.id+1];
+      let x = 0, y = 0;
+      for (let i=first; i<last; i++) {
+        const k = links[i]*2;
+        const id = ends[k] === p.id ? ends[k+1] : ends[k];
+        x += nodes[id].x-rest[id].x;
+        y += nodes[id].y-rest[id].y;
+      }
+      const share = .45/Math.max(1,last-first);
+      p.vx = .62*(p.vx+energy*(share*x-dx));
+      p.vy = .62*(p.vy+energy*(share*y-dy));
+    }
+    for (const p of nodes) if (p !== held) {
+      p.x += p.vx;
+      p.y += p.vy;
+    }
+  };
 }
 
 // 平面视图独占可拖动的点和边，不向球面布局、缓存或拓扑写入显示状态。
 export function prepareFlatLayout(topology, layout, ready) {
-  const { ids, ends, degrees } = topology;
-  const count = ids.length;
+  const { ends, degrees, totalEdges } = topology;
+  const input = {xy:layout.display ?? layout.xy, offsets:layout.offsets, levels:layout.levels, ends, degrees, totalEdges};
   let worker, done = false;
   function cancel() {
     done = true;
@@ -61,28 +68,17 @@ export function prepareFlatLayout(topology, layout, ready) {
 
   globalThis.queueMicrotask(() => {
     if (done) return;
-    const edges = [];
-    for (let i = 0; i < ends.length; i += 2) edges.push({ a: ends[i], b: ends[i + 1] });
-    function finish(positions) {
+    function finish(model) {
       if (done) return;
       cancel();
-      let nodes, step = null;
-      if (count <= naturalLayoutLimit) {
-        const graph = { nodes: Array(count).fill(null), edges, degrees };
-        const initial = positions ?? ids.map((_, i) => [layout.xy[i * 2], layout.xy[i * 2 + 1], 0, 0]);
-        ({ nodes, step } = createLayout(graph, null, initial, undefined, { flat: true }));
-      } else {
-        // 大图直接复用现有坐标，不再逐帧执行两两斥力计算。
-        nodes = ids.map((_, id) => ({
-          id, x: layout.xy[id * 2], y: layout.xy[id * 2 + 1],
-          degree: degrees?.[id] ?? layout.offsets[id + 1] - layout.offsets[id],
-        }));
-      }
-      ready({ nodes, layers: linkLayers(nodes, edges), step });
+      model ??= flatOverview(input);
+      const {nodes} = model;
+      const step = nodes.length <= naturalLayoutLimit ? elasticity(nodes,layout,ends) : null;
+      ready({...model,step});
     }
 
     const { Worker, URL } = globalThis;
-    if (count > naturalLayoutLimit || !Worker) return finish();
+    if (!Worker) return finish();
     try {
       worker = new Worker(new URL('./flat-worker.js', import.meta.url), { type: 'module' });
       worker.onmessage = event => finish(event.data);
@@ -90,7 +86,7 @@ export function prepareFlatLayout(topology, layout, ready) {
         event.preventDefault?.();
         finish();
       };
-      worker.postMessage({ count, edges, degrees });
+      worker.postMessage(input);
     } catch {
       finish();
     }

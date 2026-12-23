@@ -71,7 +71,7 @@ export function createLights(canvas,count,sparse,latest) {
       ctx.strokeStyle = '#ffd0a0';
       ctx.lineWidth = .6;
       for (const other of near) {
-        ctx.globalAlpha = power*.16;
+        ctx.globalAlpha = power*.08;
         ctx.beginPath();
         ctx.moveTo(star.x,star.y);
         ctx.lineTo(other.x,other.y);

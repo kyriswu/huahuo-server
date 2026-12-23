@@ -330,6 +330,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       // 已经选中时，抵消这个点在两次布局间的位移，保留用户当前的旋转和倍率。
       orientation = compose(orientation,fromTo(stars[selected].normal,previous.normal));
     } else if (atHome && !animation && selected === null) orientation = panorama.orientation;
+    sky.setSurface?.(stars);
     mapRadius = sphere.radius;
     region = null;
     retarget();
@@ -476,13 +477,15 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       packed[j++] = s.exposure;
     }
     renderer.draw(packed,j/8,{ width,height,centerY,radius,zoom:scale,density,focus:shade(),
-      count,style,dense:region.dense });
+      count,style,dense:region.dense,rotation:matrix(orientation) });
   }
   function paintEdges() {
     ctx.save();
     ctx.translate(width/2,centerY);
     ctx.lineJoin = 'round';
     const dim = shade();
+    // 全景压低常显线，放大时渐进恢复。主动选中的连线和翻一翻保留原亮度。
+    const overview = browse ? 1 : .46+.54*clamp((scale-1)/2,0,1);
     const background = (1-dim)*(1-.35*clamp((scale-1)/3,0,1)) + dim*.43*(1-.79*clamp((scale-1)/2,0,1));
     for (const { path, focus, alpha, depth, a, b, gradient } of paths) {
       if (focus) {
@@ -498,7 +501,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
           + .44*style.sparse;
         ctx.lineWidth = (.42+.25*style.sparse)*(1-.15*region.dense);
         ctx.strokeStyle = '#ffe2c6';
-        ctx.globalAlpha = Math.min(1,alpha*background*exposure*(.74+.26*depth)/(1+distance*1.15))*(1-.42*region.dense);
+        ctx.globalAlpha = overview*Math.min(1,alpha*background*exposure*(.74+.26*depth)/(1+distance*1.15))*(1-.42*region.dense);
       }
       ctx.beginPath();
       ctx.moveTo(path[0],path[1]);

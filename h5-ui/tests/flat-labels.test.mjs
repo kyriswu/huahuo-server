@@ -4,7 +4,7 @@ import { createFlatLabels } from '../src/graph/flat-labels.js';
 const area = { width: 390, height: 600, fitScale: .09, scale: 1, dt: 170, titlesVisible: true };
 const point = (id, sx, sy) => ({ id, sx, sy, alpha: 1, r: 2 });
 
-function graph(count = 3, loaded = true) {
+function graph(count = 100, loaded = true) {
   const ids = Array.from({length:count}, (_, i) => 'id-' + i);
   const metadata = new Map(loaded ? ids.map(id => [id, {title:'资产' + id}]) : []);
   const onLabels = vi.fn(async () => true);
@@ -19,7 +19,7 @@ function graph(count = 3, loaded = true) {
 
 afterEach(() => vi.useRealTimers());
 
-it('shows only the active title in overview and keeps the touch target below its dot', () => {
+it('shows only the active title in a dense overview and keeps the touch target below its dot', () => {
   const {labels,drawn} = graph();
   const dots = [point(0,100,260),point(1,300,310)];
   const overview = {...area,scale:area.fitScale};
@@ -63,7 +63,7 @@ it('only reads one bounded batch for a settled view and cancels queued reads on 
   vi.advanceTimersByTime(200);
   const batch = labels.titleIds();
   expect(batch.length).toBeGreaterThan(1);
-  expect(batch.length).toBeLessThanOrEqual(32);
+  expect(batch.length).toBeLessThanOrEqual(8);
   expect(onLabels).toHaveBeenCalledExactlyOnceWith(batch);
   labels.draw(dots,null,wide);
   vi.advanceTimersByTime(200);
@@ -75,5 +75,17 @@ it('only reads one bounded batch for a settled view and cancels queued reads on 
   labels.destroy();
   vi.runAllTimers();
   expect(onLabels).toHaveBeenCalledTimes(1);
+  expect(labels.titleIds()).toEqual([]);
+});
+
+it('leaves room around at most two titles on a small graph and honors the toggle', () => {
+  const {labels} = graph(8);
+  const dots = [point(0,100,260),point(1,300,310),point(2,190,450)];
+  const overview = {...area,scale:area.fitScale};
+  labels.draw(dots,null,overview);
+  expect(labels.titleIds()).toEqual(['id-0','id-1']);
+  labels.draw(dots,dots[2],overview);
+  expect(labels.titleIds()).toEqual(['id-2']);
+  labels.draw(dots,null,{...area,titlesVisible:false});
   expect(labels.titleIds()).toEqual([]);
 });
