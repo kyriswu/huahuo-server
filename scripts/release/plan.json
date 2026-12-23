@@ -1,19 +1,16 @@
 {
   "version": 1,
-  "id": "20261223-task-failure-diagnostics",
-  "baseRevision": "3a8ca7ad3d35ce4384a286192cfdf623dc6543ac",
+  "id": "20261223-graph-arc-light-d",
+  "baseRevision": "69cac4dfaf950b33a875889a1a5f2c6d21a2f973",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "任务阶段是内存诊断上下文，错误原因由现有日志序列化器输出；任务表结构、状态转换、队列及回调协议沿用现有实现。"
+      "reason": "3D 图谱采用 D 弧光视觉，在真实点、现有关联与球面坐标上绘制。无数据结构、数据写入或后端接口变化。"
     }
   },
   "configuration": {
@@ -34,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 文档提取、深度洞察与资产图谱记录失败阶段及原始异常；API、Scheduler、Admin 共享 HTTP 客户端诊断或消费 Loki 证据。任务载荷、业务错误码、客户端契约及历史回执格式保持兼容。H5 为独立静态服务。",
-    "steps": "核对 #469 已成功部署回执；通过 Server CI 后依次更新 Worker、Scheduler、API、Admin。测试环境用隔离测试输入验证文档解析与语义分析日志关联及异常原因，按实际 taskId 或语义事件 traceId 查询 Loki。",
-    "recovery": "通过现有发布回执核对各角色的镜像和 readiness；若诊断日志有缺项，沿正常发布流程前向修复。"
+    "impact": "仅 H5 知识图谱的 3D 光影、稀疏全景线和对应绘制降级。2D GPU 与渐进补边延续 #469 的已发布实现。关联数据及查询协议不变。",
+    "steps": "核对 #470 实际成功回执（保留 #469 已发布 H5），CI 通过后仅滚动 H5，核验公网入口和图谱静态资源。原生 iOS/Android WebView 复核不同规模、转球、双指和 2D 切换。",
+    "recovery": "按既有 H5 发布流程核查镜像、资源和健康并前向修复。"
   },
   "smoke": "health"
 }

@@ -1,4 +1,4 @@
-import { lensCurve, surfaceField } from './sphere.js';
+import { crowding, lensCurve, surfaceField } from './sphere.js';
 
 const fieldSize = 32;
 function program(gl,vertex,fragment) {
@@ -15,8 +15,7 @@ function program(gl,vertex,fragment) {
   return p;
 }
 
-// 光源固定在视野左上。单独计算掠射光、球面内的散射和外沿的柔光，
-// 让明暗连续跨过轮廓，球面中间仍然通透。
+// 两段不对称弧光暗示曲率，光源固定在视野左上，细纹随球面旋转。
 const discVertex = `#version 300 es
 uniform vec2 viewport;
 uniform float centerY;
@@ -36,7 +35,8 @@ in vec2 screen;
 uniform vec2 viewport;
 uniform float density;
 uniform float focus;
-uniform float strength;
+uniform float arcStrength;
+uniform float arcMix;
 uniform float material;
 uniform mat3 inverseView;
 uniform highp sampler3D field;
@@ -69,6 +69,41 @@ vec3 deepSky() {
   return light;
 }
 
+float pixelGrain(vec2 v) {
+  vec3 a=fract(v.xyx*vec3(.11369,.13787,.10971));
+  a+=dot(a,a.yzx+19.19);
+  return fract((a.x+a.y)*a.z);
+}
+float cloudGrain(vec3 q) {
+  vec3 a=32.*q-.5;
+  vec3 d=fract(a);
+  return texture(field,(floor(a)+d*d*(3.-2.*d)+.5)/32.).r;
+}
+vec3 arcLight(float r,float h) {
+  vec2 u=p/max(r,.001);
+  float facing=dot(u,vec2(-.667,-.745));
+  float side=pow(max(0.,facing),6.);
+  float reverse=pow(max(0.,-facing),9.);
+  float glint=pow(max(0.,facing),23.);
+  float z=sqrt(max(0.,1.-dot(p,p)));
+  vec3 q=inverseView*vec3(p,z);
+  vec3 gold=vec3(1.,.66,.39), pearl=vec3(1.,.84,.68);
+  float c=.80*p.x-.60*p.y;
+  float dust=pixelGrain(gl_FragCoord.xy);
+  float haze=cloudGrain(q*.082+.25);
+  float flecks=texture(field,q*2.19*3.91+.17).r;
+  float edge=exp(-abs(h)*9.)*.22+exp(-abs(h)*23.)*.26+exp(-abs(h)*82.)*.12;
+  float key=pow(max(0.,dot(u,vec2(-.58,-.815))),9.);
+  float ratio=side*.22+.75*key+.20*reverse;
+  float band=h-.042+.017*sin(c*4.)+.013*(haze-.5);
+  float spark=pow(dust,10.)*(.68+3.21*pow(flecks,3.));
+  float light=exp(-abs(band)*40.)*(.42+spark+.29*haze)+exp(-abs(band)*13.)*(.055+spark*.61);
+  float fine=exp(-abs(band+.014)*128.)*.16*glint;
+  vec3 arc=(gold*.46+pearl*.54)*(ratio*(.18*edge+light)+fine);
+  float inside=smoothstep(-.003,.009,h);
+  return arc*arcStrength+vec3(.008,.010,.018)*(.2+.75*haze)*(.58+.34*z)*inside;
+}
+
 // 只在稀疏图上采样连续的地表纹理。与资产共用球坐标，光源固定在屏幕左上方。
 vec3 terrain(vec3 q, float depth) {
   vec3 v = q*.105+.4;
@@ -96,32 +131,25 @@ vec3 body(vec3 atmosphere, float key) {
   float z = (sqrt((1.-k)*(1.-k)+4.*k*max(0.,1.-dot(p,p)))-(1.-k))/(2.*k);
   vec3 n = vec3(p*sqrt((1.+z)/(1.+k*z)),z);
   vec3 q = inverseView*n;
-  vec3 fieldSample = texture(field,.5+q*(.5-2./${fieldSize}.0)).rgb;
-  // 大图只保留真实点群的柔光与侧光，不叠加地表细节。
+  float local = texture(field,.5+q*(.5-2./${fieldSize}.0)).g;
+  // 近景保留暗部层次，使用真实节点密度。
   float facing = max(0.,dot(n,vec3(-.61,-.67,.43)));
   vec3 diffuse = vec3(.29,.34,.52)*(.018+.018*z) +
-    vec3(1.,.73,.54)*(.015+.082*fieldSample.g)*(.23+.52*facing+.34*key*key);
+    vec3(1.,.73,.54)*(.015+.082*local)*(.23+.52*facing+.34*key*key);
   vec3 sky = atmosphere + diffuse;
   if (material > 0.) sky = mix(sky, terrain(q,z), material);
-  // 暖光藏在点群下方，沿球面受光和纹理打散。聚焦时让位给已有的金色关联弧。
-  float island = fieldSample.b * (.36+fieldSample.r) * smoothstep(.05,.52,z);
-  return sky + vec3(1.,.61,.318)*.147*island*(1.-focus);
+  return sky;
 }
 void main(){
   float r = length(p);
   float h = 1.0-r;
-  float light = max(0.0, dot(p,vec2(-.61,-.792)) / max(.001,r));
-  float side = light*light;
-  float sun = pow(light, 32.);
-  float inside = smoothstep(-.004,.012,h);
-  float ray = exp(-abs(h)*6.6)*(.065*side+.12*sun);
-  float haze = exp(-abs(h)*17.0)*(.068*side+.16*sun);
-  float rim = exp(-abs(h)*54.)*(.072*side+.10*sun);
-  float veil = inside*exp(-abs(h)*6.8)*(.17*side+.118*sun+.009);
-  vec3 tint = vec3(1.,.73,.54)*(ray+haze+veil) + vec3(1.,.82,.68)*rim;
-  tint *= strength*mix(.78,1.,focus);
-  if (h > 0.) tint = mix(tint,body(tint,light),smoothstep(.0,.006,h));
-  if (h < 0.) tint += deepSky()*smoothstep(.0,.065,-h)*(1.-.54*focus);
+  vec3 tint = arcMix > 0. && h > -.34 ? arcLight(r,h)*arcMix*(1.-.48*focus) : vec3(0.);
+  // 放大后让弧光逐步消退，仅留下低对比度的近景纹理，不重新点亮完整边缘。
+  if (arcMix < 1. && h > 0.) {
+    float light = max(0.,dot(p,vec2(-.61,-.792))/max(.001,r));
+    tint += body(vec3(0.),light)*(1.-arcMix)*.48*smoothstep(.0,.02,h);
+  }
+  if (h < 0.) tint += deepSky()*smoothstep(.0,.08,-h)*(.72+.28*(1.-arcMix))*(1.-.48*focus);
   color = vec4(tint*mix(1.,.66,focus),1.);
 }`;
 
@@ -135,8 +163,11 @@ uniform float centerY;
 uniform float radius;
 uniform float density;
 uniform float spread;
+uniform float arcMix;
+uniform float arcPointBlend;
 uniform float sparse;
 uniform float dense;
+uniform float excess;
 uniform float largePoint;
 uniform float zoom;
 uniform float focus;
@@ -230,10 +261,38 @@ void main(){
     warmth = mix(warmth,1.,face);
     power = mix(power,1.,face);
   }
+  if (kind == 0. && excess > 0.) {
+    float rim = smoothstep(.72,1.02,length(p));
+    power *= 1.-excess*(.13+.58*rim);
+    core *= 1.-.18*excess;
+  }
   extent = core + max(1.5, 2.45*core + 25.*flare*flare + 10.*glint);
   if (kind <= 0. && sparse > 0.) {
     extent = max(extent,(9.+13.*largePoint)*.95*reach*sparse*(1.-browse)*(1.-focus));
   }
+  float openView=arcMix*(1.-smoothstep(1.,3.,zoom))*(1.-focus);
+  if (arcPointBlend > 0. && kind <= 1.) {
+    // 稀疏图中的光点更小，少数已有高关联点和最新资产保留暖金亮芯。
+    float blend=openView*arcPointBlend;
+    float newer=kind<0.?smoothstep(.42,.82,z):0.;
+    float hub=kind==1.?smoothstep(.25,.8,z):0.;
+    float interest=max(hub,newer);
+    float silverLight=smoothstep(.28,.93,.35*exposure+.44*grain+.21*degree);
+    float sparkle=pow(silverLight,4.);
+    float mask=front*(.28+.72*smoothstep(-.16,.72,z));
+    float c=(.43+.34*grain+.72*silverLight+.11*degree)*(.81+.33*mask)+.13*front;
+    float a=.12+.24*exposure+.21*grain+mask*(.42+.28*exposure)+light*.16+.14*front;
+    float glowEnergy=(.19+.55*silverLight+.15*degree)*mask;
+    core=mix(core,mix(c,2.35,interest),blend);
+    power=mix(power,mix(a,1.,interest),blend);
+    soft=mix(soft,.16+.16*(1.-exposure)+.6*(1.-front),blend);
+    warmth=mix(warmth,mix(.26+.37*silverLight+.13*degree,.99,interest),blend);
+    flare=mix(flare,mix(.43*sparkle*mask,.79,interest),blend);
+    diffuseGlow=mix(diffuseGlow,mix(.52*glowEnergy,.23,interest),blend);
+    extent=mix(extent,core+max(3.,2.3*core+28.*flare*flare+7.*glowEnergy),blend);
+  }
+  // 密集图的点群已足以定义外形，抑制近边缘亮点的横向散射。
+  scatter*=1.-.83*openView;
   gl_Position = vec4((p*radius+vec2(0.,centerY-viewport.y*.5))*vec2(2.,-2.)/viewport,0.,1.);
   gl_PointSize = 2. * density * extent;
 }`;
@@ -303,9 +362,9 @@ export function createSky(gl) {
   function uniforms(program, names) {
     return Object.fromEntries(names.map(name => [name, gl.getUniformLocation(program, name)]));
   }
-  const shared = ['viewport','centerY','radius','focus','density'];
-  const discInputs = uniforms(disc, [...shared,'inverseView','strength','material']);
-  const starInputs = uniforms(stars, [...shared,'spread','sparse','largePoint','dense','zoom']);
+  const shared = ['viewport','centerY','radius','focus','density','arcMix'];
+  const discInputs = uniforms(disc, [...shared,'inverseView','arcStrength','material']);
+  const starInputs = uniforms(stars, [...shared,'spread','sparse','largePoint','dense','excess','zoom','arcPointBlend']);
 
   function draw(packed, length, { width, height, centerY, radius, zoom, density, focus, count, style, dense, rotation }) {
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -317,12 +376,13 @@ export function createSky(gl) {
       gl.uniform1f(inputs.centerY,centerY);
       gl.uniform1f(inputs.radius,radius);
       gl.uniform1f(inputs.focus,focus);
+      gl.uniform1f(inputs.arcMix,Math.max(0,1-.46*Math.max(0,zoom-1)));
     }
     use(disc, discInputs);
     gl.uniform1f(discInputs.density,density);
     // 行序旋转矩阵按列上传得到其逆，光源固定，纹理随节点旋转。
     gl.uniformMatrix3fv(discInputs.inverseView,false,rotation);
-    gl.uniform1f(discInputs.strength,Math.min(1,.60+.40*Math.sqrt(count/900)));
+    gl.uniform1f(discInputs.arcStrength,style.arcStrength);
     gl.uniform1f(discInputs.material,style.material);
     gl.drawArrays(gl.TRIANGLES,0,3);
     use(stars, starInputs);
@@ -331,7 +391,9 @@ export function createSky(gl) {
     gl.uniform1f(starInputs.sparse,style.sparse);
     gl.uniform1f(starInputs.largePoint,style.largePoint);
     gl.uniform1f(starInputs.dense,dense);
+    gl.uniform1f(starInputs.excess,crowding(count,zoom,10000,50000));
     gl.uniform1f(starInputs.zoom,zoom);
+    gl.uniform1f(starInputs.arcPointBlend,style.arcPointBlend);
     if (!length) return;
     gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW,0,length*8);
     gl.drawArrays(gl.POINTS,0,length);
@@ -340,7 +402,7 @@ export function createSky(gl) {
     draw,
     setSurface(points) {
       const texels = surfaceField(points,fieldSize);
-      gl.texImage3D(gl.TEXTURE_3D,0,gl.RGB8,fieldSize,fieldSize,fieldSize,0,gl.RGB,gl.UNSIGNED_BYTE,texels);
+      gl.texImage3D(gl.TEXTURE_3D,0,gl.RG8,fieldSize,fieldSize,fieldSize,0,gl.RG,gl.UNSIGNED_BYTE,texels);
     },
     destroy() {
       gl.deleteTexture(texture);

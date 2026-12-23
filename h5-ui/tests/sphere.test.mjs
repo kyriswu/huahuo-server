@@ -65,6 +65,10 @@ it.each([
   const style = sphereStyle(count);
   expect(style.radiusRatio*2).toBeCloseTo(diameter,3);
   expect(style.material).toBeCloseTo(material,3);
+  expect(style.arcStrength).toBeGreaterThanOrEqual(.45);
+  expect(style.arcStrength).toBeLessThanOrEqual(1);
+  if (count <= 500) expect(style.arcPointBlend).toBe(1);
+  if (count >= 1200) expect(style.arcPointBlend).toBe(0);
   expect(crowding(count,1)).toBeCloseTo(dense,3);
   expect(crowding(count,2)).toBe(0);
 });
@@ -132,11 +136,10 @@ it('preserves asset identities, layout coordinates and degrees when painting the
   for (const {normal} of stars) expect(Math.hypot(...normal)).toBeCloseTo(1,7);
   expect(sphereLayout(topology,data,2).stars).toEqual(stars);
   const texels = surfaceField(stars,16);
-  expect(texels).toHaveLength(3*16**3);
-  expect(texels.some((n,i) => i%3 === 1 && n>0)).toBe(true);
-  expect(texels.some((n,i) => i%3 === 2 && n>0)).toBe(true);
-  const quiet = surfaceField(stars.map(s => ({...s,island:0})),16);
-  expect(quiet.every((n,i) => i%3 === 2 ? n === 0 : n === texels[i])).toBe(true);
+  expect(texels).toHaveLength(2*16**3);
+  expect(texels.some((n,i) => i%2 === 1 && n>0)).toBe(true);
+  const quiet = surfaceField(stars.map(s => ({...s,degree:0})),16);
+  expect(quiet.every((n,i) => i%2 === 0 ? n === texels[i] : n <= texels[i])).toBe(true);
   expect(surfaceField(stars,16)).toEqual(texels);
 });
 
