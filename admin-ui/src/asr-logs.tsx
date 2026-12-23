@@ -157,8 +157,8 @@ function LogDetail({item,onClose}: {item:AsrLog;onClose:()=>void}) {
     {label:'结果交付',children:item.delivery==='callback' ? '回调' : item.delivery==='poll' ? '补查' : '—'},
     {label:'错误码',children:item.errorCode ?? '—'},{label:'追踪 ID',children:code(item.traceId)},
   ];
-  return <Drawer title="转写详情" open onClose={onClose} size="min(560px, 100vw)">
-    <Descriptions column={1} size="small" items={fields.map(field=>({...field,key:field.label}))} />
+  return <Drawer title="转写详情" open onClose={onClose} size="min(640px, 100vw)">
+    <Descriptions className="log-detail-fields" column={1} size="small" items={fields.map(field=>({...field,key:field.label}))} />
   </Drawer>;
 }
 
