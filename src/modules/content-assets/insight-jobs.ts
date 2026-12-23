@@ -17,12 +17,12 @@ import type { ContentAssetService } from './service.js';
 const scene = 'content_asset_insight';
 
 class InsightError extends Error {
-  constructor(readonly code: string, readonly retryable = false) { super(code); }
+  constructor(readonly code: string, readonly retryable = false, options?: ErrorOptions) { super(code, options); }
 }
 
 function executionError(error: unknown) {
   return error instanceof DomainError
-    ? new InsightError(error.code, error.statusCode >= 500) : error;
+    ? new InsightError(error.code, error.statusCode >= 500, {cause:error}) : error;
 }
 
 export class InsightJobs {
@@ -71,6 +71,7 @@ export class InsightJobs {
   }
 
   async execute(attempt: Attempt) {
+    attempt.diagnosticStage='insight_prepare';
     if (!this.agent.available) throw new InsightError('AI_TEMPLATE_EXECUTOR_UNAVAILABLE', true);
     const { scope, input, payload } = await transaction(this.pool, tx => this.prepare(tx, attempt))
       .catch(error => { throw executionError(error); });
@@ -78,6 +79,7 @@ export class InsightJobs {
     const signal = attempt.signal ? AbortSignal.any([attempt.signal, timeout]) : timeout;
     const id = attempt.task.id;
     let markdown = '';
+    attempt.diagnosticStage='insight_model';
     try {
       signal.throwIfAborted();
       for await (const event of this.agent.execute({ ...payload, stream: false }, scope, scope.authMethod, signal, id)) {
@@ -86,12 +88,12 @@ export class InsightJobs {
       signal.throwIfAborted();
     } catch (error) {
       if (error instanceof DomainError && isTemplateImageFailure(error.code))
-        throw new InsightError(error.code,error.retryable);
+        throw new InsightError(error.code,error.retryable,{cause:error});
       if (error instanceof DomainError && error.code === 'AI_TEMPLATE_AGENT_REJECTED')
-        throw new InsightError('INSIGHT_PROVIDER_REJECTED', true);
+        throw new InsightError('INSIGHT_PROVIDER_REJECTED', true,{cause:error});
       if (error instanceof DomainError && error.code === 'AI_TEMPLATE_AGENT_RESPONSE_INVALID')
-        throw new InsightError(error.code);
-      throw new InsightError(unknown);
+        throw new InsightError(error.code,false,{cause:error});
+      throw new InsightError(unknown,false,{cause:error});
     }
     // This generated part may contain text Markdown only. It never claims or renders a Resource.
     if (!markdown.trim() || markdown.length > MaxOutputChars || markdown.includes('\u0000') ||
@@ -105,6 +107,7 @@ export class InsightJobs {
         WHERE id=$1 AND state='running' AND scene_key=$3`, [id, markdown, scene]);
       if (updated.rowCount !== 1) throw new InsightError(unknown);
     };
+    attempt.diagnosticStage='insight_write_back';
     return { digest:hash(markdown), bytes:Buffer.byteLength(markdown), apply };
   }
 }

@@ -16,6 +16,8 @@ export interface Attempt {
   /** An attempt holding a session during storage I/O can renew its lease on that connection. */
   heartbeatClient?: pg.PoolClient;
   stepOutcome?: TaskStepOutcome;
+  /** In-memory phase for diagnosing a failed delivery in the structured log. */
+  diagnosticStage?: string;
 }
 
 export interface TaskCompletion {

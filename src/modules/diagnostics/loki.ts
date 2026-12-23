@@ -12,6 +12,7 @@ const definitions: Record<string, string> = {
   'task.step.finished': '后台完成一个任务步骤',
   'task.step.error': '后台执行任务步骤时记录异常',
   'http.server.completed': '服务端请求处理结束',
+  'http.client.completed': '服务端依赖请求处理结束',
   'task.recovery.deferred': '任务恢复检查需要等待',
   'task.recovery.failed': '任务恢复检查记录异常',
 };
@@ -112,8 +113,15 @@ export class LokiReader implements MonitoringReader {
           const summary = (typeof row.event === 'string' && Object.hasOwn(definitions, row.event) ? definitions[row.event] : undefined)
             ?? (typeof row.msg === 'string' && Object.hasOwn(messages, row.msg) ? messages[row.msg] : undefined)
             ?? '已找到该对象的一条关联服务日志';
-          const detail = fields(row, ['event', 'step', 'outcome', 'state', 'errorCode', 'statusCode', 'durationMs', 'method', 'retryCount']);
-          matches.push({ source: 'loki', at: new Date(time).toISOString(), summary: summary + (detail ? ' · ' + detail.slice(0, 800) : '') });
+          const detail = fields(row, ['event', 'step', 'stage', 'outcome', 'step.outcome', 'state', 'errorCode', 'dependency', 'operation', 'statusCode', 'durationMs', 'method', 'retryCount', 'retryAttempt', 'resumeCount']);
+          const causes: string[] = [];
+          let error = object(row.err);
+          for (let depth = 0; error && depth < 4; depth++, error = object(error.cause)) {
+            const cause = fields(error, ['type', 'code']);
+            if (cause) causes.push(cause);
+          }
+          const diagnostics = [detail, causes.join(' > ')].filter(Boolean).join(' · ');
+          matches.push({ source: 'loki', at: new Date(time).toISOString(), summary: summary + (diagnostics ? ' · ' + diagnostics.slice(0, 800) : '') });
         }
       }
       matches.sort((a, b) => b.at.localeCompare(a.at));
