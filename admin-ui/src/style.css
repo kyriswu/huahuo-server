@@ -685,6 +685,18 @@
 }
 .asr-log-id code { font-size: var(--font-caption); }
 .asr-log-id .inline-data-feedback { grid-column: 1 / -1; }
+.log-detail-fields .ant-descriptions-item-content { min-width: 0; overflow-wrap: anywhere; }
+.log-detail-fields .inline-data {
+  display: inline-grid;
+  grid-template-columns: minmax(0, auto) auto;
+}
+.log-detail-fields .inline-data code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+}
+.log-detail-fields .inline-data-feedback { grid-column: 1 / -1; }
 .pod-resource { display: grid; }
 .pod-resource small { color: var(--text-secondary); font-size: var(--font-caption); }
 .surface-toolbar {
