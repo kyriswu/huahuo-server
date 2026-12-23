@@ -119,3 +119,15 @@ App 本机 HEAD 为 `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，工作树 clean
 - 冒烟清理：流水线公网验收成功；独立 HTTPS 检查 `/health/live`、`/health/ready` 均返回 200，匿名 POST `/api/v1/speech/credentials` 返回 401，不泄露凭证。
 
 测试环境未配置专用登录冒烟身份，本次没有伪造用户会话；带有效花火登录的公网领取仍待客户端联调。真实 STS 签发是在本地使用用户授权的同一配置完成，不能将公网健康检查视为认证业务或真机音频识别通过。没有调用实际音频识别计费服务。
+
+## 测试代理修复（2026-12-23）
+
+上线后的真实用户请求在约 5 秒出现 `SPEECH_PROVIDER_UNAVAILABLE`，部分请求在供应商返回前已断开。容器实测证实 API 没有 HTTPS_PROXY/http_proxy，且无公网直连；腾讯 SDK 自身只回退到小写 http_proxy。之前的本地 STS 成功和公网健康不能覆盖这个依赖路径。
+
+新增仅 API 语音签发器读取的可选 `TENCENT_ASR_PROXY_URL`，测试配置为集群现有 HTTP CONNECT 代理。优先使用专用配置，否则按目标 URL 解析标准代理环境与 NO_PROXY；直连分支显式提供 Agent，避免 SDK 的 http_proxy 回退绕过 NO_PROXY。专用配置不改变其他供应商的出网路径，不新增依赖、不修改用户 API 契约或永久密钥。
+
+发布基准仍为实际成功回执 b582fd84，只有 API 更新，无迁移和回填。测试私有配置只增加上述键，回读确认其余键不变；本期配置门禁验证实际 API 的专用代理地址。维护身份使用 15 分钟短时凭据，经一次性公钥加密传输，临时私钥已删除。
+
+发布前在同一测试 API 容器对照：无代理真实 STS 5014ms 超时；显式代理真实 STS 71ms 成功，三项临时凭据齐全、剩余 1800 秒。不输出凭据，不调用语音识别。此时旧应用尚未加载新配置，不能把该探针等同于接口已恢复。
+
+候选 build/typecheck/lint 通过，7 项语音单元测试（含专用代理优先级、标准 HTTPS_PROXY、NO_PROXY 与 SDK 回退隔离）通过；标准隔离升级演练 80→80、16 项真实 PostgreSQL/Redis 集成通过，集成测试的 STS 使用替身。CodeGraph 在当前工作树复查 API→TencentSpeechSts 与 loadConfig→loadSpeechConfig，源码确认非 API 角色提前返回。Apifox 公共调用契约未变，跳过契约重写。部署后仍须使用新镜像的实际适配器验证真实 STS，并核对带身份请求恢复。
