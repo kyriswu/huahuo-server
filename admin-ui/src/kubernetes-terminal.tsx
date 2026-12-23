@@ -24,7 +24,8 @@ export function PodTerminal({ pod, csrfToken, onClose, onSessionExpired }: {
   const [shell, setShell] = useState<KubernetesTerminalStart['shell']>('/bin/sh');
   const [state, setState] = useState<State>('idle');
   const [error, setError] = useState('');
-  const host = useRef<HTMLDivElement>(null);
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const [terminalReady, setTerminalReady] = useState(false);
   const terminal = useRef<Terminal>(null);
   const mounted = useRef(false);
   const connection = useRef<{ id: string; events: EventSource; active: boolean }>(null);
@@ -74,15 +75,14 @@ export function PodTerminal({ pod, csrfToken, onClose, onSessionExpired }: {
   }
 
   useEffect(() => {
+    if (!host) return;
     mounted.current = true;
-    const element = host.current;
-    if (!element) return;
     const instance = new Terminal({ cursorBlink: true, fontSize: 14, fontFamily: 'SFMono-Regular, Consolas, monospace',
       scrollback: 2000, theme: { background: '#111827', foreground: '#e5e7eb', cursor: '#f9fafb' } });
     const fit = new FitAddon();
     terminal.current = instance;
     instance.loadAddon(fit);
-    instance.open(element);
+    instance.open(host);
     instance.onData(data => {
       if (!connection.current?.active) return;
       if (input.current.length + data.length > 32768) {
@@ -93,17 +93,18 @@ export function PodTerminal({ pod, csrfToken, onClose, onSessionExpired }: {
     });
     instance.onResize(({ cols, rows }) => { size.current = { cols: Math.max(1, Math.min(cols, 500)), rows: Math.max(1, Math.min(rows, 500)) }; schedule(); });
     const observer = new ResizeObserver(() => fit.fit());
-    observer.observe(element);
+    observer.observe(host);
     fit.fit();
+    setTerminalReady(true);
     return () => {
       mounted.current = false;
       disconnect(); observer.disconnect(); instance.dispose(); terminal.current = null;
     };
-    // The terminal and its transport live for the lifetime of the drawer.
-  }, []);
+    // The Drawer mounts its portal after the parent effect can first run.
+  }, [host]);
 
   async function connect() {
-    if (!container || state === 'connecting' || state === 'open') return;
+    if (!container || !terminalReady || state === 'connecting' || state === 'open') return;
     disconnect(); setState('connecting'); setError(''); terminal.current?.reset();
     try {
       const target: KubernetesTerminalStart = { namespace: pod.namespace, name: pod.name, uid: pod.uid, container, shell };
@@ -154,12 +155,12 @@ export function PodTerminal({ pod, csrfToken, onClose, onSessionExpired }: {
           options={(pod.runningContainers ?? []).map(name => ({ label: name, value: name }))} />
         <Select aria-label="Shell" value={shell} onChange={setShell} disabled={busy} options={['/bin/sh', '/bin/bash'].map(value => ({ label: value, value }))} />
         {state === 'open' ? <Button onClick={() => { disconnect(); setState('closed'); }}>断开</Button>
-          : <Button type="primary" disabled={!container} loading={state === 'connecting'} onClick={() => void connect()}>连接</Button>}
+          : <Button type="primary" disabled={!container || !terminalReady} loading={state === 'connecting'} onClick={() => void connect()}>连接</Button>}
         <span role="status">{({ idle: '未连接', connecting: '正在连接', open: '已连接', closed: '已断开', failed: '连接失败' })[state]}</span>
       </Space>
       <p className="text-sm text-console-muted">测试环境 · Shell 命令直接在所选容器执行。会话最长 30 分钟，关闭窗口自动断开。</p>
       {error && <Alert type="warning" showIcon title={error} />}
-      <div className="kubernetes-terminal-surface" ref={host} aria-label="Pod Shell 终端" />
+      <div className="kubernetes-terminal-surface" ref={setHost} aria-label="Pod Shell 终端" />
     </div>
   </Drawer>;
 }

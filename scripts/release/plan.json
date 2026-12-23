@@ -1,26 +1,18 @@
 {
   "version": 1,
-  "id": "20261223-admin-kubernetes-terminal",
-  "baseRevision": "293c406bb240f307faec637243265d9a918956b7",
+  "id": "20261223-admin-terminal-mount",
+  "baseRevision": "26e26597a056ce258fba174a1840a1623286b3fb",
   "services": ["admin"],
-  "database": {
-    "migrations": [],
-    "verifySql": null,
-    "dataChange": { "mode": "none", "reason": "使用现有 admin_audit_events 记录终端会话打开和结束，无数据库结构或存量数据变更。" }
-  },
-  "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
-  },
+  "database": { "migrations": [], "verifySql": null, "dataChange": { "mode": "none", "reason": "仅修复管理后台终端组件的挂载时序。" } },
+  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
   "dependencies": [],
   "backfill": { "required": false, "reference": null },
   "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
     "mode": "automatic",
-    "impact": "管理后台新增测试环境 Pod 交互式 Shell，使用现有管理员认证、CSRF、审计和投射令牌；按命名空间检查 Kubernetes pods/exec 权限。现有日志支持优先显示业务容器并列出初始化及临时容器。xterm 仅在打开终端时加载。ws 8.23.4 修复直接终端连接的已知漏洞；共享 SDK 的 HTTP 调用和文档文本切分接口不变。业务 API、Worker、Scheduler 及 H5 的运行行为不受本功能影响。",
-    "steps": "以前次实际成功发布 293c406b 为基准，测试环境按授权预先创建两个命名空间的专用 Role 和 RoleBinding；通过 Server CI 后仅滚动 Admin。发布后核对真实集群权限、日志及运行中容器的 Shell 连接、无副作用输出和断开。",
-    "recovery": "终端入口仅在测试环境且对应命名空间的 Kubernetes 权限可用时显示。若连接异常，核对权限、Admin 镜像及升级链路后前向修复；如需紧急停用可移除专用终端 RoleBinding。"
+    "impact": "上一版本已验证 ACK Pod exec 握手成功，但 Drawer 延迟挂载导致 xterm 初始化时宿主 DOM 不存在。改为通过实际 DOM 引用触发初始化，终端就绪后才允许连接。仅 Admin 静态界面变化。",
+    "steps": "以前次成功发布 26e26597 为基准，保留原测试 RBAC 与环境配置。通过 Server CI 后仅滚动 Admin。发布后重新验证 Agent 和监控命名空间真实 Shell 的输入、输出及断开。",
+    "recovery": "连接异常时核对浏览器终端绘制区和 ACK exec 状态；必要时沿现有流程前向修复 Admin。"
   },
   "smoke": "health"
 }
