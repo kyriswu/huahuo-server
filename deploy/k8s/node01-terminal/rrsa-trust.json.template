@@ -1,0 +1,17 @@
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Principal": { "Federated": ["acs:ram::<ACCOUNT_ID>:oidc-provider/ack-rrsa-c9a2fc630daa742ee85b5d0e2e7bbbaac"] },
+      "Condition": {
+        "StringEquals": {
+          "oidc:aud": "sts.aliyuncs.com",
+          "oidc:iss": "<OIDC_ISSUER_URL>",
+          "oidc:sub": "system:serviceaccount:ns-applications:sa-huahuo-admin-pod-reader"
+        }
+      }
+    }
+  ]
+}

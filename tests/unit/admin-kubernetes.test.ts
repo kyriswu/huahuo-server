@@ -210,6 +210,10 @@ describe('Kubernetes admin dashboard', () => {
       expect((await app.inject({ url: `${prefix}/terminal`, method: 'POST', headers: { authorization: 'operator', 'x-csrf-token': 'valid' }, payload })).statusCode).toBe(403);
       expect((await app.inject({ url: `${prefix}/terminal`, method: 'POST', headers: { authorization: 'superadmin' }, payload })).statusCode).toBe(403);
       expect((await app.inject({ url: `${prefix}/terminal`, method: 'POST', headers: { authorization: 'superadmin', 'x-csrf-token': 'valid' }, payload: { ...payload, namespace: 'kube-system' } })).statusCode).toBe(400);
+      expect((await app.inject({ url: `${prefix}/terminal/node01`, method: 'POST', headers: { authorization: 'operator', 'x-csrf-token': 'valid' }, payload: {} })).statusCode).toBe(403);
+      expect((await app.inject({ url: `${prefix}/terminal/node01`, method: 'POST', headers: { authorization: 'superadmin' }, payload: {} })).statusCode).toBe(403);
+      expect((await app.inject({ url: `${prefix}/terminal/node01`, method: 'POST', headers: { authorization: 'superadmin', 'x-csrf-token': 'valid' }, payload: { instanceId: 'other' } })).statusCode).toBe(400);
+      expect((await app.inject({ url: `${prefix}/terminal/node01`, method: 'POST', headers: { authorization: 'superadmin', 'x-csrf-token': 'valid' }, payload: {} })).statusCode).toBe(403);
       expect(request).not.toHaveBeenCalled();
       expect((await app.inject({ url: `${prefix}/overview`, headers: { authorization: 'superadmin' } })).statusCode).toBe(200);
     } finally { await app.close(); }

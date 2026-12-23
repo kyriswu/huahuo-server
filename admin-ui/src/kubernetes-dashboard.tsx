@@ -7,9 +7,10 @@ import { useAdminRead } from './session';
 import { CopyValue, Pill } from './ui';
 import { ServiceTopology } from './service-topology';
 import { isElasticStandby, type ComputeReport, type ElasticReports } from './service-topology-data';
+import type { TerminalTarget } from './kubernetes-terminal';
 import './kubernetes-dashboard.css';
 
-const PodTerminal = lazy(() => import('./kubernetes-terminal').then(module => ({ default: module.PodTerminal })));
+const OperationsTerminal = lazy(() => import('./kubernetes-terminal').then(module => ({ default: module.OperationsTerminal })));
 
 const tabs = [{ key: 'topology', label: '服务拓扑' }, { key: 'services', label: '服务' }, { key: 'pods', label: '当前 Pod' }, { key: 'history', label: '历史 Pod' }, { key: 'nodes', label: '节点' }] as const;
 type Tab = (typeof tabs)[number]['key'];
@@ -116,7 +117,7 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
   const [podState, setPodState] = useState('');
   const [workload, setWorkload] = useState('');
   const [logPod, setLogPod] = useState<KubernetesPod>();
-  const [terminalPod, setTerminalPod] = useState<KubernetesPod>();
+  const [terminalTarget, setTerminalTarget] = useState<TerminalTarget>();
   const [command, setCommand] = useState<WorkloadCommand>();
   const [cleanup, setCleanup] = useState<KubernetesPod[]>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -164,7 +165,10 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
   return <section className="kubernetes-page" aria-labelledby="kubernetes-title">
     <header className="page-heading">
       <div><h1 className="page-title" id="kubernetes-title">Kubernetes 运维</h1><p className="text-sm text-console-muted">服务、容器与节点状态</p></div>
-      <Button onClick={refreshAll} loading={live.loading || history.loading}>刷新</Button>
+      <Space wrap>
+        {terminalCapabilities.data?.node01 && <Button onClick={() => setTerminalTarget({ kind: 'node01' })}>Node01 主机终端</Button>}
+        <Button onClick={refreshAll} loading={live.loading || history.loading}>刷新</Button>
+      </Space>
     </header>
     <div className="kubernetes-live-meta" role="status">
       {environment && <Pill>{environment}</Pill>}
@@ -202,10 +206,10 @@ export function KubernetesDashboardPage({ csrfToken, onSessionExpired }: { csrfT
         {!historyAvailable && !history.loading && <Alert type="warning" showIcon title="暂时无法读取历史 Pod。" />}
       </>}
       {(tab === 'pods' || tab === 'history') && <PodTable rows={shownPods} loading={Boolean(tab === 'pods' ? !live.data && live.loading : !history.data && history.loading)}
-        historical={tab === 'history'} operationsEnabled={operationsEnabled} terminalNamespaces={terminalNamespaces} selected={selected} onSelect={setSelected} onLogs={setLogPod} onTerminal={setTerminalPod} onCleanup={setCleanup} />}
+        historical={tab === 'history'} operationsEnabled={operationsEnabled} terminalNamespaces={terminalNamespaces} selected={selected} onSelect={setSelected} onLogs={setLogPod} onTerminal={pod => setTerminalTarget({ kind: 'pod', pod })} onCleanup={setCleanup} />}
     </div>
     {logPod && <PodLogs key={logPod.uid} pod={logPod} onSessionExpired={onSessionExpired} onClose={() => setLogPod(undefined)} />}
-    {terminalPod && <Suspense fallback={<p role="status">正在加载终端…</p>}><PodTerminal key={terminalPod.uid} pod={terminalPod} csrfToken={csrfToken} onSessionExpired={onSessionExpired} onClose={() => setTerminalPod(undefined)} /></Suspense>}
+    {terminalTarget && <Suspense fallback={<p role="status">正在加载终端…</p>}><OperationsTerminal key={terminalTarget.kind === 'pod' ? terminalTarget.pod.uid : 'node01'} target={terminalTarget} csrfToken={csrfToken} onSessionExpired={onSessionExpired} onClose={() => setTerminalTarget(undefined)} /></Suspense>}
     {command && <WorkloadActionDialog command={command} nodes={nodes} csrfToken={csrfToken} onSessionExpired={onSessionExpired}
       onClose={() => setCommand(undefined)} onDone={() => { setCommand(undefined); refresh(); setFeedback({ type: 'success', text: '操作已提交，正在等待 Kubernetes 更新服务状态。' }); }} />}
     {cleanup && <CleanupPodsDialog pods={cleanup} csrfToken={csrfToken} onSessionExpired={onSessionExpired}
