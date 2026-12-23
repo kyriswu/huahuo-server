@@ -1,25 +1,16 @@
 {
   "version": 1,
-  "id": "20261223-recording-title-fix",
-  "baseRevision": "d91afca39f7b06fdc3165c64b708be40a64936f7",
+  "id": "20261223-graph-flat-perf",
+  "baseRevision": "97d770fb7592b83215d8c7a0ea4fd7d71b2b687d",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0082_title_outline_revision.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261223-recording-title-fix/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "Grant API and Worker UPDATE(body) on existing task_inputs only; no columns or backfill."
-    },
-    "compatibilityEvidence": {
-      "test": "tests/integration/content-asset-titles.test.ts",
-      "caseName": "default titles for interpreted pictures and recorder transcripts preserves legacy task writes after expanding the kind constraint"
+      "reason": "H5 图谱点绘制和已有拓扑读取时序调整。节点、计数、匹配与关联列表继续使用原接口，无数据库变更。"
     }
   },
   "configuration": {
@@ -40,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker/API share transcription and outline callbacks. Scheduler/Admin included for database permission migration. H5 unchanged.",
-    "steps": "Verify d91afca3 receipt, role digests and ledger. Apply and verify 0082; update Worker, Scheduler, API, Admin. No manual configuration.",
-    "recovery": "现有任务载荷结构不变，保留原任务和原标题；核对镜像与回执，优先前向修复。旧执行器仍可读取输入，只可能保守跳过受纲要影响的标题。"
+    "impact": "仅 H5 知识图谱。大图 2D 使用 WebGL2 批绘，首个平面视图复用现有拓扑，后台补齐真实关系时保留镜头、点位和选中态。接口参数与鉴权、数据结构、App 容器及 3D 渲染沿用既有实现。",
+    "steps": "核对 #468 实际成功回执及累计差异，通过 Server CI 后仅更新 H5，验证公开健康入口和图谱静态资源。用 iOS/Android 原生 WebView 对照拖动、缩放与弱网切换。",
+    "recovery": "核对 H5 公网资源和部署回执；异常沿现有发布流程前向修复。"
   },
   "smoke": "health"
 }

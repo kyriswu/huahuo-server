@@ -8,7 +8,7 @@ import { createSearchViewport } from './search-viewport.js';
 import { createOverviewLayout } from './layout.js';
 import { createLargeCanvas, prepareLayout, smallTopology } from './large-canvas.js';
 import { createFlatCanvas } from './flat-canvas.js';
-import { prepareFlatLayout } from './flat-layout.js';
+import { completeFlatLayout, prepareFlatLayout } from './flat-layout.js';
 
 const { document, clearTimeout, setTimeout, URL } = globalThis;
 const stylesheetUrl = new URL('./component.css', import.meta.url).href;
@@ -534,9 +534,9 @@ export function createAssetGraphView(container, {
       const layout = topology?.layout ?? smallTopology(page,createOverviewLayout(buildGraph(page),cachedLayout).layout.nodes).layout;
       await new Promise((resolve,reject) => {
         const stop = prepareFlatLayout(target,layout,model => {
-          preparedFlats.set(page,model);
+          preparedFlats.set(topology ?? page,model);
           resolve();
-        }, onFlatTopology,reject);
+        },reject);
         signal.addEventListener('abort',() => { stop(); reject(signal.reason); },{once:true});
       });
       if (signal.aborted || destroyed) return;
@@ -577,12 +577,14 @@ export function createAssetGraphView(container, {
       if (selected!==null) visible.push(largeTopology.ids[selected]);
       void fetchMetadata(visible);
       view.redraw();
+      if (preferFlat) switchTo?.(true);
       return;
     }
     // 首屏完整或只拿到局部数据时都沿用相同的球面、镜头和手势。
     const partial = !page.topology && (page.nodesTruncated || page.edgesTruncated || page.hasMore);
-    const prepared = preparedFlats.get(page);
-    preparedFlats.delete(page);
+    const preparedKey = page.topology ?? page;
+    const prepared = preparedFlats.get(preparedKey);
+    preparedFlats.delete(preparedKey);
     if (!page.topology && page.nodes.length) {
       const overview = createOverviewLayout(buildGraph(page), cachedLayout);
       cachedLayout = overview.snapshot;
@@ -628,7 +630,6 @@ export function createAssetGraphView(container, {
           showProjection(flat);
           events.play(false,true);
           if (flat) {
-            if (model.partial) notice('部分连线暂未加载');
             return createFlatCanvas(canvas,topology,events,{...options(),model,camera:flatCamera});
           }
           const sphere = createLargeCanvas(canvas,topology,events,{
@@ -665,6 +666,20 @@ export function createAssetGraphView(container, {
           if (flat) for (const i of removed) view.remove(i);
           if (selected !== null) select(selected,camera?.selectedId !== topology.ids[selected]);
         }
+        function fillRelations() {
+          if (destroyed || topology !== largeTopology || !flat || !model.partial || cancelFlat) return;
+          cancelFlat = completeFlatLayout(topology,model,result => {
+            if (destroyed || topology !== largeTopology || !flat || !preferFlat) return;
+            cancelFlat = null;
+            if (result) view.completeRelations(result);
+            else notice('部分连线暂未加载',() => { notice(); fillRelations(); });
+          },onFlatTopology,() => {
+            if (!destroyed && topology === largeTopology && flat && preferFlat) {
+              showGraphError('知识图谱暂时不可用',onRefresh);
+            }
+          });
+          if (!cancelFlat) notice('部分连线暂未加载');
+        }
         switchTo = next => {
           preferFlat = next;
           if (!next) {
@@ -672,8 +687,16 @@ export function createAssetGraphView(container, {
             cancelFlat = null;
             plane.removeAttribute('aria-busy');
           }
-          if (next === flat || cancelFlat) return;
-          if (!next || model) { swap(next); return; }
+          if (next === flat) {
+            if (next) fillRelations();
+            return;
+          }
+          if (cancelFlat) return;
+          if (!next || model) {
+            swap(next);
+            if (next) fillRelations();
+            return;
+          }
           // 初次排布时原画布仍能操作。切回球形、换图或离开页面都会终止排布。
           plane.setAttribute('aria-busy','true');
           cancelFlat = prepareFlatLayout(topology,positions,result => {
@@ -682,7 +705,8 @@ export function createAssetGraphView(container, {
             plane.removeAttribute('aria-busy');
             model = result;
             swap(true);
-          }, onFlatTopology,() => {
+            fillRelations();
+          },() => {
             if (!destroyed && topology === largeTopology && preferFlat) {
               plane.removeAttribute('aria-busy');
               showGraphError('知识图谱暂时不可用',onRefresh);

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { alignedFlatEnds, detailOpacity, flatDetail } from '../src/graph/flat-detail.js';
-import { prepareFlatLayout } from '../src/graph/flat-layout.js';
+import { completeFlatLayout, prepareFlatLayout } from '../src/graph/flat-layout.js';
 
 it('keeps one stable set of real points and reveals the 50,000 edges only after their endpoints', () => {
   const count = 10_000;
@@ -41,8 +41,8 @@ it('aligns full pairs by asset and rejects a changed snapshot even with the same
   expect(alignedFlatEnds(topology, {...full, ends:Uint32Array.of(1,2,1,2)})).toBeNull();
 });
 
-function partial() {
-  const ids=Array.from({length:2001},(_,i)=>String(i));
+function partial(count = 2001) {
+  const ids=Array.from({length:count},(_,i)=>String(i));
   const degrees=new Uint32Array(ids.length);
   degrees.set([2,1,1]);
   const topology={ids,ends:Uint32Array.of(0,1),totalEdges:2,degrees};
@@ -50,25 +50,45 @@ function partial() {
   return {topology,layout};
 }
 
-it('keeps 3D immutable while completing a flat graph, with a sampled fallback on failure',async()=>{
-  const {topology,layout}=partial();
+async function prepare(topology,layout) {
+  return new Promise(resolve=>prepareFlatLayout(topology,layout,resolve));
+}
+
+it.each([100,2001])('presents all %i points before loading the remaining relations',async count=>{
+  const {topology,layout}=partial(count);
   const full={ids:topology.ids,ends:Uint32Array.of(0,1,0,2)};
-  const prepare=load=>new Promise(resolve=>prepareFlatLayout(topology,layout,resolve,load));
-  const complete=await prepare(async()=>full);
-  expect(complete.partial).toBe(false);
+  const model=await prepare(topology,layout);
+  expect(model.nodes).toHaveLength(count);
+  expect(model.partial).toBe(true);
+  expect(model.nodes[0].degree).toBe(2);
+  expect(model.detail.offsets[1]).toBe(1);
+  const before=globalThis.structuredClone(model.nodes);
+  const complete=await new Promise(resolve=>completeFlatLayout(topology,model,resolve,async()=>full));
   expect(complete.detail.offsets[1]).toBe(2);
   expect(complete.ends).toEqual(full.ends);
-  const incomplete=await prepare(async()=>{throw new Error('offline');});
-  expect(incomplete.partial).toBe(true);
-  expect(incomplete.detail.offsets[1]).toBe(1);
+  expect(complete.layers.flatMap(layer=>layer.edges)).toEqual([{a:0,b:2}]);
+  expect(complete.added).toEqual(Uint8Array.of(0,1));
+  expect(model.nodes).toEqual(before);
+  expect(model.ends).toBe(topology.ends);
   expect(topology.ends).toEqual(Uint32Array.of(0,1));
+});
+
+it('keeps the existing model on network failure or a different snapshot',async()=>{
+  const {topology,layout}=partial();
+  const model=await prepare(topology,layout);
+  const complete=load=>new Promise(resolve=>completeFlatLayout(topology,model,resolve,load));
+  expect(await complete(async()=>{throw new Error('offline');})).toBeNull();
+  expect(await complete(async()=>({ids:topology.ids,ends:Uint32Array.of(1,2,0,2)}))).toBeNull();
+  expect(model.partial).toBe(true);
+  expect(model.detail.offsets[1]).toBe(1);
 });
 
 it('aborts a pending full graph request on returning to 3D',async()=>{
   const {topology,layout}=partial();
+  const model=await prepare(topology,layout);
   const ready=vi.fn();
   let signal,finish;
-  const stop=prepareFlatLayout(topology,layout,ready,s=>{
+  const stop=completeFlatLayout(topology,model,ready,s=>{
     signal=s;
     return new Promise(resolve=>{finish=resolve;});
   });
@@ -83,8 +103,9 @@ it('aborts a pending full graph request on returning to 3D',async()=>{
 it.each(['AUTH_REQUIRED','AUTH_SESSION_REPLACED','FORBIDDEN','ASSET_GRAPH_DISABLED','changed owner'])(
   'does not show a cached graph after %s while filling in connections', async code => {
     const {topology,layout}=partial();
+    const model=await prepare(topology,layout);
     const ready=vi.fn();
-    const error=await new Promise(resolve=>prepareFlatLayout(topology,layout,ready,async()=>{
+    const error=await new Promise(resolve=>completeFlatLayout(topology,model,ready,async()=>{
       if (code==='changed owner') return {owner:'another'};
       throw new Error(code);
     },resolve));
@@ -97,7 +118,8 @@ it('keeps a partial view without requesting a full response beyond the service l
   const {topology,layout}=partial();
   topology.totalEdges=300_001;
   const request=vi.fn();
-  const model=await new Promise(resolve=>prepareFlatLayout(topology,layout,resolve,request));
+  const model=await prepare(topology,layout);
+  expect(completeFlatLayout(topology,model,vi.fn(),request)).toBeNull();
   expect(request).not.toHaveBeenCalled();
   expect(model.partial).toBe(true);
 });
