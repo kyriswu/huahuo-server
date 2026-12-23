@@ -1,3 +1,4 @@
+import { applyTitleFailure } from '../modules/content-assets/title-jobs.js';
 import type pg from 'pg';
 import { recordingOutlineKind } from '../modules/funasr/recording-status.js';
 import { applyOutlineFailure, RecordingOutlineJobs } from '../modules/funasr/recording-outline.js';
@@ -10,7 +11,7 @@ import { agentReplyKind, chatKind } from '../modules/chat/model.js';
 import { enrollmentKind, voiceprintMatchKind } from '../modules/voiceprint/model.js';
 import {
   extractOriginalKind, fileDocumentParseKind, funAsrTaskKind, hash, initialOutlineKind, insightKind,
-  linkExtractionKind, linkOutlineKind, positioningKind, videoPreparationKind,
+  linkExtractionKind, linkOutlineKind, positioningKind, videoPreparationKind, titleGenerationKind,
 } from '../modules/tasks/model.js';
 import { workerDeliveryPolicy } from './task-workflows.js';
 import type { WorkerDeliveryPolicy } from '../modules/tasks/delivery-policy.js';
@@ -30,6 +31,7 @@ export interface WorkerTaskExecutors {
   node?: TaskExecutor;
   asr?: ExternalTaskExecutor;
   outline?: TaskExecutor;
+  title?: TaskExecutor;
   insight?: TaskExecutor;
   links?: OwnedTask;
   video?: OwnedTask;
@@ -82,6 +84,7 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
     [linkExtractionKind, { run: jobs.links?.execute.bind(jobs.links) ?? unconfigured('LINK_WORKER_NOT_CONFIGURED') }],
     [funAsrTaskKind, { run: jobs.asr?.execute.bind(jobs.asr) ?? unconfigured('FUNASR_WORKER_NOT_CONFIGURED'),
       fail: failAsr && ((attempt,code,retryable) => failAsr(attempt,code,retryable)) }],
+    [titleGenerationKind, { run: jobs.title?.execute.bind(jobs.title) ?? unconfigured('AI_TEMPLATE_EXECUTOR_UNAVAILABLE'), afterFailedAttempt: applyTitleFailure }],
     [initialOutlineKind, boundOutline],
     [recordingOutlineKind, boundOutline],
     [linkOutlineKind, boundOutline],

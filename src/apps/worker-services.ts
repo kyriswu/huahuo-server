@@ -1,3 +1,4 @@
+import { AssetTitleJobs } from '../modules/content-assets/title-jobs.js';
 import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { worldHandler } from '../modules/external-world/runtime.js';
 import type { WorldAckCapacity } from '../modules/external-world/capacity.js';
@@ -83,7 +84,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const node = new ProcessingNodeJobs(pool,config);
   const binding = (services.bind ?? bindWorkerTasks)(pool,{
     storage:new StorageJobs(pool,storage,config),contentAssetIndex:new ContentAssetIndexJobs(pool,config),
-    node,asr,outline,links,video,fileExtraction,voiceprints:voiceprints?.jobs,
+    node,asr,outline,title:new AssetTitleJobs(pool,agent,config),links,video,fileExtraction,voiceprints:voiceprints?.jobs,
     insight:new InsightJobs(pool,agent,assets),
     positioning:new PositioningJobs(pool,agent),chat,agentReply:new AgentReplyJobs(pool,config.agentBaseUrl),
   });

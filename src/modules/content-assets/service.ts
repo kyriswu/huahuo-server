@@ -1,3 +1,4 @@
+import { enqueueAssetTitle } from './title-generation.js';
 import { plainText } from '../../lib/link-extraction/index.js';
 import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
@@ -545,6 +546,7 @@ export class ContentAssetService {
    await tx.query(`UPDATE content_asset_parts SET part_revision_id=$2,revision=revision+1,content_markdown=$3,
     content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,rawRevision,text,sha(text)]);
    await this.indexContentAsset(tx, scope, id);
+   if (asset.source_kind==='recorder_card') await enqueueAssetTitle(tx,scope,id);
    if (asset.initial_outline_pending) await enqueueInitialOutline(tx,scope,id,rawRevision,text);
   }
   await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
@@ -782,6 +784,7 @@ export class ContentAssetService {
     eventId=>{writeEventId=eventId;});
   if (this.config?.assetGraphEnabled && writeEventId)
    await markGraphSource(tx,scope,writeEventId,{part:'raw',version:saved.parts.raw!.partRevisionId});
+  await enqueueAssetTitle(tx,scope,input.assetId);
   return 'succeeded';
  }
  async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {

@@ -1,16 +1,25 @@
 {
   "version": 1,
-  "id": "20261223-graph-visual-a-g",
-  "baseRevision": "9d15ed05c50a919dcc8b66bf7e5f4e029494d903",
+  "id": "20261223-asset-default-titles",
+  "baseRevision": "fe75300c3656a217bf71ea52e488256f2841438e",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0081_content_asset_titles.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261223-asset-default-titles/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/content-asset-titles.test.ts",
+      "caseName": "default titles for interpreted pictures and recorder transcripts preserves legacy task writes after expanding the kind constraint"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "H5 图谱显示、布局和交互调整，复用已授权资产及关联接口，无数据库写入或结构变更。"
+      "reason": "仅扩展任务种类 CHECK，保留全部现有种类；不改资产表，不回填用户数据。"
     }
   },
   "configuration": {
@@ -31,9 +40,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 H5 知识图谱。2D 近圆、黑白灰点和渐进短线，3D 恢复原版球面与局部暖光、淡化全景连线。沿用已有资产、关联、登录与导航契约。",
-    "steps": "确认前序 #464 的实际部署成功回执与基准一致，CI 通过后仅滚动 H5。验收公开健康入口、图谱资源与真实手机图谱。",
-    "recovery": "核对 H5 部署回执及公开资源。异常时沿现有发布流程前向修复，无数据回滚。"
+    "impact": "图片解读及录音卡转写成功后异步替换默认资产标题。Worker 执行、Scheduler 恢复，API 共用资产服务；新增迁移按规范覆盖 Admin。H5 不变。",
+    "steps": "确认 fe75300c 成功回执与目标基准、逐角色镜像和账本一致；执行 0081 并核对旧任务种类和资产标题约束。依次更新 Worker、Scheduler、API、Admin，保留 H5 镜像。",
+    "recovery": "保留已提交的扩展约束和原标题；核对在途标题任务与实际角色镜像，优先前向修复，不将新任务交给不识别该类型的旧 Worker。模型未知结果不自动重发。"
   },
   "smoke": "health"
 }
