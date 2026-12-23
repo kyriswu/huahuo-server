@@ -139,7 +139,7 @@ export function registerAuthenticatedConfig(app: FastifyInstance, store: Templat
     {
       schema: {
         summary: '登录后按键读取展示配置',
-        description: '需登录。随机值字段每次请求重新抽取，返回不重复的字符串数组。托管图片和文件返回固定地址，持有地址即可免登录访问。请保存原地址，下载时跟随 302 跳转。',
+        description: '需登录。随机值字段每次请求重新抽取，返回字符串数组。普通随机不重复，分组随机按组顺序合并，组内不重复，组间可重复。托管图片和文件返回固定地址，持有地址即可免登录访问。请保存原地址，下载时跟随 302 跳转。',
         params: keyParams,
         querystring: Type.Object({}, Strict),
         response: {

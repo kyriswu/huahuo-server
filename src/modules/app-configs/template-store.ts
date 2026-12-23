@@ -6,7 +6,7 @@ import type { AliyunOssStorageAdapter } from '../../integrations/object-storage/
 import { assertAdminSession, type AdminScope } from '../admin/service.js';
 import { activeSessionSql, assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { isAppConfigKey } from './constraints.js';
-import { publishedRandomFields, sampleConfig, type RandomFields } from './random-fields.js';
+import { groupCount, publishedRandomFields, sampleConfig, type RandomFields } from './random-fields.js';
 import { configFileLimit } from './file-limits.js';
 import { ConfigUploads, type UploadInput } from './uploads.js';
 import { configObjectKey, configFilesPath, configObjectNamePattern, configOssUrl, prepareConfigFile } from './files.js';
@@ -43,13 +43,13 @@ const templateUsage = `
   EXISTS (SELECT 1 FROM app_configs c JOIN app_config_items i ON i.config_key=c.key
           WHERE c.template_id=t.id) AS "hasRecords"`;
 
-function fieldShape(field: TemplateField) {
+function fieldShape(field: TemplateField, grouped: boolean) {
   return {
     key: field.key,
     component: field.component,
     required: !!field.required,
     hidden: !!field.hidden,
-    options: field.options?.map((option) => option.value),
+    options: grouped ? undefined : field.options?.map((option) => option.value),
     min: field.min,
     max: field.max,
     precision: field.precision,
@@ -68,7 +68,13 @@ function checkBoundDefinition(previous: Definition, next: Definition, hasRecords
     previous.sortable !== next.sortable ||
     previous.publishable !== next.publishable ||
     previous.fields.some((field, i) => next.fields[i] && configFileLimit(next.fields[i]) < configFileLimit(field)) ||
-    !isDeepStrictEqual(previous.fields.map(fieldShape), next.fields.slice(0, boundary).map(fieldShape))
+    previous.fields.some((field, i) => {
+      const other = next.fields[i];
+      if (!other) return true;
+      // Group changes are staged in the template until the configuration is saved again.
+      const grouped = !!(field.groups || other.groups);
+      return !isDeepStrictEqual(fieldShape(field, grouped), fieldShape(other, grouped));
+    })
   ) {
     throw new DomainError(409, 'APP_CONFIG_TEMPLATE_IN_USE');
   }
@@ -93,22 +99,51 @@ function invalid(): never {
 function checkKey(key: string) {
   if (!isAppConfigKey(key)) throw new DomainError(400, 'APP_CONFIG_KEY_INVALID');
 }
+// Adapt the editor to newer template rules without changing any published snapshot.
+function adaptRandomInputs(d: Definition, rows: ConfigRecord[]) {
+  for (const field of d.fields) {
+    if (field.component !== 'random') continue;
+    for (const { data } of rows) {
+      const value = data[field.key];
+      if (value === undefined || !fieldError(field, value)) continue;
+      if (!field.groups) {
+        data[field.key] = field.defaultValue ?? 1;
+        continue;
+      }
+      const overrides: Record<string, number> = {};
+      for (const group of field.groups) {
+        const count = groupCount(group, value);
+        if (count !== group.count && count <= group.values.length) overrides[group.id] = count;
+      }
+      data[field.key] = overrides;
+    }
+  }
+}
+
 function project(d: Definition, rows: ConfigRecord[]): JsonValue {
   // Size-check the largest possible response, so saving never depends on a lucky draw.
-  const longest = new Map<string, string[]>();
+  const longest = new Map<string, string[][]>();
+  const bySize = (values: string[]) => values.map(value => ({ value, bytes: Buffer.byteLength(JSON.stringify(value)) }))
+    .sort((a, b) => b.bytes - a.bytes).map(o => o.value);
   for (const field of d.fields) {
     if (field.component !== 'random' || field.hidden) continue;
-    const choices = field.options!.map(({ value }) => ({ value, bytes: Buffer.byteLength(JSON.stringify(value)) }));
-    longest.set(field.key, choices.sort((a, b) => b.bytes - a.bytes).map(o => o.value));
+    longest.set(field.key, field.groups?.map(g => bySize(g.values)) ?? [bySize(field.options!.map(o => o.value))]);
   }
+  // Stop large list expansions early, before serializing an oversized snapshot.
+  let randomBytes = 0;
   const values = rows
     .filter((row) => row.enabled)
     .map(({ data }) => {
       function projectField(field: TemplateField) {
         const value = data[field.key];
-        return field.component === 'random' && typeof value === 'number'
-          ? longest.get(field.key)!.slice(0, value)
-          : value;
+        if (field.component !== 'random' || value === undefined) return value;
+        const choices = longest.get(field.key)!;
+        const sample = field.groups
+          ? field.groups.flatMap((g, i) => choices[i]!.slice(0, groupCount(g, value)))
+          : choices[0]!.slice(0, Number(value));
+        randomBytes += Buffer.byteLength(JSON.stringify(sample));
+        if (randomBytes > 1024 * 1024) throw new DomainError(413, 'APP_CONFIG_VALUE_TOO_LARGE');
+        return sample;
       }
       if (d.mode === 'scalar') return projectField(d.fields[0]!) ?? null;
       return Object.fromEntries(
@@ -326,10 +361,12 @@ export class TemplateStore {
         await tx.query<{
           revision: number;
           published: boolean;
+          value: JsonValue;
+          randomFields: RandomFields | null;
           definition: Definition;
           templateRevision: number;
         }>(
-          `SELECT c.revision,c.published,t.definition,t.revision AS "templateRevision"
+          `SELECT c.revision,c.published,c.value,c.random_fields AS "randomFields",t.definition,t.revision AS "templateRevision"
            FROM app_configs c JOIN app_config_templates t ON t.id=c.template_id
            WHERE c.key=$1 AND c.deleted_at IS NULL FOR UPDATE OF c FOR SHARE OF t`,
           [key]
@@ -348,12 +385,13 @@ export class TemplateStore {
         if (update.templateRevision !== undefined && config.templateRevision !== update.templateRevision) {
           throw new DomainError(409, 'APP_CONFIG_TEMPLATE_CHANGED');
         }
-        config.published = await this.replace(tx, scope, key, config, previous, update.rows);
+        Object.assign(config, await this.replace(tx, scope, key, config, previous, update.rows));
         config.revision++;
         await audit(tx, scope, 'app_config.update', key, config.revision, trace);
         this.homeModules?.invalidateAfterCommit(tx, key);
       }
       const rows = update?.rows ?? previous;
+      if (!update) adaptRandomInputs(definition, rows);
       for (const row of rows) {
         const previews: Record<string, string> = {};
         const ossUrls: Record<string, string> = {};
@@ -377,7 +415,9 @@ export class TemplateStore {
         templateRevision: config.templateRevision,
         revision: config.revision,
         published: config.published,
-        value: sampleConfig(project(definition, rows), publishedRandomFields(definition, rows)),
+        value: sampleConfig(config.value, config.randomFields),
+        randomFields: config.randomFields,
+        pendingRandomChanges: !update && !isDeepStrictEqual(config.randomFields, publishedRandomFields(definition, rows)),
       };
     });
   }
@@ -420,7 +460,8 @@ export class TemplateStore {
         if (fieldError(field, value)) invalid();
       }
     }
-    const snapshot = encodeConfigValue(project(d, rows));
+    const value = project(d, rows);
+    const snapshot = encodeConfigValue(value);
     if (Buffer.byteLength(snapshot) > 1024 * 1024) throw new DomainError(413, 'APP_CONFIG_VALUE_TOO_LARGE');
     await tx.query('DELETE FROM app_config_items WHERE config_key=$1 AND NOT (id=ANY($2::uuid[]))', [
       key,
@@ -446,6 +487,6 @@ export class TemplateStore {
       rules && encodeConfigValue(rules),
     ]);
     for (const file of uploads) await file.upload();
-    return published;
+    return { published, value, randomFields: rules };
   }
 }

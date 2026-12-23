@@ -11,6 +11,49 @@ const definition: Definition = {
 
 afterEach(() => vi.restoreAllMocks());
 
+const groups = [
+  { id: 'a', name: '第一组', values: ['a1', 'a2', 'a3'], count: 2 },
+  { id: 'b', name: '第二组', values: ['b1', 'b2'], count: 1 },
+];
+const grouped: Definition = {
+  ...definition, fields: [{ key: 'picks', label: '推荐', component: 'random', groups }],
+};
+
+it('allows only valid grouped templates and per-group integer overrides', () => {
+  const field = grouped.fields[0]!;
+  const first = groups[0]!;
+  expect(definitionError(grouped)).toBeUndefined();
+  for (const change of [
+    { component: 'select' }, { options }, { defaultValue: 1 }, { groups: [] }, { groups: [first, first] },
+    ...[{ id: '__proto__' }, { name: '' }, { count: 0 }, { count: 1.5 }, { count: 4 },
+      { values: [] }, { values: ['x', 'x'] }, { values: ['x', ' '] }, { values: [' x', 'y'] },
+    ].map(patch => ({ groups: [{ ...first, ...patch }] })),
+  ]) expect(definitionError({ ...grouped, fields: [{ ...field, ...change }] } as Definition)).toBeTruthy();
+  for (const value of [null, 1, [], { unknown: 1 }, { a: '2' }, { a: 1.5 }, { a: 0 }, { b: 3 }])
+    expect(fieldError(field, value)).toBeTruthy();
+  for (const value of [undefined, {}, { a: 1, b: 2 }]) expect(fieldError(field, value)).toBeUndefined();
+});
+
+it('keeps grouped counts aligned with visible rows including omissions, and preserves group order', () => {
+  const rows = [undefined, { a: 1 }, {}, { a: 1, b: 2 }].map((picks, i) => ({
+    id: String(i), enabled: i !== 1, data: (picks ? { picks } : {}) as Record<string, JsonValue>,
+  }));
+  const rules = publishedRandomFields(grouped, rows);
+  const snapshot = [{}, { picks: ['x', 'y', 'z'] }, { picks: ['x', 'y', 'z'] }] as JsonValue;
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+  expect(sampleConfig(snapshot, rules)).toEqual([{}, { picks: ['a1', 'a2', 'b1'] }, { picks: ['a1', 'b1', 'b2'] }]);
+  random.mockReturnValue(0.99);
+  expect(sampleConfig(snapshot, rules)).toEqual([{}, { picks: ['a3', 'a1', 'b2'] }, { picks: ['a3', 'b2', 'b1'] }]);
+  const scalar = publishedRandomFields({ ...grouped, mode: 'scalar', fields: [{
+    ...grouped.fields[0]!, groups: groups.toReversed(),
+  }] }, [rows[3]!]);
+  expect(sampleConfig(['b1', 'b2', 'a1'], scalar)).toEqual(['b2', 'b1', 'a3']);
+  const overlap = groups.map(g => ({ ...g, count: 1, values: ['shared'] }));
+  expect(sampleConfig(['a', 'b'], publishedRandomFields({
+    ...grouped, mode: 'scalar', fields: [{ ...grouped.fields[0]!, groups: overlap }],
+  }, [rows[2]!]))).toEqual(['shared', 'shared']);
+});
+
 it('validates the pool and integer draw count including optional and required values', () => {
   const field = definition.fields[0]!;
   expect(definitionError(definition)).toBeUndefined();

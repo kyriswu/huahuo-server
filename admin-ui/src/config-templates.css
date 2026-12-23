@@ -24,6 +24,15 @@
   background: var(--canvas);
   border-radius: 12px;
 }
+.config-random-group {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--surface, white);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
 .config-selector {
   display: flex;
   align-items: center;

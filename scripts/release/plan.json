@@ -1,18 +1,40 @@
 {
   "version": 1,
-  "id": "20261223-admin-terminal-mount",
-  "baseRevision": "26e26597a056ce258fba174a1840a1623286b3fb",
-  "services": ["admin"],
-  "database": { "migrations": [], "verifySql": null, "dataChange": { "mode": "none", "reason": "仅修复管理后台终端组件的挂载时序。" } },
-  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
+  "id": "20261223-app-config-group-random",
+  "baseRevision": "944a2df25f93c9ab41bbfdc079668ff95333e82a",
+  "services": [
+    "api-server",
+    "admin"
+  ],
+  "database": {
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261223-app-config-group-random/verify-db.sql",
+    "dataChange": {
+      "mode": "none",
+      "reason": "复用 app_configs.random_fields 与模板和数据现有 JSONB 列，不自动更改模板或发布快照。"
+    }
+  },
+  "configuration": {
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
+  },
   "dependencies": [],
-  "backfill": { "required": false, "reference": null },
-  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
+  "compatibility": {
+    "database": true,
+    "api": true,
+    "tasks": true,
+    "configuration": true
+  },
   "rollout": {
     "mode": "automatic",
-    "impact": "上一版本已验证 ACK Pod exec 握手成功，但 Drawer 延迟挂载导致 xterm 初始化时宿主 DOM 不存在。改为通过实际 DOM 引用触发初始化，终端就绪后才允许连接。仅 Admin 静态界面变化。",
-    "steps": "以前次成功发布 26e26597 为基准，保留原测试 RBAC 与环境配置。通过 Server CI 后仅滚动 Admin。发布后重新验证 Agent 和监控命名空间真实 Shell 的输入、输出及断开。",
-    "recovery": "连接异常时核对浏览器终端绘制区和 ACK exec 状态；必要时沿现有流程前向修复 Admin。"
+    "impact": "App 内容配置增加分组随机。普通随机和已有快照继续可读，分组按顺序独立抽取并返回一维字符串数组。首页缓存沿用快照与失效通知。无迁移、ENV、队列及外部依赖变更。",
+    "steps": "核对测试基准、迁移账本、随机规则列与权限。先滚动 API，再滚动 Admin。验收完成后再启用分组，模板变更须逐配置保存数据才会发布。",
+    "recovery": "异常时暂停使用分组，核对服务版本、现有模板和发布快照并向前修复。旧 API 只能按普通随机解释扁平候选池，旧后台无法编辑分组，启用新规则后不要直接退回旧逻辑。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }
