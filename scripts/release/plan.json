@@ -26,7 +26,8 @@
         "hasDefault": true
       }
     ],
-    "reviewedFiles": []
+    "reviewedFiles": [],
+    "verifyFile": "scripts/release/changes/20261223-admin-kubernetes-dashboard/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {

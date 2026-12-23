@@ -1,0 +1,7 @@
+const { SERVICE_ROLE, ADMIN_KUBERNETES_OPERATIONS_ENABLED } = process.env;
+
+if (SERVICE_ROLE === 'admin' && ADMIN_KUBERNETES_OPERATIONS_ENABLED !== undefined
+    && ADMIN_KUBERNETES_OPERATIONS_ENABLED !== 'false') {
+  console.error('RELEASE_KUBERNETES_DASHBOARD_READ_ONLY_REQUIRED');
+  process.exitCode = 1;
+}
