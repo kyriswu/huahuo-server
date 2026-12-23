@@ -115,3 +115,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 选中 H5 时先对其 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run，原有应用验收后再切换 H5。已有 H5 始终纳入成功镜像基准核对。API、H5 更新、首次部署及维护窗口仍检查 H5 就绪和公开入口；普通 Worker、Scheduler 或 Admin 的发布即使遇到独立 H5 入口或就绪异常，也可以按其本次角色范围完成。H5 镜像、对象身份或后端角色的基准漂移仍使发布停止。`services: ["h5"]` 不会更新四个后端 Deployment；后续 Admin-only 发布也会保留 H5 已成功发布的独立 digest。
 
 公开 H5 验收在 HTTPS 健康检查后请求首页及其一个 Vite 模块入口，确认同源 JS 可读取。H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.hzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。现有测试发布身份的 H5 权限由 `h5-release-rbac.yaml` 提供：H5 对象的 get/patch 按名称限制；Deployment、Service、NetworkPolicy 的 create 限于 ns-applications。Kubernetes RBAC 无法用 resourceNames 限制顶层 create，请由管理员审核后在初次准备集群时应用。该清单绑定现有 huahuo-server-test-release，不新增账号、Secret、数据库或 RAM 权限。当前 test 已由用户明确授权应用并复核。
+
+## Web 容器
+
+候选包含 `src/entrypoints/web.ts` 且清单显式选择 `web` 时，使用同一 Server 镜像创建或更新 `huahuo-web` Deployment、ClusterIP Service 和 HTTP NetworkPolicy。Web 不读取后端 Secret，不参与数据库角色连接。沿用现有发布 ServiceAccount，首次发布前须应用更新后的 `h5-release-rbac.yaml` 并完成 Web 测试入口接入。预检验证镜像内 Web 构建产物、健康接口和集群 dry-run；集群回执记录 Web 的独立 digest。公网验收再核对 `https://web-test.hzkeyouxiang.cn/health/ready`、HTML 和脚本资源。
