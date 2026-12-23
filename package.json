@@ -93,6 +93,7 @@
     "pdfjs-dist": "6.5.438",
     "pg": "8.16.3",
     "proxy-from-env": "2.1.0",
+    "tencentcloud-sdk-nodejs-sts": "4.1.100",
     "undici": "8.14.1",
     "ws": "8.22.2",
     "yauzl": "3.4.0"

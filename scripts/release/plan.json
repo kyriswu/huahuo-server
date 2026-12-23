@@ -1,22 +1,69 @@
 {
   "version": 1,
-  "id": "20261223-graph-depth-safe-area",
-  "baseRevision": "2977f1e4ada7f01038ac83fc2366f61896f35a1b",
+  "id": "20261223-realtime-speech",
+  "baseRevision": "c58cd3d90ae7c7ba7969211bac961dbc8ec1fca4",
   "services": [
-    "h5"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整知识图谱的 3D 渲染和全屏安全区底色，沿用现有资产、关系与接口。"
+      "reason": "仅增加实时语音 SDK 临时凭证签发，复用用户会话与 Redis；无数据库结构或数据变更。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "TENCENT_ASR_ENABLED",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": true
+      },
+      {
+        "key": "TENCENT_ASR_APP_ID",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "TENCENT_ASR_SECRET_ID",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "TENCENT_ASR_SECRET_KEY",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      ".env.host.example",
+      ".env.compose.local.example",
+      ".env.compose.cloud.example",
+      "compose.yaml",
+      "deploy/k8s/config/api.env.example",
+      "src/config/config.ts",
+      "src/config/speech.ts"
+    ],
+    "verifyFile": "scripts/release/changes/20261223-realtime-speech/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +78,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "3D 节点前后错开并移除球形亮边，2D 安全区与画布同色。保留原有手势、接口及 App 桥接协议。",
-    "steps": "以测试环境回执 51208635167 对应的 2977f1e4 为基准，CI 通过后仅更新 H5。核验健康、图谱资源、3D 旋转、视图切换与横竖屏安全区。",
-    "recovery": "异常时先核对实际 H5 镜像、发布回执和公网资源，按原流程恢复 H5 或提交前端修复。"
+    "impact": "新增受现有登录鉴权保护的 POST /api/v1/speech/credentials；不改变既有接口、任务和存储格式。仅 API 读取腾讯云配置。",
+    "steps": "以测试环境成功回执 c58cd3d9 为基准；私有配置准备并核验真实 STS 后，经 CI 与发布检查仅滚动 API，核对各角色镜像、健康与鉴权边界。",
+    "recovery": "先核对实际发布回执和 API 镜像；故障时按原发布流程恢复 API，保留数据库与其他角色，临时凭证最多 30 分钟过期。"
   },
   "smoke": "health"
 }

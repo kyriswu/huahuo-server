@@ -1,3 +1,7 @@
+## 腾讯云实时语音识别参照（2026-12-23）
+
+用户确认使用实时 SDK。本机 App `535fcb20` 的听写入口仍为 `speech_to_text`，未发现腾讯云代码；此次只读并记录文件哈希，未修改 App，不宣称真机接通。[参照与新接口](acceptance/tencent-realtime-speech.md#源码参照与调用链)
+
 ## 聊天回复沉淀
 
 本地 App 缺少聊天实现，已只读核对远端 `13333cd3`。保存按钮需要传递 HuoX 的 `chatSource`，历史按钮读取 `assetSave`。[App 调用与源码](acceptance/chat-history-management.md#app-接入)

@@ -1,3 +1,7 @@
+## 腾讯云 STS / 实时 ASR（2026-12-23）
+
+已实现官方 Node SDK 适配、最小实时识别权限及失效/限流控制，默认关闭。测试使用 STS 替身与隔离真实 PostgreSQL/Redis；未配置或调用真实腾讯云，不标记已接通。[配置与验证](acceptance/tencent-realtime-speech.md)
+
 ## 聊天回复沉淀
 
 Mastra 原生历史处理器已验证指定回复读取，不调用模型。完整 HuoX 历史中间件与 App 待联调。[Agent 接入](acceptance/chat-history-management.md#agent-接入)

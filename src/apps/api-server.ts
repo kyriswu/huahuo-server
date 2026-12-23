@@ -1,3 +1,7 @@
+import { TencentSpeechSts, type SpeechCredentialIssuer } from '../integrations/tencent-sts.js';
+import { SpeechCredentialCache, speechRedis } from '../modules/speech/cache.js';
+import { SpeechService } from '../modules/speech/service.js';
+import { registerSpeechRoutes } from '../modules/speech/routes.js';
 import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { registerTaskRoutes } from '../modules/tasks/routes.js';
 import { TaskService } from '../modules/tasks/service.js';
@@ -86,6 +90,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  jevFetch?: typeof fetch;
  verifyJevWorkload?: VerifyJevWorkload;
  verifyWorldWorkload?: VerifyWorldWorkload;
+ speechIssuer?: SpeechCredentialIssuer;
 }) {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
  if(options.config.worldSearchMtls && (!options.config.worldSearch || options.verifyWorldWorkload)) {
@@ -131,6 +136,16 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerAppEvents(app,pool,events,backgroundReads,options.config.appEventsMaxConnections);
  app.addHook('preClose', async () => { await events.close(); await eventPool.end(); });
  registerIdentityRoutes(app,identity,new WorkspaceService(pool,options.config.appTokenSecret!,resourceClaims));
+ const speech = options.config.speech;
+ const speechCache = speech && speechRedis(options.config);
+ if (speechCache) {
+  app.addHook('onReady', async () => { await speechCache.connect(); });
+  app.addHook('onClose', async () => { speechCache.disconnect(); });
+ }
+ registerSpeechRoutes(app, new SpeechService(pool, speech && speechCache
+  ? new SpeechCredentialCache(speechCache, speech, `${options.config.queuePrefix}:${options.config.appEnv}`,
+    options.speechIssuer ?? new TencentSpeechSts(speech), fields => app.log.info(fields, 'Speech credentials issued'))
+  : undefined));
  const billing=new BillingService(pool,options.config);
  if (options.config.billingMode !== 'disabled') registerBillingRoutes(app,billing);
  registerMembershipRoutes(app,pool,new RecorderMembershipRedemption(pool,options.config));

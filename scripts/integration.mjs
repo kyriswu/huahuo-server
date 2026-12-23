@@ -277,6 +277,8 @@ SQL
         '-t', 'Manticore|publishes incremental graph links|indexes imported documents for RAG|applies the default document parsing and outline policy|publishes shared file metadata only']
       : args.length === 1 && args[0] === '--jev'
       ? ['exec', 'vitest', 'run', 'tests/integration/jev.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude', '**/.local/**']
+      : args.length === 1 && args[0] === '--speech'
+      ? ['exec', 'vitest', 'run', 'tests/integration/speech.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude', '**/.local/**']
       : ragAcceptance ? ['exec','vitest','run','tests/integration/rag-acceptance.test.ts'] : group ? group.suite : ragDiff
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
       : voiceprintFixture || process.argv.includes('--voiceprint')
