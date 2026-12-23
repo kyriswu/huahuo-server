@@ -62,7 +62,7 @@ it.each([100,2001])('presents all %i points before loading the remaining relatio
   expect(model.partial).toBe(true);
   expect(model.nodes[0].degree).toBe(2);
   expect(model.detail.offsets[1]).toBe(1);
-  const before=structuredClone(model.nodes);
+  const before=globalThis.structuredClone(model.nodes);
   const complete=await new Promise(resolve=>completeFlatLayout(topology,model,resolve,async()=>full));
   expect(complete.detail.offsets[1]).toBe(2);
   expect(complete.ends).toEqual(full.ends);
