@@ -1,3 +1,7 @@
+## P11 外部世界采集 P0
+
+只读复核 App `535fcb2`，工作树干净。下节记录的首页文件及哈希未变，第 79 行仍为「今日推送」。本轮调整后台计划同步、采集 Worker 与索引写入，客户端请求和响应均未变。[对照测试](acceptance/external-world-collection-p0.md)
+
 ## P11 按二级主题采集
 
 只读核对 App `535fcb2`，工作树干净。`lib/features/home/presentation/cd_home_page.dart` 第 79 行的「今日推送」不管理后台采集配置。文件 SHA-256 为 `1ba1c32ebccaa83b86e803508658f6ace3b5b6f154b0cc83938afe3ced8ee639`。未修改 App。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)

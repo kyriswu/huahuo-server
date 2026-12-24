@@ -87,6 +87,23 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     return {work,id,run,offline,row,due,events};
   }
 
+  it('reads fresh block and chunk ranges only after INSERT and verifies both before publication',async()=>{
+    const a=await discover('正文。');
+    const blocks=vi.spyOn(writer,'readBlocks'), chunks=vi.spyOn(writer,'readChunks');
+    const insertBlocks=vi.spyOn(writer,'insertBlocks'), insertChunks=vi.spyOn(writer,'insertChunks');
+    try {
+      await a.run();
+      expect(blocks).toHaveBeenCalledTimes(1);
+      expect(insertBlocks).toHaveBeenCalledBefore(blocks);
+      await a.offline();
+      expect(chunks).toHaveBeenCalledTimes(1);
+      expect(insertChunks).toHaveBeenCalledBefore(chunks);
+      expect((await a.row()).next_action).toBe('idle');
+    } finally {
+      blocks.mockRestore(); chunks.mockRestore(); insertBlocks.mockRestore(); insertChunks.mockRestore();
+    }
+  });
+
   it('blocks a rewound build counter before inserting into the visible build',async()=>{
     const a=await discover();
     await a.run();

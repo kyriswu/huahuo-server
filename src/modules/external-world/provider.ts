@@ -8,12 +8,18 @@ import type { Lease } from './ledger.js';
 
 export { canonicalWorkUrl, WorldProviderError, type WorldItem, type WorldMaterial };
 
+interface WorldPage extends SearchResult {
+  // Only the originating worker holds the signed URLs. Never persist them in scan_state.
+  cacheSelected?(ids: readonly string[]): Promise<void>;
+}
+
 export interface WorldProvider {
   readonly platforms: readonly Platform[];
   readonly revision?: string;
   searchRevision?(platform:Platform, providers:unknown):string;
-  list(input: SearchInput, signal: AbortSignal, providers?:unknown): Promise<SearchResult>;
+  list(input: SearchInput, signal: AbortSignal, providers?:unknown): Promise<WorldPage>;
   detail(item: WorldItem, signal: AbortSignal, lease?: Lease): Promise<WorldMaterial>;
+  /** Remote providers guard each billable operation, including cache hits and retries. */
   readonly remote?: boolean;
 }
 
