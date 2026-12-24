@@ -40,7 +40,8 @@ async function list(pool: pg.Pool, query: AsrLogQuery): Promise<AsrLogPage> {
   const {rows} = await pool.query<AsrLog>(`
     SELECT l.task_id AS "taskId",l.user_id AS "userId",l.resource_id AS "resourceId",l.source_resource_id AS "sourceResourceId",
       l.asset_id AS "assetId",l.source_kind AS "sourceKind",
-      l.state,l.error_code AS "errorCode",l.trace_id AS "traceId",l.created_at AS "createdAt",l.accepted_at AS "acceptedAt",
+      l.state,l.error_code AS "errorCode",l.tianlai_error_code AS "tianlaiErrorCode",
+      l.trace_id AS "traceId",l.created_at AS "createdAt",l.accepted_at AS "acceptedAt",
       to_char(l.finished_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "finishedAt",
       l.audio_duration_ms::double precision AS "audioDurationMs",l.processing_ms::double precision AS "processingMs",
       l.elapsed_ms::double precision AS "elapsedMs",${millisecondsBetween('l.created_at','l.accepted_at')} AS "waitToAcceptedMs",

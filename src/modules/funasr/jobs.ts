@@ -4,7 +4,7 @@ import type pg from 'pg';
 import type { FunAsrWorkflowConfig } from '../../config/funasr.js';
 import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import { FunAsrError, type FunAsrClient, type FunAsrEvent } from '../../integrations/funasr/client.js';
-import { TianlaiClient, tianlaiMaxBytes, tianlaiUrl } from '../../integrations/funasr/tianlai.js';
+import { TianlaiClient, TianlaiError, tianlaiErrorCode, tianlaiMaxBytes, tianlaiUrl } from '../../integrations/funasr/tianlai.js';
 import type { AckCpuComputeConfig } from '../../integrations/funasr-compute/config.js';
 import type { FunAsrCompute } from '../../integrations/funasr-compute/index.js';
 import { readFunAsrCpuCapacity } from '../../integrations/funasr-compute/health.js';
@@ -196,7 +196,9 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   private async executeTianlai(a: Attempt, job: Awaited<ReturnType<FunAsrStore['forTask']>>) {
     const left = remaining(job.deadline_at!, job.database_now);
     // CreateRecTask has no idempotency key. An interrupted submission must never be sent again.
-    if (!this.tianlai || !left || (!job.remote_task_id && job.upload_attempts)) return this.fallbackToCompute(a, job);
+    if (!this.tianlai) return this.fallbackToCompute(a, job, 'TIANLAI_DISABLED');
+    if (!left) return this.fallbackToCompute(a, job, 'TIANLAI_TIMEOUT');
+    if (!job.remote_task_id && job.upload_attempts) return this.fallbackToCompute(a, job, 'TIANLAI_SUBMISSION_UNKNOWN');
     if (!job.remote_task_id) return this.submitTianlai(a, job);
     if (job.poll_wait_ms) return this.defer(a, Math.min(left, job.poll_wait_ms));
     let result;
@@ -205,13 +207,16 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       result = await this.tianlai.poll(job.remote_task_id, job.submission_id, elapsed);
     } catch (error) {
       if (a.signal?.aborted) return false;
-      if (error instanceof FunAsrError || (error instanceof Error && error.message.startsWith('TIANLAI_'))) {
-        return this.fallbackToCompute(a, job);
+      const errorCode = tianlaiErrorCode(error, 'TIANLAI_POLL_FAILED');
+      if (error instanceof FunAsrError) return this.fallbackToCompute(a, job, 'TIANLAI_INVALID_RESULT');
+      if (error instanceof TianlaiError || /^(AuthFailure|UnauthorizedOperation|InvalidParameter|InvalidParameterValue|MissingParameter)(\.|$)/u.test(errorCode)) {
+        return this.fallbackToCompute(a, job, errorCode);
       }
+      this.logger?.warn({ taskId: a.task.id, errorCode }, 'Tianlai poll failed');
       return this.deferPoll(a, job);
     }
     if (result === 'pending') return this.deferPoll(a, job);
-    if (result === 'failed') return this.fallbackToCompute(a, job);
+    if (result === 'failed') return this.fallbackToCompute(a, job, 'TIANLAI_TASK_FAILED');
     return this.saveResult(a, result);
   }
 
@@ -232,27 +237,29 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     if (prepared === 'cancelled') return this.finish(a, 'FUNASR_ASSET_SUPERSEDED', true);
     if (prepared === 'missing') return this.finish(a, 'FUNASR_RESOURCE_UNAVAILABLE');
     const size = Number(prepared.size_bytes);
-    if (!Number.isSafeInteger(size) || size <= 0 || size > tianlaiMaxBytes
-      || !/\.(wav|mp3|m4a|aac|amr|ogg|opus|flac)$/iu.test(prepared.file_name)) return this.fallbackToCompute(a, job);
+    if (!Number.isSafeInteger(size) || size <= 0 || size > tianlaiMaxBytes) {
+      return this.fallbackToCompute(a, job, 'TIANLAI_UNSUPPORTED_SIZE');
+    }
+    if (!/\.(wav|mp3|m4a|aac|amr|ogg|opus|flac)$/iu.test(prepared.file_name)) {
+      return this.fallbackToCompute(a, job, 'TIANLAI_UNSUPPORTED_FORMAT');
+    }
     let remoteId: string;
     try {
       const stream = await this.storage.read(prepared.object_key, undefined, prepared.object_version, a.signal);
       const audio = Buffer.alloc(size);
       let offset = 0;
       for await (const chunk of stream) {
-        if (offset + chunk.length > size) throw new Error('TIANLAI_AUDIO_SIZE_MISMATCH');
+        if (offset + chunk.length > size) throw new TianlaiError('TIANLAI_AUDIO_SIZE_MISMATCH');
         audio.set(chunk, offset);
         offset += chunk.length;
       }
-      if (offset !== size) throw new Error('TIANLAI_AUDIO_SIZE_MISMATCH');
+      if (offset !== size) throw new TianlaiError('TIANLAI_AUDIO_SIZE_MISMATCH');
       a.signal?.throwIfAborted();
       remoteId = await this.tianlai!.submit(audio, job.submission_id);
     } catch (error) {
       if (a.signal?.aborted) return false;
       if (sourceIsUnavailable(error)) return this.finish(a, 'FUNASR_ORIGINAL_AUDIO_UNAVAILABLE');
-      // Provider exceptions can include the signed request. Only log the local task ID.
-      this.logger?.warn({ taskId: a.task.id }, 'Tianlai submission failed');
-      return this.fallbackToCompute(a, job);
+      return this.fallbackToCompute(a, job, tianlaiErrorCode(error, 'TIANLAI_SUBMIT_FAILED'));
     }
     return this.defer(a, 1000, false, async tx => {
       await tx.query(`UPDATE funasr_jobs SET remote_task_id=$2,gpu_accepted_at=now(),
@@ -261,15 +268,16 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     });
   }
 
-  private async fallbackToCompute(a: Attempt, job: FunAsrJob) {
+  private async fallbackToCompute(a: Attempt, job: FunAsrJob, errorCode: string) {
     const result = await this.defer(a, 0, false, async (tx, current) => {
       if (current.event_id || current.submission_id !== job.submission_id || current.base_url !== tianlaiUrl) return;
       await tx.query(`UPDATE funasr_jobs SET submission_id=$2,base_url=NULL,remote_task_id=NULL,
         gpu_accepted_at=NULL,deadline_at=NULL,poll_at=NULL,poll_attempts=0,
         prior_upload_attempts=prior_upload_attempts+greatest(upload_attempts,1),upload_attempts=0,
-        gpu_waiting_at=now() WHERE task_id=$1`, [a.task.id, randomUUID()]);
+        gpu_waiting_at=now(),tianlai_error_code=$3 WHERE task_id=$1`, [a.task.id, randomUUID(), errorCode]);
       await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
     }, 'queued');
+    this.logger?.warn({ taskId: a.task.id, errorCode }, 'Tianlai fallback to compute pool');
     this.gpuPool?.wake();
     return result;
   }
@@ -570,6 +578,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
 
   private async deferPoll(a: Attempt, job: FunAsrJob) {
     const left = await this.remaining(job.deadline_at!);
+    if (!left && job.base_url === tianlaiUrl) return this.fallbackToCompute(a, job, 'TIANLAI_TIMEOUT');
     if (!left) return this.finish(a, 'FUNASR_TASK_TIMEOUT');
     const delay = Math.min(left, retryMs(job.poll_attempts));
     return this.defer(a, delay, false, async tx => {

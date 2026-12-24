@@ -1303,7 +1303,11 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.waitForIdleRelease();
   }, 20_000);
 
-  it.each(['success', 'failed', 'uncertain'])('routes assets to Tianlai and settles once (%s)', async mode => {
+  it.each([
+    ['success', null], ['failed', 'TIANLAI_TASK_FAILED'], ['uncertain', 'TIANLAI_SUBMIT_FAILED'],
+    ['limited', 'RequestLimitExceeded'], ['timeout', 'TIANLAI_TIMEOUT'], ['invalid', 'TIANLAI_INVALID_STATUS'],
+    ['denied', 'AuthFailure.UnauthorizedOperation'],
+  ])('routes assets to Tianlai and settles once (%s)', async (mode, expectedCode) => {
     const provider = await fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0');
     const start = vi.fn(async () => {});
     const gpu: FunAsrCompute = {
@@ -1315,6 +1319,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const poll = vi.spyOn(asr.v20190614.Client.prototype, 'DescribeTaskStatus');
     cleanup.push(async () => { submit.mockRestore(); poll.mockRestore(); });
     if (mode === 'uncertain') submit.mockRejectedValue(new Error('unknown response'));
+    if (mode === 'limited') submit.mockRejectedValue(Object.assign(new Error('private request data'), { code: 'RequestLimitExceeded' }));
     poll.mockResolvedValueOnce({ Data: { Status: 1 }, RequestId: 'test' }).mockResolvedValue({
       Data: mode === 'failed' ? { Status: 3 } : { Status: 2, AudioDuration: 15,
         Result: '说话人编号和时间戳', ResultDetail: [
@@ -1330,13 +1335,19 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     }, { timeout: 12_000 });
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({ EngineModelType: '16k_zh_en_meeting',
       SpeakerDiarization: 1, HotwordList: '花火|5', Data: audio.toString('base64') }));
-    if (mode !== 'uncertain') {
+    if (mode !== 'uncertain' && mode !== 'limited') {
       await scenario.restartWorker();
       await vi.waitFor(async () => {
         await scenario.dispatchIfDue();
         expect(poll).toHaveBeenCalledWith({ TaskId: 42 });
       }, { timeout: 10_000 });
       await scenario.makeDue();
+      if (mode === 'invalid') poll.mockResolvedValue({ Data: {}, RequestId: 'test' });
+      if (mode === 'denied') poll.mockRejectedValue(Object.assign(new Error('private request data'), { code: expectedCode }));
+      if (mode === 'timeout') poll.mockImplementation(async () => {
+        await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
+        return { Data: { Status: 1 }, RequestId: 'test' };
+      });
     }
     if (mode === 'success') {
       await vi.waitFor(async () => {
@@ -1360,6 +1371,8 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       await scenario.finish();
     }
     expect(submit).toHaveBeenCalledOnce();
+    expect((await root.query('SELECT state,error_code,tianlai_error_code FROM asr_transcription_logs WHERE task_id=$1',
+      [scenario.taskId])).rows).toEqual([{ state: 'succeeded', error_code: null, tianlai_error_code: expectedCode }]);
     expect((await root.query('SELECT id FROM task_results WHERE task_id=$1', [scenario.taskId])).rows).toHaveLength(1);
   }, 45_000);
 
@@ -1423,7 +1436,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(failed.statusCode,failed.body).toBe(200);
     expect(failed.json().data.items).toMatchObject([{taskId:scenario.taskId,userId:scenario.userId,
       resourceId:scenario.resourceId,state:'failed',computeDevice:'cuda:0',computeQos:'best-effort',processingMs:null,
-      acceptedAt:expect.any(String),errorCode:'FUNASR_TRANSCRIPTION_FAILED'}]);
+      acceptedAt:expect.any(String),errorCode:'FUNASR_TRANSCRIPTION_FAILED',tianlaiErrorCode:null}]);
     expect((await admin.inject({url:resourceFilter+'&state=succeeded',headers})).json().data.items).toEqual([]);
 
     const range = new URLSearchParams({from:startup.readyAt.toISOString(),limit:'1'});

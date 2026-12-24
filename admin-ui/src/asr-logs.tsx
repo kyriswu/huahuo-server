@@ -156,7 +156,9 @@ function LogDetail({item,onClose}: {item:AsrLog;onClose:()=>void}) {
     {label:'算力分配 ID',children:code(item.allocationId)},{label:'提交次数',children:item.uploadAttempts},
     {label:'丢失后恢复',children:item.recovered ? '是' : '否'},
     {label:'结果交付',children:item.delivery==='callback' ? '回调' : item.delivery==='poll' ? '补查' : '—'},
-    {label:'错误码',children:item.errorCode ?? '—'},{label:'追踪 ID',children:code(item.traceId)},
+    {label:'错误码',children:item.errorCode ?? '—'},
+    ...(item.tianlaiErrorCode ? [{label:'天籁回退原因',children:code(item.tianlaiErrorCode)}] : []),
+    {label:'追踪 ID',children:code(item.traceId)},
   ];
   return <Drawer title="转写详情" open onClose={onClose} size="min(640px, 100vw)">
     <Descriptions className="log-detail-fields" column={1} size="small" items={fields.map(field=>({...field,key:field.label}))} />

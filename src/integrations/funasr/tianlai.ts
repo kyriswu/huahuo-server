@@ -7,9 +7,19 @@ import { parseTranscript, type FunAsrEvent } from './client.js';
 export const tianlaiUrl = 'https://asr.tencentcloudapi.com';
 export const tianlaiMaxBytes = 5_000_000;
 export const tianlaiTimeoutMs = 60_000;
+export class TianlaiError extends Error {
+  constructor(readonly code: string) { super(code); }
+}
 const model = '16k_zh_en_meeting';
 type Client = InstanceType<typeof asr.v20190614.Client>;
 type Result = NonNullable<Awaited<ReturnType<Client['DescribeTaskStatus']>>['Data']>;
+
+// The SDK can include the signed request in its message. Only accept structured codes.
+export function tianlaiErrorCode(error: unknown, fallback: string) {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.length <= 100 && /^[A-Za-z][A-Za-z0-9_.]*$/u.test(code)
+    ? code : fallback;
+}
 
 export function tianlaiResult(data: Result, remoteId: string, submissionId: string, elapsedSeconds: number): FunAsrEvent {
   const segments = (data.ResultDetail ?? []).map(sentence => ({
@@ -17,7 +27,7 @@ export function tianlaiResult(data: Result, remoteId: string, submissionId: stri
     speaker_id: sentence.SpeakerId == null ? null : String(sentence.SpeakerId),
   }));
   if ((!segments.length && data.Result?.trim() !== '') || segments.some(s => s.speaker_id === null || !s.text?.trim())) {
-    throw new Error('TIANLAI_INCOMPLETE_RESULT');
+    throw new TianlaiError('TIANLAI_INCOMPLETE_RESULT');
   }
   // Result can include line prefixes with the speaker and timestamps. Use the actual sentences for the asset.
   const text = segments.map(s => s.text).join('\n');
@@ -44,17 +54,18 @@ export class TianlaiClient {
       ...(this.config.hotwords && { HotwordList: this.config.hotwords }),
     });
     const id = response.Data?.TaskId;
-    if (!id || !Number.isSafeInteger(id) || id < 0) throw new Error('TIANLAI_INVALID_TASK_ID');
+    if (!id || !Number.isSafeInteger(id) || id < 0) throw new TianlaiError('TIANLAI_INVALID_TASK_ID');
     // Tencent task IDs can repeat on different days. Keep the local submission unique.
     return 'tianlai_' + id + '_' + submissionId.replaceAll('-', '');
   }
 
   async poll(remoteId: string, submissionId: string, elapsedSeconds: number): Promise<'pending' | 'failed' | FunAsrEvent> {
     const id = /^tianlai_(\d+)_[0-9a-f]{32}$/u.exec(remoteId)?.[1];
-    if (!id || !Number.isSafeInteger(Number(id))) throw new Error('TIANLAI_INVALID_TASK_ID');
+    if (!id || !Number.isSafeInteger(Number(id))) throw new TianlaiError('TIANLAI_INVALID_TASK_ID');
     const { Data } = await this.client.DescribeTaskStatus({ TaskId: Number(id) });
     if (Data?.Status === 0 || Data?.Status === 1) return 'pending';
-    if (Data?.Status !== 2) return 'failed';
+    if (Data?.Status === 3) return 'failed';
+    if (Data?.Status !== 2) throw new TianlaiError('TIANLAI_INVALID_STATUS');
     return tianlaiResult(Data, remoteId, submissionId, elapsedSeconds);
   }
 }
