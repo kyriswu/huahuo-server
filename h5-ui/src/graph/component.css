@@ -398,6 +398,7 @@
 #atlas #drawer-source { margin: 4px 0 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   color: var(--muted); font-size: 13px; }
 #atlas #drawer-close { position: absolute; right: 10px; top: 10px; }
+#atlas.touch #drawer-close:focus-visible { outline: none; }
 #atlas #drawer-list { overflow: auto; overscroll-behavior: contain; min-height: 70px; padding: 0 20px 12px; }
 #atlas #drawer-more, #atlas #drawer-retry { width: 100%; font-size: 14px; color: var(--highlight); }
 #atlas #drawer-status { text-align: center; color: var(--muted); }
