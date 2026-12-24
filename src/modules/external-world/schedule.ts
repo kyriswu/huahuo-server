@@ -1,7 +1,6 @@
 import type pg from 'pg';
 import { digest } from '../../lib/crypto.js';
-import { platforms } from '../collection-config/plan.js';
-import { syncWorldSources } from './discovery.js';
+import { scheduledWorldSources } from './discovery.js';
 
 export type WorldWake = {sourceKey:string} | {articleId:string};
 export function wakeId(job:WorldWake) {
@@ -38,7 +37,7 @@ export async function scheduleWorld(pool:pg.Pool, collect:boolean,
     ORDER BY (next_action='revoke') DESC, due_at,article_id LIMIT $1`,[articleLimit]);
   if (maintenance.rows.length) await publish(maintenance.rows.map(row=>({articleId:row.article_id})),false);
 
-  let sources = collect ? await syncWorldSources(pool,platforms,remote ? remotePages : 20) : [];
+  let sources = collect ? await scheduledWorldSources(pool,remote ? remotePages : 20) : [];
   if (remote && sources.length) sources = sources.slice(0,await remoteCapacity(pool));
   const items = await pool.query<{article_id:string}>(`SELECT article_id FROM world_ingest_items i
     WHERE next_action IN ('fetch','save','reconcile') AND ${due}
