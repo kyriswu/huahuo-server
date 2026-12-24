@@ -1,61 +1,70 @@
 {
   "version": 1,
-  "id": "20261224-world-tags",
-  "baseRevision": "b4c9a2682fefeffbb8353ff1ae7650b0284d6175",
+  "id": "20261224-tianlai-asr",
+  "baseRevision": "6983e18090ba779bfc3868ca4e0d5a87eae0dd70",
   "services": [
     "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0083_news_tagging.sql",
-      "0084_news_tagging_batches.sql",
-      "0085_news_tagging_ready.sql",
-      "0086_collection_second_level.sql"
-    ],
-    "preflightSql": "scripts/release/changes/20261224-world-tags/preflight-db.sql",
-    "verifySql": "scripts/release/changes/20261224-world-tags/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/migration-upgrade.test.ts",
-      "caseName": "append-only upgrades with real isolated PostgreSQL preserves legacy discovery writes and event reads after the tagging upgrade"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "建立独立打标表及单例游标，保留停用的批次结构。只合并小型采集选题表，按平台及二级主题取最大有效配额。测试库已有 961 个标签、选题 0 行，写库前复核停采与空选题，历史原文和标签字典不做回填。"
+      "mode": "none",
+      "reason": "沿用现有转写任务、远端回执和日志字段。"
     }
   },
   "configuration": {
     "mode": "candidate",
     "changes": [
       {
-        "key": "WORLD_ENABLED",
-        "operation": "change",
+        "key": "TENCENT_TIANLAI_ENABLED",
+        "operation": "add",
         "roles": [
-          "worker",
-          "scheduler"
+          "worker"
         ],
         "required": true,
         "hasDefault": true
       },
       {
-        "key": "WORLD_REMOTE_ENABLED",
-        "operation": "change",
+        "key": "TENCENT_TIANLAI_SECRET_ID",
+        "operation": "add",
         "roles": [
-          "worker",
-          "scheduler"
+          "worker"
         ],
         "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "TENCENT_TIANLAI_SECRET_KEY",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "TENCENT_TIANLAI_HOTWORDS",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
         "hasDefault": true
       }
     ],
     "reviewedFiles": [
       ".env.example",
-      "src/config/config.ts",
-      "src/config/jev.ts"
+      ".env.host.example",
+      ".env.compose.local.example",
+      ".env.compose.cloud.example",
+      "compose.yaml",
+      "deploy/k8s/config/worker.env.example",
+      "src/config/funasr.ts",
+      "src/config/tianlai.ts"
     ],
-    "verifyFile": "scripts/release/changes/20261224-world-tags/verify-config.mjs"
+    "verifyFile": "scripts/release/changes/20261224-tianlai-asr/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -70,9 +79,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "后台与调度改用二级主题，正文就绪后由维护队列 Worker 按三级目录打标。修复重复采集、撤回、索引和证据回读。保持客户端契约和任务载荷。已在测试 Manticore 补建外部世界三表并核验权限。测试库未启用计划且无旧选题和在途采集。",
-    "steps": "核对 Manticore 三表和授权，在 Worker、Scheduler 角色配置启用外部世界及远程采集。写库前核对实际 ENV、停采、空选题与无在途任务，迁移 0083 到 0086。依次滚动 Worker、Scheduler、API、Admin，做认证冒烟。保持后台计划关闭，管理员自行设置北京时间、二级主题、配额和总开关。",
-    "recovery": "失败时保持后台停采，核对已应用迁移、游标、实际镜像及两个角色的开关。必要时按原配置恢复两个服务开关并重新验证。不更改凭据或迁移账本。保存二级主题之后不得回退旧后台，须向前修复。"
+    "impact": "Worker 优先分配就绪实例，按待处理音频量估算 GPU 启动成本，符合条件的剩余音频资产由腾讯天籁兜底。Admin 显示算力来源。",
+    "steps": "预置测试 Worker 专用配置并校验现有腾讯云凭据授权，依次更新 Worker、Admin，用公开短录音核对结果和日志。",
+    "recovery": "关闭天籁开关并核对在途任务已完成或回退，再按测试发布流程恢复前一版本。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }

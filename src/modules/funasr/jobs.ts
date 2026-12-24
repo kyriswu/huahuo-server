@@ -4,6 +4,7 @@ import type pg from 'pg';
 import type { FunAsrWorkflowConfig } from '../../config/funasr.js';
 import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import { FunAsrError, type FunAsrClient, type FunAsrEvent } from '../../integrations/funasr/client.js';
+import { TianlaiClient, tianlaiMaxBytes, tianlaiUrl } from '../../integrations/funasr/tianlai.js';
 import type { AckCpuComputeConfig } from '../../integrations/funasr-compute/config.js';
 import type { FunAsrCompute } from '../../integrations/funasr-compute/index.js';
 import { readFunAsrCpuCapacity } from '../../integrations/funasr-compute/health.js';
@@ -41,6 +42,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   private readonly allocations?: FunAsrAllocations;
   private readonly ack?: AckCapacity;
   private readonly gpuPool?: AcsFunAsrPool;
+  private readonly tianlai?: TianlaiClient;
 
   constructor(private readonly pool: pg.Pool, private readonly config: Settings,
     private readonly capacity: Capacity, private readonly client: FunAsrClient,
@@ -51,7 +53,9 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     else if (config.compute.provider !== 'ack-cpu') {
       this.allocations = new FunAsrAllocations(pool, capacity.compute, config.compute.provider, config.idleMs);
       if (config.compute.provider === 'acs' && config.maxComputePods !== undefined) {
+        if (config.tianlai) this.tianlai = new TianlaiClient(config.tianlai);
         this.gpuPool = new AcsFunAsrPool(pool, capacity.compute, {
+          tianlai: Boolean(this.tianlai),
           inventory: config.compute.options, maxPods: config.maxComputePods, idleMs: config.idleMs, waitMs: config.computeWaitMs,
           taskTimeoutMs: config.taskTimeoutMs, ack: capacity.ackFallback,
         }, logger, capacity.gpuCache);
@@ -120,6 +124,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     if (!prepared) return false;
     const { job, eligible, cpuOnly, needsAudioTrack, age, cancelled, submissionUnknown } = prepared;
     if (job.event_id) return job.finished_at ? this.finish(a) : this.settle(a, job);
+    if (job.base_url === tianlaiUrl) {
+      if (cancelled) return this.finish(a, 'FUNASR_ASSET_SUPERSEDED', true);
+      return this.executeTianlai(a, job);
+    }
     if (!job.base_url) {
       if (cancelled || !eligible) return this.finish(a, 'FUNASR_ASSET_SUPERSEDED', true);
       if (needsAudioTrack) {
@@ -183,6 +191,87 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     // Both the delivery and the poll are scheduled on the database clock.
     const wait = Math.min(left, job.poll_wait_ms);
     return wait ? this.defer(a, wait) : this.poll(a, job);
+  }
+
+  private async executeTianlai(a: Attempt, job: Awaited<ReturnType<FunAsrStore['forTask']>>) {
+    const left = remaining(job.deadline_at!, job.database_now);
+    // CreateRecTask has no idempotency key. An interrupted submission must never be sent again.
+    if (!this.tianlai || !left || (!job.remote_task_id && job.upload_attempts)) return this.fallbackToCompute(a, job);
+    if (!job.remote_task_id) return this.submitTianlai(a, job);
+    if (job.poll_wait_ms) return this.defer(a, Math.min(left, job.poll_wait_ms));
+    let result;
+    try {
+      const elapsed = Math.max(0, job.database_now.getTime() - job.gpu_accepted_at!.getTime()) / 1000;
+      result = await this.tianlai.poll(job.remote_task_id, job.submission_id, elapsed);
+    } catch (error) {
+      if (a.signal?.aborted) return false;
+      if (error instanceof FunAsrError || (error instanceof Error && error.message.startsWith('TIANLAI_'))) {
+        return this.fallbackToCompute(a, job);
+      }
+      return this.deferPoll(a, job);
+    }
+    if (result === 'pending') return this.deferPoll(a, job);
+    if (result === 'failed') return this.fallbackToCompute(a, job);
+    return this.saveResult(a, result);
+  }
+
+  private async submitTianlai(a: Attempt, job: FunAsrJob) {
+    const prepared = await transaction(this.pool, async tx => {
+      const task = await lockOwnedAttemptTx(tx, a);
+      if (!task) return;
+      const current = await this.store.forTask(tx, task.id);
+      if (task.cancel_requested_at || !await this.store.isCurrent(tx, task.user_id!, current)) return 'cancelled';
+      const resource = await this.store.audioSource(tx, task.user_id!, current, this.storageDriver, this.storageBucket);
+      if (!resource) return 'missing';
+      if (current.upload_attempts || current.base_url !== tianlaiUrl || current.event_id) return;
+      await tx.query('UPDATE funasr_jobs SET upload_attempts=1 WHERE task_id=$1', [task.id]);
+      await tx.query("UPDATE tasks SET external_state='unknown' WHERE id=$1", [task.id]);
+      return resource;
+    });
+    if (!prepared) return false;
+    if (prepared === 'cancelled') return this.finish(a, 'FUNASR_ASSET_SUPERSEDED', true);
+    if (prepared === 'missing') return this.finish(a, 'FUNASR_RESOURCE_UNAVAILABLE');
+    const size = Number(prepared.size_bytes);
+    if (!Number.isSafeInteger(size) || size <= 0 || size > tianlaiMaxBytes
+      || !/\.(wav|mp3|m4a|aac|amr|ogg|opus|flac)$/iu.test(prepared.file_name)) return this.fallbackToCompute(a, job);
+    let remoteId: string;
+    try {
+      const stream = await this.storage.read(prepared.object_key, undefined, prepared.object_version, a.signal);
+      const audio = Buffer.alloc(size);
+      let offset = 0;
+      for await (const chunk of stream) {
+        if (offset + chunk.length > size) throw new Error('TIANLAI_AUDIO_SIZE_MISMATCH');
+        audio.set(chunk, offset);
+        offset += chunk.length;
+      }
+      if (offset !== size) throw new Error('TIANLAI_AUDIO_SIZE_MISMATCH');
+      a.signal?.throwIfAborted();
+      remoteId = await this.tianlai!.submit(audio, job.submission_id);
+    } catch (error) {
+      if (a.signal?.aborted) return false;
+      if (sourceIsUnavailable(error)) return this.finish(a, 'FUNASR_ORIGINAL_AUDIO_UNAVAILABLE');
+      // Provider exceptions can include the signed request. Only log the local task ID.
+      this.logger?.warn({ taskId: a.task.id }, 'Tianlai submission failed');
+      return this.fallbackToCompute(a, job);
+    }
+    return this.defer(a, 1000, false, async tx => {
+      await tx.query(`UPDATE funasr_jobs SET remote_task_id=$2,gpu_accepted_at=now(),
+        poll_at=now()+interval '1 second' WHERE task_id=$1`, [a.task.id, remoteId]);
+      await tx.query("UPDATE tasks SET external_state='submitted' WHERE id=$1", [a.task.id]);
+    });
+  }
+
+  private async fallbackToCompute(a: Attempt, job: FunAsrJob) {
+    const result = await this.defer(a, 0, false, async (tx, current) => {
+      if (current.event_id || current.submission_id !== job.submission_id || current.base_url !== tianlaiUrl) return;
+      await tx.query(`UPDATE funasr_jobs SET submission_id=$2,base_url=NULL,remote_task_id=NULL,
+        gpu_accepted_at=NULL,deadline_at=NULL,poll_at=NULL,poll_attempts=0,
+        prior_upload_attempts=prior_upload_attempts+greatest(upload_attempts,1),upload_attempts=0,
+        gpu_waiting_at=now() WHERE task_id=$1`, [a.task.id, randomUUID()]);
+      await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
+    }, 'queued');
+    this.gpuPool?.wake();
+    return result;
   }
 
   private async waitForCompute(a: Attempt, delay: number) {
@@ -436,7 +525,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       if (!await this.cpuReady(job.base_url!, a.signal)) return this.deferPoll(a, job);
       return this.handleLostTask(a, job);
     }
-    const receipt: FunAsrEvent = result.event;
+    return this.saveResult(a, result.event);
+  }
+
+  private async saveResult(a: Attempt, receipt: FunAsrEvent) {
     const saved = await transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx, a);
       if (!task) return;
@@ -488,7 +580,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
 
   private async settle(a: Attempt, job: FunAsrJob) {
     // HTTP pull never consumes on read. ACK only after the receipt transaction has committed.
-    if (job.ack_pool_key || job.delivery === 'poll') {
+    if (job.base_url !== tianlaiUrl && (job.ack_pool_key || job.delivery === 'poll')) {
       try {
         if (!await this.originalEndpoint(job, a.signal)) {
           if (job.allocation_id && 'compute' in this.capacity &&

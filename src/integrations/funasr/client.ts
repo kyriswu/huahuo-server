@@ -154,6 +154,10 @@ function parseEvent(value: unknown): FunAsrEvent {
     return { eventId, taskId, status, result: null, error: { code, message } };
   }
   if (status !== 'succeeded' || event !== 'task.succeeded' || error !== null) return invalidEvent();
+  return { eventId, taskId, status, error: null, result: parseTranscript(result) };
+}
+
+export function parseTranscript(result: unknown): FunAsrTranscript {
   const { text, duration_seconds: durationSeconds, processing_seconds: processingSeconds,
     segments, language, speakers } = object(result);
   if (!validText(text) || !nonnegative(durationSeconds) || !nonnegative(processingSeconds) || !Array.isArray(segments)) {
@@ -161,10 +165,10 @@ function parseEvent(value: unknown): FunAsrEvent {
   }
   const parsedSegments = segments.map(parseSegment);
   const languageTag = parseLanguage(language);
-  return { eventId, taskId, status, error: null, result: {
+  return {
     text, durationSeconds, processingSeconds, segments: parsedSegments,
     ...(languageTag ? { language: languageTag } : {}), speakers: parseSpeakers(parsedSegments, speakers),
-  } };
+  };
 }
 
 /** Authenticate the exact provider UTF-8 bytes before parsing the event. */

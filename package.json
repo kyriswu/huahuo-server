@@ -98,6 +98,7 @@
     "pdfjs-dist": "6.5.438",
     "pg": "8.16.3",
     "proxy-from-env": "2.1.0",
+    "tencentcloud-sdk-nodejs-asr": "4.1.365",
     "tencentcloud-sdk-nodejs-sts": "4.1.100",
     "undici": "8.14.1",
     "ws": "8.23.4",
