@@ -696,9 +696,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True, help="Explicit test cluster kubeconfig context")
     parser.add_argument("--image", required=True, help="Image pinned by sha256 digest")
-    parser.add_argument("--services", nargs="+", choices=("api-server", "worker", "scheduler", "admin", "h5"),
+    parser.add_argument("--services", nargs="+", choices=("api-server", "worker", "scheduler", "admin", "h5", "web"),
                         help=("Reviewed services to update with --rollout-existing. "
-                              "Omit to select all backend roles. H5 is released by the caller."))
+                              "Omit to select all backend roles. static web services are released by the caller."))
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh test database")
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")

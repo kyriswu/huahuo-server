@@ -1,3 +1,7 @@
+## Web 与桌面端本地联调
+
+同仓新增 `web-ui/`、`electron/` 和可选的 `huahuo-web` 服务。Electron 仅打开花火网页。已在 macOS 验证浏览器与桌面端显示相同内容、同步刷新和关窗退出。现有 H5 与客户端 API 保持不变。业务接入、Windows 实机验证和上线发布待完成。[开发与验证范围](web.md)
+
 ## P14 后台用户列表录音卡 SN
 
 用户列表直接查询 `recorder_bindings` 展示当前绑定的全部录音卡 SN。测试环境运行账号已有查询权限，无新增迁移，发布范围仅 Admin。[验收记录](acceptance/admin-users.md#录音卡-sn2026-12-23)

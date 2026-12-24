@@ -35,7 +35,7 @@ describe('reviewed release plan', () => {
   });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
-  it.each(['admin', 'h5'] as const)('requires %s for an unshipped page change from an earlier commit', async role => {
+  it.each(['admin', 'h5', 'web'] as const)('requires %s for an unshipped page change from an earlier commit', async role => {
     await put(role + '-ui/src/main.ts', 'export const title = "new";');
     commit();
     plan.services = ['worker'];
