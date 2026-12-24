@@ -1,0 +1,58 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>花火 · App 持续成本清单</title>
+<link rel="stylesheet" href="/src/costs/page.css"></head><body>
+<header><div class="shell bar"><div class="logo"><img src="/src/demo-logo.png" alt="">无限花火</div>
+<nav aria-label="成本核对"><button data-tab="list" aria-selected="true">消耗清单</button><button data-tab="agents">智能体</button><button data-tab="twin">数字孪生</button><button data-tab="price">单价与依据</button><button data-tab="calc">金额试算</button></nav><button class="outline push" id="export">导出清单 ↓</button></div></header>
+<main class="shell">
+<div class="hero"><div><p class="eyebrow">会员方案研究　/　2026.12.24</p><h1>App 持续成本清单</h1><p class="muted">按用户操作和后台任务逐项核对。同一笔调用只算一次，暂不决定用户怎么付费。</p></div><div class="progress"><div class="flex"><span>已核对</span><b id="count"></b></div><div class="track"><div id="fill"></div></div></div></div>
+<section id="list">
+<div class="metrics">
+<button class="metric" data-calc="0"><span class="flex">AI 对话 · 一问一答 <span>↗</span></span><strong>¥0.02 / 轮</strong><small>普通对话暂定预算 · 含后台摘要</small></button>
+<button class="metric" data-calc="5"><span class="flex">一小时音频 ＋ 一份纲要 <span>↗</span></span><strong>¥0.34</strong><small>暂定预算 · 转写 0.30 ＋ 纲要 0.04</small></button>
+<button class="metric" data-calc="6"><span class="flex">一次完整深度定位 <span>↗</span></span><strong>约 ¥0.81 – 1.63</strong><small>假设 20 轮 · 输入缓存命中 50%</small></button>
+<button class="metric" data-calc="2"><span class="flex">解析 24 页混合 PDF <span>↗</span></span><strong>约 ¥0.0131</strong><small>Docling 满载 · 仅解析算力</small></button>
+<button class="metric" data-calc="7"><span class="flex">10 分钟抖音 · 直取详情 <span>↗</span></span><strong>¥0.19 或 0.097</strong><small>JustOneAPI 或 TikHub · 含转写及纲要</small></button>
+<button class="metric" data-calc="8"><span class="flex">每 GB 云空间 · 30 天 <span>↗</span></span><strong>约 ¥0.15</strong><small>同城冗余 · 仅存储参考价</small></button>
+<button class="metric" data-calc="9"><span class="flex">正文向量化 · 1 万 Token <span>↗</span></span><strong>¥0.00125</strong><small>按量调用 · 数据库运行费另计</small></button>
+<button class="metric" data-calc="10"><span class="flex">数据库和检索服务 <span>↗</span></span><strong>按月分摊</strong><small>Milvus、Manticore、关系库与缓存</small></button>
+</div>
+<div class="opt"><input type="search" id="search" placeholder="查找功能、服务或消耗" aria-label="搜索消耗清单"><select id="mode" aria-label="触发方式"><option value="">全部触发方式</option><option>主动</option><option>按需</option><option>自动</option><option>共享</option></select><select id="status" aria-label="证据范围"><option value="">全部依据</option><option>代码</option><option>需求</option><option>条件</option></select><label><input type="checkbox" id="pending">仅待核对</label><span class="push muted" id="shown" aria-live="polite"></span></div>
+<div class="layout"><aside id="side"></aside><div id="rows" class="panel"></div></div>
+</section>
+<section id="twin" hidden><div class="sheet"><h2>数字孪生 · 三项内部成本</h2><p>金额留空表示尚未核算。可在本机填入每项单价并导出清单。这里的记录不改变会员权限或扣分。</p>
+<div class="held" id="twinState" aria-live="polite"></div>
+<div id="twinInputs"></div>
+<p class="twinInfo">已有定位保存与授权语言风格读取。测试分支尚未找到五类本人信息的首次蒸馏、增量处理或创作时自动查取的完整路径。三项分别保留，已有的转写、文件解析和创作费用不重复计入。</p><div id="twinEvidence"></div></div></section>
+<section id="agents" hidden>
+<div class="sheet"><h2>从第一句话到交稿，一条内容花多少</h2>
+<p>内部预算按每条作品的完成方式选一项。下方模型估算用于对照，变化不影响暂定预算。默认无缓存、分批读取，未加额外检索和改稿。</p>
+<div class="fields"><label class="field">读取创作方法<select id="flowRead"><option value="group">每批最多 3 份</option><option value="serial">每次只读 1 份</option></select></label><label class="field">输入缓存命中率<select id="agentCache"><option value="0">0%</option><option value="25">25%</option><option value="50">50%</option><option value="75">75%</option><option value="90">90%</option></select></label></div>
+<div class="flowgrid" id="flowCards" aria-live="polite"></div>
+<p class="muted">数字是每条作品的空闲至高峰费用。一次成稿假设内部择优后交一稿，另预留 12,000 个思考 Token。分步会带上前文，按 48 个开头每个 100 Token、每轮另预留 1,000 个思考 Token 估算。实际任务可能更短或有更多修改。</p>
+<details class="flowextra"><summary>试算额外读取素材或风格的模型费</summary>
+<p>只加本次额外用量。指定材料可直接读，主助手也能按需查获准的资产。创作智能体只接收转交的材料，IP 人设和获客引流可以读已授权的语言偏好。当前未见每轮自动读完整数字孪生。</p>
+<div class="fields" id="extraFees">
+<label class="field">额外材料 Token<input id="moreSize" type="number" value="0" min="0" max="10000000" step="1" required></label>
+<label class="field">带入模型的次数<input id="moreReads" type="number" value="1" min="0" max="10000" step="1" required></label>
+<label class="field">额外计费输出 Token<input id="moreOut" type="number" value="0" min="0" max="10000000" step="1" required></label>
+<label class="field">向量查询加重排次数<input id="moreRag" type="number" value="0" min="0" max="10000" step="1" required></label></div>
+<div class="asrbar"><button id="addAssetCase">试试 5,000 Token 带入 10 次，检索 1 次</button><button id="clearAssetCase">清除额外用量</button></div>
+<p class="muted">每次检索按问题 100 Token、候选重排 1 万 Token，共 0.0050125 元。直接读取和普通文档关键词检索填 0 次。数字孪生单价另行预留。下方单轮表不加这笔试算。</p><div id="assetEvidence"></div></details><div class="guide" id="extraTotal"></div></div>
+<div class="sheet"><h2>8 个会员创作智能体 · 单轮对比</h2>
+<p>普通对话暂按 <b>0.02 元 / 轮</b>。创作委派的估算已经包含主助手和摘要，不再加一次普通对话。点击名称可查看每一步。</p>
+<div class="fields"><label class="field">本轮处理方式<select id="agentMode"><option value="group">各自任务 · 分批读取</option><option value="fixture">同条件短任务</option><option value="serial">各自任务 · 逐份读取</option></select></label><label class="field">输入缓存命中率<select id="copyHit"></select></label></div>
+<div class="guide" id="agentNote"></div>
+<div class="ascroll"><table class="breakdown"><thead><tr><th>任务与假设</th><th>空闲 / 元</th><th>高峰 / 元</th><th class="usage">模型请求</th><th class="usage">输入 Token</th><th class="usage">输出 Token</th></tr></thead><tbody id="agentRows" aria-live="polite"></tbody></table></div>
+<p class="muted">按会员权益的八项测算。深度定位有独立入口，本表仅计首次访谈，短任务对比只含其余七项。<button data-calc="6" class="outline">看完整定位费用</button></p></div>
+<div class="sheet"><h2>为什么一轮会调用多次模型</h2><p>主助手把问题交给一个智能体。智能体每次读完方法文件，都可能把前文带回模型。主助手接收子稿后用标记交付，再生成一次会话摘要。深度定位按独立会话的首次访谈计算。</p><p>按 DeepSeek Flash 每百万 Token 计，未命中输入空闲 1 元、高峰 2 元，命中为 0.02 和 0.04 元，输出含思考为 4 和 8 元。独立联网每次成功请求 0.005 元。视频按已有文字稿估算，抽帧、转写和视觉输入另计。</p><p class="muted">用真实方法文件和提示词离线计数。资料选择、读取顺序、工具开销、回复长度和思考量均是假设。分步示例包含本次创作的历史。未计创作前的其他会话、重试或固定支出，不能当作线上平均值或上限。</p><div id="agentLinks"></div></div></section>
+<section id="price" hidden></section>
+<section id="calc" hidden><div class="sheet"><h2>成本试算</h2><div class="tabs" id="tabs"></div><div class="calc"><div id="inputs"></div><div class="result" id="result" aria-live="polite"></div></div></div><div class="sheet" id="suppliers" hidden><h2>两家接口分别收多少钱</h2><p>各平台按后台配置只走一家。下表按全新导入、成功无重试计，按 1 美元折 7 元作预算换算。上方可选择对应的接口费。</p><div class="ascroll"><table class="breakdown"><thead><tr><th>来源</th><th>JustOneAPI · 元</th><th>TikHub · 美元 → 元</th></tr></thead><tbody><tr><td>抖音</td><td>0.10 – 0.20</td><td>0.001 → 0.007</td></tr><tr><td>小红书图文</td><td>0.15 – 0.30</td><td>0.010 → 0.070</td></tr><tr><td>小红书视频</td><td>0.15 – 0.45</td><td>0.010 → 0.070</td></tr><tr><td>B 站单 P</td><td>0.10 – 0.20</td><td>0.002 → 0.014</td></tr><tr><td>公众号普通文章</td><td>0.10</td><td>0.010 → 0.070</td></tr></tbody></table></div>
+<p>JustOneAPI 直接识别作品 ID 或短链首跳能拿到 ID，就省去转链。付费转链按同价再收一次。小红书视频缺播放地址才补查一次。TikHub 抖音两种接口二选一，B 站一次详情加一次播放地址。多 P 或公众号纯视频多段按实际重新解析次数算。</p><p class="muted">单价核于 2026-12-24，未计赠额和折扣。转码、入库和长期保存另算。</p><div id="feeLinks"></div></div>
+<div class="sheet" id="dbhelp" hidden><h2>哪些资产会用到向量库</h2><p>文档和聊天文件经解析后存入 Manticore 做关键词检索。符合条件的录音转写、图片解读、链接和自由创作正文才会交给百炼生成向量并写入 Milvus。图谱使用的向量另算。</p><p>项目验收记录中使用过 Zilliz Cloud。以 Dedicated 性能型 1 CU、单副本运行 720 小时为例，计算费 1.25 × 720 ＝ 900 元。官方杭州存储示例另计 0.50 元/GB·月。生产规格和实付未知，示例不会自动填入账单。</p><div id="dbLinks"></div></div>
+<div class="sheet" id="asrpanel" hidden></div><div class="sheet" id="outlinehelp" hidden><h2>每份纲要暂按 0.04 元</h2><p>此处按模型用量做对照。按已定预算，1 小时转写与一份纲要合计 0.34 元。 <button class="outline" data-calc="5">按份数和时长算</button></p><p>取 5 场花火项目会议中 9 个完整小时，在本机计数。每小时逐字稿平均约 11,116 Token，加上智能纲要模板、固定指令和标题约 1,042 Token，合计约 12,158 Token。为方便估算，默认按 12,000 计算。</p><p>模板通常要求 300 至 1,500 字。实际计费输出还可能包含模型思考，先用 2,000 Token 举例。每多 1,000 个输出 Token，空闲多 0.004 元，高峰多 0.008 元。结果随语速、停顿和输出长度变化。</p><p class="muted">按 DeepSeek V4.1 Flash 估算。每百万 Token，空闲时未命中输入 1 元、命中输入 0.02 元、输出 4 元，高峰时三项翻倍。以实际模型和用量账单为准。</p></div><div class="sheet" id="datahelp"></div></section>
+<footer>讨论稿 · 核对状态和备注保存在当前浏览器，可导出 CSV。测试代码和基准样本仅供核对，实际支出以对应账单为准。</footer>
+</main><dialog id="item" aria-labelledby="dtitle"></dialog>
+
+<script type="module" src="/src/costs/page.js"></script></body></html>

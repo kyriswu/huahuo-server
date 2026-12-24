@@ -36,6 +36,8 @@ export default defineConfig({
     rollupOptions: { input: {
       index: resolve(import.meta.dirname, 'index.html'),
       graph: resolve(import.meta.dirname, 'knowledge-graph.html'),
+      membership: resolve(import.meta.dirname, 'membership.html'),
+      costs: resolve(import.meta.dirname, 'costs.html'),
     } },
   },
 });

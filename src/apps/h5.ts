@@ -24,6 +24,14 @@ export async function buildH5Server({ root = resolve('dist/h5-ui'), logger = tru
     reply.header('Cache-Control', 'no-store').sendFile('index.html', root, { cacheControl: false })
   );
   app.get('/', index);
+  // Separate documents keep the demos' layouts and scripts out of the App entry pages.
+  for (const page of ['membership', 'costs']) {
+    for (const path of [`/${page}`, `/${page}/`]) {
+      app.get(path, (_request, reply) => reply.header('Cache-Control', 'no-store')
+        .header('X-Robots-Tag', 'noindex, nofollow')
+        .sendFile(`${page}.html`, root, { cacheControl: false }));
+    }
+  }
   app.setNotFoundHandler((request, reply) => {
     let path: string;
     try { path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname); }

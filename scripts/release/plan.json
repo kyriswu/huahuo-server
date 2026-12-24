@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-recorder-title-key",
-  "baseRevision": "62dd7da288706fe76f5194ee37c956bc0654dc34",
+  "id": "20261224-h5-membership-costs-demo",
+  "baseRevision": "c999681e64f919a097d28f6e722337e5b1b3db21",
   "services": [
-    "worker",
-    "api-server"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整录音卡转写成功后的默认标题判定，沿用原有任务与写回保护，不回填历史资产。"
+      "reason": "仅增加 H5 会员与成本演示页，配置和备注留在浏览器，无业务数据库读写。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 回调及 Worker 轮询或声纹处理完成后，允许按有效原音文件名或本条录音的 recordingKey 识别默认标题。新旧任务格式和客户端参数不变。",
-    "steps": "核验现有迁移及配置，依次滚动 Worker、API，检查角色镜像、就绪状态和公开入口。",
-    "recovery": "如出现误命名，按标准流程恢复已验收的 Worker 和 API 版本，保留现有任务和用户数据，逐条核实受影响的资产。"
+    "impact": "仅 H5 承载 /membership 和 /costs 两个独立静态入口及各自资源。既有首页、协议、帮助和图谱保持原样，不涉及 API、Admin、Worker、Scheduler 或独立 Web。",
+    "steps": "按现行测试发布流程核对配置和迁移基线，只更新 H5。验收就绪、首页、两个新页面和既有入口。",
+    "recovery": "若新入口或既有页面异常，按标准恢复流程恢复上一个已验收的 H5 镜像，复查首页、帮助、两份协议、图谱和就绪状态。无需数据恢复。"
   },
   "smoke": "health"
 }
