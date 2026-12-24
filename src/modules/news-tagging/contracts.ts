@@ -1,6 +1,7 @@
 /** Pure application boundary. No client, SQL, queue or provider types cross it. */
 export interface Tag {
   readonly id: string;
+  readonly parentId?: string;
   readonly path: readonly [string, string, string];
 }
 export interface Article {

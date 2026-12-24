@@ -69,9 +69,9 @@ export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch):C
   },fetchImpl);
   return {
     id:'tikhub',
-    search({platform,path,page,cursor},context) {
+    search({platform,keyword: term, page, cursor},context) {
       return safely(context.signal,async()=>{
-        const keyword = path[2]?.trim();
+        const keyword = term?.trim();
         checkResponse(keyword && Number.isSafeInteger(page) && page>0);
         if (platform==='bilibili') {
           const params:Record<string,string> = {keyword,search_type:'video',order:'1',page_size:'20'};

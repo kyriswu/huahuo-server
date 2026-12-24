@@ -11,10 +11,16 @@
 
 ## 采集配置
 
-- 只管理计划，未接入 Scheduler、Worker 或资讯供应商。初始总开关、各平台开关均关闭，主题为空。按北京时间每日 06:00 和 18:00 预填，可改为 1 至 24 个不重复时刻。
-- 小红书、抖音、B 站分别设置开关和每主题每轮默认条数，初始为 20，可填 1 至 1,000。手动勾选可用的三级主题，新增标签不会自动加入。数量留空跟随平台默认，单独指定后可恢复默认。
-- 支持按一级、二级、关键词和选中状态筛选。全选覆盖筛选结果的全部分页，批量修改仅影响该平台筛选结果中已选且可用的主题。取消选择会移除对应的自定义数量，可移除已停用主题。
+- 后台管理采集计划，Scheduler 和 Worker 按计划执行。初始总开关、各平台开关均关闭，主题为空。按北京时间每日 06:00 和 18:00 预填，可改为 1 至 24 个不重复时刻。
+- 小红书、抖音、B 站分别设置开关和每主题每轮默认条数，初始为 20，可填 1 至 1,000。手动勾选可用的二级主题，新增标签不会自动加入。数量留空跟随平台默认，单独指定后可恢复默认。
+- 支持按一级分类、关键词和选中状态筛选。全选覆盖筛选结果的全部分页，批量修改仅影响该平台筛选结果中已选且可用的主题。取消选择会移除对应的自定义数量，可移除已停用主题。
 - 每日计划上限按已开启平台中有效主题的每轮数量之和乘每天时刻数计算。总开关关闭时为零。页面显示配置预估，不代表已经抓取的数量。所有平台一起保存，未保存时切换平台保留草稿。
+
+### 采集切换到二级主题
+
+[迁移](../../migrations/0081_collection_second_level.sql)按平台和二级标签 ID 合并旧选项。先把每个已启用的三级选项按所在平台默认值或自定义值折算为每轮配额，再取最大值。若平台默认值参与且达到最大值，继续跟随平台默认值。已有明确二级配置优先。三级自身停用的选项不会触发父级采集。一级或二级停用时保留相应选择并暂停采集。没有子标签的二级主题也可单独选择。
+
+例如，同一平台下旧选项分别为 10、30 和默认 20 条，迁移后所属二级主题每轮采集 30 条。不同平台独立计算。切换会合并原配置，若试用后需要恢复原有的逐项配额，部署前应导出 `collection_topics`。先排空旧采集任务并暂停旧版配置写入，完成升级后再恢复，新旧管理端的选题层级不同。
 
 ## 手动录入与 Excel
 
@@ -33,8 +39,8 @@
 | GET /admin/api/v1/system-tags | 返回字典和 revision，含 path 和结合祖先开关计算的 available |
 | PUT /admin/api/v1/system-tags/:id | 提交 revision、name、description、sortOrder、enabled |
 | DELETE /admin/api/v1/system-tags/:id | JSON 正文传 revision，拒绝子级或采集引用仍存在的删除 |
-| GET /admin/api/v1/collection-config | 返回 revision、plan 和含路径与可用性的三级 topics |
-| PUT /admin/api/v1/collection-config | 提交 revision 和完整 plan。含 enabled、times 和全部 platforms。每个平台传 platform、enabled、defaultCount、topics。每个已选项含 tagId 和可空 count |
+| GET /admin/api/v1/collection-config | 返回 revision、plan 和二级主题 topics，路径为一级名称和二级名称 |
+| PUT /admin/api/v1/collection-config | 提交 revision 和完整 plan。含 enabled、times 和全部 platforms。每个平台传 platform、enabled、defaultCount、topics。每个已选项含二级标签 tagId 和可空 count |
 | POST /admin/api/v1/system-tags | 传 name 和可选 parentId、code、description、sortOrder |
 | POST /admin/api/v1/system-tags/import/preview | 传 rows，包含行号 row、category、topic、subtopic 及可选字段，返回逐行结果、自动补建路径、各级数量及 revision |
 | POST /admin/api/v1/system-tags/import | 传原 rows 和 revision，重新检查字典与输入后一次性写入 |
@@ -48,7 +54,7 @@
 | 表名 | 数据和约束 |
 | --- | --- |
 | `collection_config` | 单例。总开关、北京时间分钟数组和三家平台策略一起保存。`platforms` 为 JSONB，按平台标识记录 `enabled` 和 `default_count`。迁移时 `updated_by` 留空，之后在配置或主题实际变化时更新修改人和时间。 |
-| `collection_topics` | 仅保存已选平台与三级标签的关联。主键为平台和标签 ID，按标签 ID 建反查索引。数量保留空值以继承平台默认值。 |
+| `collection_topics` | 仅保存已选平台与二级标签的关联。主键为平台和标签 ID，按标签 ID 建反查索引。数量保留空值以继承平台默认值。 |
 
 标签写入和配置保存共用事务锁，保存时复核版本和引用，过期返回 409。修改和删除都在同一事务中写入变更前后的审计记录。管理端接口继续使用 `defaultCount`，版本计算不包含数据库修改时间和修改人。未增加物理外键。
 

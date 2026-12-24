@@ -28,7 +28,7 @@ const database = isolated('MIGRATION');
 const root = new pg.Pool({connectionString:database});
 const scheduler = new pg.Pool({connectionString:isolated('SCHEDULER')});
 const worker = new pg.Pool({connectionString:isolated('WORKER')});
-const category = randomUUID(), parent = randomUUID(), tagId = randomUUID();
+const category = randomUUID(), leaf = randomUUID(), tagId = randomUUID();
 const key = 'bilibili:topic:' + tagId;
 const other = randomUUID(), secondKey = 'bilibili:topic:' + other;
 const prefix = 'BV' + tagId.slice(0,8);
@@ -64,12 +64,12 @@ beforeAll(async () => {
     ($1,NULL,$1::uuid::text,'root_'||$1::uuid::text),
     ($2,$1,'技术','parent_'||$2::uuid::text),
     ($3,$2,'发球机','leaf_'||$3::uuid::text),
-    ($4,$2,'机器人','leaf_'||$4::uuid::text)`, [category,parent,tagId,other]);
+    ($4,$1,'机器人','topic_'||$4::uuid::text)`, [category,tagId,leaf,other]);
 }, 20000);
 
 beforeEach(async () => {
   await clearFixture();
-  await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[parent]);
+  await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[category]);
   await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',$1)",[tagId]);
   await root.query(`UPDATE collection_config SET enabled=true,
     platforms=jsonb_set(platforms,'{bilibili}','{"enabled":true,"default_count":2}') WHERE singleton`);
@@ -80,13 +80,35 @@ afterAll(async () => {
     if (original) await root.query('UPDATE collection_config SET enabled=$1, platforms=$2 WHERE singleton',
       [original.enabled, original.platforms]);
     await clearFixture();
-    await root.query('DELETE FROM system_tags WHERE id=ANY($1::uuid[])',[[tagId,parent,category,other]]);
+    await root.query('DELETE FROM system_tags WHERE id=ANY($1::uuid[])',[[tagId,leaf,category,other]]);
   } finally {
     await Promise.all([root.end(), scheduler.end(), worker.end()]);
   }
 });
 
 describe('world discovery with real scheduler and worker roles and an authorized fixture', () => {
+  it('retires an old leaf cursor and sends only the selected second-level keyword', async () => {
+    const oldKey = 'bilibili:topic:' + leaf;
+    try {
+      await root.query(`INSERT INTO world_sources(source_key,platform,enabled,scan_state)
+        VALUES ($1,'bilibili',true,'{"cursor":"old-page"}')`,[oldKey]);
+      await sync();
+      await due();
+      expect((await root.query('SELECT enabled FROM world_sources WHERE source_key=$1',[oldKey])).rows[0].enabled).toBe(false);
+      const requests: Parameters<WorldProvider['list']>[0][] = [];
+      const adapter: WorldProvider = {...provider, list: async input => {
+        requests.push(input);
+        return {items:[],hasMore:false};
+      }};
+      await discoverWorldPage(worker,oldKey,adapter);
+      await discoverWorldPage(worker,key,adapter);
+      expect(requests).toMatchObject([{keyword:'技术',tagId,page:1,limit:2}]);
+      expect(requests[0]?.cursor).toBeUndefined();
+    } finally {
+      await root.query('DELETE FROM world_sources WHERE source_key=$1',[oldKey]);
+    }
+  });
+
   it('routes the next page and work using persisted policy without carrying a cursor or duplicating an AV',async()=>{
     const config = loadTestConfig('worker',{...process.env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
       REDIS_KEY_PREFIX:'routing-'+tagId,WORLD_ENABLED:'true',WORLD_REMOTE_ENABLED:'true',
@@ -186,7 +208,7 @@ describe('world discovery with real scheduler and worker roles and an authorized
     await due();
     expect(await sync()).toContain(key);
     expect(await page(async (input,signal) => {
-      expect(input).toMatchObject({tagId,path:[category,'技术','发球机'],page:1,offset:0,limit:2});
+      expect(input).toMatchObject({tagId,keyword:'技术',page:1,offset:0,limit:2});
       expect(await page()).toBe(0); // the other worker cannot take the live lease
       return provider.list(input,signal);
     })).toBe(2);
@@ -370,7 +392,7 @@ describe('world discovery with real scheduler and worker roles and an authorized
     })).toBe(0);
     await due();
     expect(await page(async () => {
-      await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[parent]);
+      await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[category]);
       return {items:[work(6)],hasMore:false};
     })).toBe(0);
     expect(await sync()).not.toContain(key);
@@ -409,7 +431,10 @@ describe('world discovery with real scheduler and worker roles and an authorized
     const id = Number((await articles())[0]!.article_id);
     const allowed = () => mayFetchWorldDetail(worker,id);
     expect(await allowed()).toBe(true);
-    for (const tag of [category,parent,tagId]) {
+    await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[leaf]);
+    expect(await allowed()).toBe(true);
+    await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[leaf]);
+    for (const tag of [category,tagId]) {
       await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[tag]);
       expect(await allowed()).toBe(false);
       await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[tag]);

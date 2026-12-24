@@ -1,3 +1,7 @@
+## P11 按二级主题采集
+
+只读核对 App `535fcb2`，工作树干净。`lib/features/home/presentation/cd_home_page.dart` 第 79 行的「今日推送」不管理后台采集配置。文件 SHA-256 为 `1ba1c32ebccaa83b86e803508658f6ace3b5b6f154b0cc83938afe3ced8ee639`。未修改 App。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
 ## 后台用户列表录音卡 SN
 
 只读核对 App `535fcb2` 的录音卡配对与绑定请求，确认 `deviceId` 对应 SN。[源码和哈希](acceptance/admin-users.md#录音卡-sn2026-12-23)

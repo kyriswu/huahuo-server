@@ -13,7 +13,7 @@ export interface Job {
 }
 
 export async function loadCatalog(db: pg.Pool | pg.PoolClient): Promise<Tag[]> {
-  const result = await db.query<Tag>(`SELECT l.id,ARRAY[r.name,p.name,l.name] AS path FROM system_tags l
+  const result = await db.query<Tag>(`SELECT l.id,p.id AS "parentId",ARRAY[r.name,p.name,l.name] AS path FROM system_tags l
     JOIN system_tags p ON p.id=l.parent_id AND p.enabled
     JOIN system_tags r ON r.id=p.parent_id AND r.enabled AND r.parent_id IS NULL
     WHERE l.enabled ORDER BY l.id`);

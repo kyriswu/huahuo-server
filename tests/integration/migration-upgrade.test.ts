@@ -37,6 +37,44 @@ beforeAll(() => migrate(config), 20000);
 afterAll(() => pool.end());
 
 describe('append-only upgrades with real isolated PostgreSQL', () => {
+  it('collapses selected leaves per platform to one second-level quota without enabling paused leaves', async () => {
+    const client = await pool.connect();
+    const [root,topic,a,b,paused,disabled] = Array.from({length:6},()=>randomUUID()) as string[];
+    await client.query('BEGIN');
+    try {
+      await client.query(`INSERT INTO system_tags(id,parent_id,name,code,enabled) VALUES
+        ($1,NULL,$1::uuid::text,'root_'||$1::uuid::text,true),
+        ($2,$1,'技术','topic_'||$2::uuid::text,true),
+        ($3,$2,'机器人','leaf_'||$3::uuid::text,true),
+        ($4,$2,'自动化','leaf_'||$4::uuid::text,true),
+        ($5,$1,'运动','paused_'||$5::uuid::text,false),
+        ($6,$5,'网球','leaf_'||$6::uuid::text,true)`,[root,topic,a,b,paused,disabled]);
+      await client.query(`UPDATE collection_config SET platforms=jsonb_set(platforms,'{bilibili,default_count}','20')`);
+      await client.query(`INSERT INTO collection_topics(platform,tag_id,item_count) VALUES
+        ('bilibili',$1,9), ('bilibili',$2,NULL), ('douyin',$1,10), ('douyin',$2,24),
+        ('bilibili',$3,15), ('xiaohongshu',$4,7), ('xiaohongshu',$1,50)`,[a,b,disabled,topic]);
+      const sql = packaged.find(file => file.name.endsWith('_collection_second_level.sql'))!.sql;
+      const read = async () => (await client.query(`SELECT platform,tag_id,item_count FROM collection_topics
+        WHERE tag_id=ANY($1::uuid[]) ORDER BY platform,item_count`,[[topic,a,b,paused,disabled]])).rows;
+      await client.query(sql);
+      const expected = [
+        {platform:'bilibili',tag_id:paused,item_count:15},
+        {platform:'bilibili',tag_id:topic,item_count:null},
+        {platform:'douyin',tag_id:topic,item_count:24},
+        {platform:'xiaohongshu',tag_id:topic,item_count:7},
+      ];
+      expect(await read()).toEqual(expected);
+      await client.query('UPDATE system_tags SET enabled=false WHERE id=$1',[a]);
+      await client.query("DELETE FROM collection_topics WHERE platform='douyin' AND tag_id=$1",[topic]);
+      await client.query("INSERT INTO collection_topics(platform,tag_id,item_count) VALUES ('douyin',$1,50)",[a]);
+      await client.query(sql);
+      expect(await read()).toEqual(expected.filter(t=>t.platform!=='douyin'));
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('installs the 0074 ingestion ledger without enabling or changing existing collection plans', async () => {
     const client = await pool.connect();
     const schema = probe();

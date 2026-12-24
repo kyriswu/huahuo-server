@@ -11,7 +11,7 @@ interface Topic {
   platform: Platform;
   providers?:unknown;
   tagId: string;
-  path: string[];
+  keyword: string;
   quota: number;
   times: number[];
   now: Date;
@@ -41,7 +41,7 @@ interface Scan {
 }
 
 const maxPageSize = 50;
-const revision = (t: Topic) => digest(JSON.stringify([t.platform, t.tagId, t.path, t.quota, t.times]));
+const revision = (t: Topic) => digest(JSON.stringify([t.platform, t.tagId, t.keyword, t.quota, t.times]));
 
 // Most restricted search pages yield about 5–10 works. Allow two extra
 // requests for overlap and failures, including attempts lost to worker crashes.
@@ -64,12 +64,11 @@ export function nextWorldRun(times: number[], now: Date, includeCurrent = false)
 
 const enabledTopics = `
     SELECT t.platform || ':topic:' || t.tag_id::text AS source_key,
-           t.platform, t.tag_id AS "tagId", ARRAY[r.name,p.name,l.name] AS path,
+           t.platform, t.tag_id AS "tagId", p.name AS keyword,
            COALESCE(t.item_count, (c.platforms->t.platform->>'default_count')::integer) AS quota,
            c.platforms->t.platform->'providers' AS providers, c.daily_minutes AS times, statement_timestamp() AS now
       FROM collection_config c CROSS JOIN collection_topics t
-      JOIN system_tags l ON l.id=t.tag_id AND l.enabled
-      JOIN system_tags p ON p.id=l.parent_id AND p.enabled
+      JOIN system_tags p ON p.id=t.tag_id AND p.enabled
       JOIN system_tags r ON r.id=p.parent_id AND r.enabled AND r.parent_id IS NULL
      WHERE c.singleton AND c.enabled AND (c.platforms->t.platform->>'enabled')::boolean`;
 
@@ -158,9 +157,9 @@ async function claim(pool: pg.Pool, key: string, provider: WorldProvider) {
 }
 
 async function listPage(provider: WorldProvider, topic: Topic, scan: Scan, signal: AbortSignal) {
-  const {platform, path, tagId} = topic;
+  const {platform, keyword, tagId} = topic;
   const limit = Math.min(maxPageSize, topic.quota - scan.valid_count);
-  const page = await provider.list({platform, path, tagId, limit, page:scan.next_page, offset:scan.items_seen,
+  const page = await provider.list({platform, keyword, tagId, limit, page:scan.next_page, offset:scan.items_seen,
     cursor:scan.cursor}, signal, topic.providers);
   signal.throwIfAborted();
   if (!page || !Array.isArray(page.items) || typeof page.hasMore !== 'boolean') {

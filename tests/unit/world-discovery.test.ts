@@ -18,7 +18,7 @@ const row = {
   subtitle:' 原字幕 🖐\r\n  行尾 \t', transcript:'不应使用',
 };
 const signal = new AbortController().signal;
-const first = {platform:item.platform, tagId, path:['a','b','c'], page:1, offset:0, limit:1};
+const first = {platform:item.platform, tagId, keyword:'b', page:1, offset:0, limit:1};
 
 describe('external world source controls', () => {
   it('bounds paid searches but leaves room for the full 1,000-work quota', () => {

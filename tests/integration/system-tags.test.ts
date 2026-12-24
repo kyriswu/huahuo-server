@@ -159,7 +159,8 @@ describe('external world configuration', () => {
     const revision = (await post('/import/preview',{rows})).json().data.revision;
     expect((await post('/import',{rows,revision})).statusCode).toBe(200);
     const tags = await tagState();
-    return {parent: tags.items.find(t => t.name === name)!, leaf: tags.items.find(t => t.name === name+'末')!, revision: tags.revision};
+    return {parent: tags.items.find(t => t.name === name)!, topic: tags.items.find(t => t.name === name+'中')!,
+      leaf: tags.items.find(t => t.name === name+'末')!, revision: tags.revision};
   }
 
   it('preserves identity, checks revision, permissions, duplicates and inherited state', async () => {
@@ -186,9 +187,11 @@ describe('external world configuration', () => {
     expect((await change(leaf,(await tagState()).revision,{description:'更新说明'})).statusCode).toBe(200);
   });
 
-  it('validates every platform, rejects unavailable or non-leaf topics and enforces access checks', async () => {
-    const {parent,leaf,revision} = await setup();
+  it('validates every platform, rejects unavailable or topics outside level two and enforces access checks', async () => {
+    const {parent,topic,leaf,revision} = await setup();
     const initial = await settings();
+    expect(initial.topics.every(t => t.path.length === 2)).toBe(true);
+    expect(initial.topics.find(t => t.id === topic.id)?.path).toEqual([name,name+'中']);
     expect(initial.plan).toMatchObject({enabled:false,times:['06:00','18:00']});
     expect(initial.plan.platforms.map(p => p.platform)).toEqual(['xiaohongshu','douyin','bilibili']);
     expect(initial.plan.platforms[2]).toMatchObject({enabled:false,defaultCount:20,topics:[],
@@ -207,13 +210,13 @@ describe('external world configuration', () => {
     invalid.platforms[1] = invalid.platforms[0]!;
     expect((await save(initial.revision,invalid)).statusCode).toBe(400);
     const plan = initial.plan;
-    for (const topics of [[{tagId: parent.id,count:1}],[{tagId:randomUUID(),count:null}],
-      [{tagId:leaf.id,count:0}],[{tagId:leaf.id,count:1001}],[{tagId:leaf.id,count:2},{tagId:leaf.id,count:null}]]) {
+    for (const topics of [[{tagId: parent.id,count:1}],[{tagId:leaf.id,count:null}],[{tagId:randomUUID(),count:null}],
+      [{tagId:topic.id,count:0}],[{tagId:topic.id,count:1001}],[{tagId:topic.id,count:2},{tagId:topic.id,count:null}]]) {
       plan.platforms[0]!.topics = topics;
       expect((await save(initial.revision,plan)).statusCode).toBe(400);
     }
     expect((await change(parent,revision,{enabled:false})).statusCode).toBe(200);
-    plan.platforms[0]!.topics = [{tagId:leaf.id,count:null}];
+    plan.platforms[0]!.topics = [{tagId:topic.id,count:null}];
     expect((await save(initial.revision,plan)).statusCode).toBe(409);
     expect((await save((await settings()).revision,plan)).json().error.code).toBe('COLLECTION_TOPIC_DISABLED');
     expect((await change(parent,(await tagState()).revision,{})).statusCode).toBe(200);
@@ -247,7 +250,7 @@ describe('external world configuration', () => {
   });
 
   it('saves bulk selections, tracks overrides, rejects concurrent saves and guards referenced tags even when paused', async () => {
-    const {parent,leaf,revision} = await setup();
+    const {parent,topic,leaf,revision} = await setup();
     const initial = await settings();
     const plan = structuredClone(initial.plan);
     plan.enabled = true;
@@ -255,11 +258,11 @@ describe('external world configuration', () => {
     const first = plan.platforms[0]!;
     first.enabled = true;
     first.defaultCount = 12;
-    first.topics = initial.topics.filter(t => t.path[2]!.startsWith(prefix+'项目')).map(t => ({tagId:t.id,count:null}));
-    expect(first.topics).toHaveLength(868);
-    first.topics.push({tagId:leaf.id,count:50});
-    plan.platforms[1]!.topics = [{tagId:leaf.id,count:null}];
-    plan.platforms[2] = {...plan.platforms[2]!,enabled:true,defaultCount:18,topics:[{tagId:leaf.id,count:9}]};
+    first.topics = initial.topics.filter(t => t.path[1]!.startsWith(prefix+'主题')).map(t => ({tagId:t.id,count:null}));
+    expect(first.topics).toHaveLength(81);
+    first.topics.push({tagId:topic.id,count:50});
+    plan.platforms[1]!.topics = [{tagId:topic.id,count:null}];
+    plan.platforms[2] = {...plan.platforms[2]!,enabled:true,defaultCount:18,topics:[{tagId:topic.id,count:9}]};
     const results = await Promise.all([save(initial.revision,plan), save(initial.revision,plan)]);
     expect(results.map(r=>r.statusCode).sort()).toEqual([200,409]);
     const saved = await settings();
@@ -274,21 +277,23 @@ describe('external world configuration', () => {
     expect(saved.plan.platforms[2]).toEqual(plan.platforms[2]);
     expect((await save(saved.revision,saved.plan)).statusCode).toBe(200);
     expect(await configRow()).toEqual(stored);
-    expect(saved.plan.platforms[0]!.topics).toHaveLength(869);
-    expect(saved.plan.platforms[0]!.topics.find(t=>t.tagId===leaf.id)?.count).toBe(50);
+    expect(saved.plan.platforms[0]!.topics).toHaveLength(82);
+    expect(saved.plan.platforms[0]!.topics.find(t=>t.tagId===topic.id)?.count).toBe(50);
     expect(saved.plan.platforms[1]!.topics[0]?.count).toBeNull();
-    expect((await change(leaf,revision,null)).json().error.code).toBe('SYSTEM_TAG_IN_USE');
-    await change(parent,revision,{enabled:false});
+    expect((await change(leaf,revision,null)).statusCode).toBe(200);
+    const newRevision = (await tagState()).revision;
+    expect((await change(topic,newRevision,null)).json().error.code).toBe('SYSTEM_TAG_IN_USE');
+    await change(parent,newRevision,{enabled:false});
     const paused = await settings();
-    expect(paused.topics.find(t=>t.id===leaf.id)?.available).toBe(false);
+    expect(paused.topics.find(t=>t.id===topic.id)?.available).toBe(false);
     paused.plan.platforms[0]!.enabled = false;
-    const override = paused.plan.platforms[0]!.topics.find(t=>t.tagId!==leaf.id)!;
+    const override = paused.plan.platforms[0]!.topics.find(t=>t.tagId!==topic.id)!;
     override.count = 21;
     expect((await save(paused.revision,paused.plan)).statusCode).toBe(200);
     expect((await settings()).plan.platforms[0]!.topics.find(t=>t.tagId===override.tagId)?.count).toBe(21);
-    expect((await change(leaf,(await tagState()).revision,null)).statusCode).toBe(409);
+    expect((await change(topic,(await tagState()).revision,null)).statusCode).toBe(409);
     expect((await save((await settings()).revision,initial.plan)).statusCode).toBe(200);
-    expect((await change(leaf,(await tagState()).revision,null)).statusCode).toBe(200);
+    expect((await change(topic,(await tagState()).revision,null)).statusCode).toBe(200);
     const audit = await root.query('SELECT action, reason FROM admin_audit_events WHERE admin_id=$1',[admins[0]]);
     for (const action of ['system_tag.update','system_tag.disable','system_tag.enable','system_tag.delete','collection_config.update']) {
       expect(JSON.parse(audit.rows.find(row=>row.action===action).reason)).toHaveProperty('before');
@@ -298,22 +303,22 @@ describe('external world configuration', () => {
   });
 
   it('serializes a tag deletion with creating the first collection reference', async () => {
-    const rows = [{row: 2,category: prefix+'并发',topic: prefix+'上级',subtopic: prefix+'并发主题'}];
+    const rows = [{row: 2,category: prefix+'并发',topic: prefix+'并发主题'}];
     const preview = (await post('/import/preview',{rows})).json().data;
     expect((await post('/import',{rows,revision:preview.revision})).statusCode).toBe(200);
     const tags = await tagState();
-    const leaf = tags.items.find(t=>t.name === prefix+'并发主题')!;
+    const topic = tags.items.find(t=>t.name === prefix+'并发主题')!;
     const current = await settings();
     const plan = structuredClone(current.plan);
-    plan.platforms[0]!.topics.push({tagId:leaf.id,count:null});
+    plan.platforms[0]!.topics.push({tagId:topic.id,count:null});
     const [remove, add] = await Promise.all([
-      change(leaf,tags.revision,null), save(current.revision,plan),
+      change(topic,tags.revision,null), save(current.revision,plan),
     ]);
     expect([remove.statusCode,add.statusCode].sort()).toEqual([200,409]);
     const after = await settings();
-    const retained = after.topics.some(t=>t.id===leaf.id);
+    const retained = after.topics.some(t=>t.id===topic.id);
     expect(retained).toBe(add.statusCode===200);
-    expect(after.plan.platforms[0]!.topics.some(t=>t.tagId===leaf.id)).toBe(retained);
+    expect(after.plan.platforms[0]!.topics.some(t=>t.tagId===topic.id)).toBe(retained);
     if (retained) expect((await save(after.revision,current.plan)).statusCode).toBe(200);
   });
 });

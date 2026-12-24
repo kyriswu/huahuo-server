@@ -15,7 +15,7 @@ export function startNewsTagging(pool: pg.Pool, config: AppConfig, log: FastifyB
   if (config.role !== 'worker' || !config.worldEnabled || !config.workerQueues.includes('maintenance')) return;
   if (!config.manticore) throw new Error('TAGGING_MANTICORE_REQUIRED');
   const tagger = replacement ?? (client && config.jev &&
-    createClassifier('news-v1/' + config.jev.model, {judge:createJevJudge(client)}));
+    createClassifier('news-v2/' + config.jev.model, {judge:createJevJudge(client)}));
   // Keep the eligibility window, pending work and withdrawals current without a model.
   if (!tagger) log.warn({event:'news_tagging.judge_unavailable',code:'JEV_NOT_CONFIGURED'},
     'News tagging will queue articles until Jev is configured and the worker restarts');

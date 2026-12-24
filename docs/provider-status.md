@@ -1,3 +1,7 @@
+## P11 按二级主题采集
+
+JustOneAPI 和 TikHub 仅接收二级名称作为关键词。供应商、语音转写和 Jev 使用受控响应验证，未发起付费请求。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
 ## 聊天回复沉淀
 
 Mastra 原生历史处理器已验证指定回复读取，不调用模型。完整 HuoX 历史中间件与 App 待联调。[Agent 接入](acceptance/chat-history-management.md#agent-接入)

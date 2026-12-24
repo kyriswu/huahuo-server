@@ -5,7 +5,7 @@ import type { AppConfig } from '../../src/config/config.js';
 import { canonicalWorkUrl, WorldProviderError } from '../../src/modules/external-world/provider.js';
 
 const api = {justOneApiToken:'justone-fixture',tikHubApiToken:'tikhub-fixture'};
-const first = {page:1,offset:0,limit:1,path:['科技','智能科技','AI智能体'],tagId:'internal-only'};
+const first = {page:1,offset:0,limit:1,keyword:'智能科技',tagId:'internal-only'};
 const signal = AbortSignal.timeout(60_000);
 const aweme = '7591234567890123456';
 const dyVideo = 'https://v1.zjcdn.com/video.mp4?expires=1';
@@ -74,7 +74,7 @@ describe('external world keyword adapters with synthetic vendor responses',()=>{
     expect(item.candidate?.media).toEqual([{id:'0',urls:[dyVideo,'https://api.amemv.com/video/2']}]);
     expect(canonicalWorkUrl({...item,platform:input.platform})).toBe('https://www.douyin.com/video/'+aweme);
     expect(url().origin+url().pathname).toBe('https://api.justoneapi.com/api/douyin/search-video/v4');
-    expect(Object.fromEntries(url().searchParams)).toEqual({keyword:'AI智能体',page:'1',sortType:'_2',token:api.justOneApiToken});
+    expect(Object.fromEntries(url().searchParams)).toEqual({keyword:'智能科技',page:'1',sortType:'_2',token:api.justOneApiToken});
     expect(headers().has('authorization')).toBe(false);
     expect(http.mock.calls[0]![1]?.redirect).toBe('error');
     expect(await provider.list({...input,page:2,cursor:page.cursor},signal)).toEqual({items:[],rawCount:0,hasMore:false});
@@ -137,7 +137,7 @@ describe('external world keyword adapters with synthetic vendor responses',()=>{
     const page = await provider.list(input,signal);
     expect(page).toEqual({items:[{platformItemId:aid,sourceUrl:bili.sourceUrl}],rawCount:3,hasMore:true,cursor:'next+/='});
     expect(url().pathname).toBe('/api/v1/bilibili/app/fetch_search_by_type');
-    expect(Object.fromEntries(url().searchParams)).toEqual({keyword:'AI智能体',order:'1',search_type:'video',page_size:'20'});
+    expect(Object.fromEntries(url().searchParams)).toEqual({keyword:'智能科技',order:'1',search_type:'video',page_size:'20'});
     expect((await provider.list({...input,page:2,cursor:page.cursor},signal)).hasMore).toBe(false);
     expect(url(1).searchParams.get('cursor')).toBe('next+/=');
     const result = await provider.resolve(bili,signal);

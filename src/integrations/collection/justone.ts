@@ -97,9 +97,9 @@ export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fe
   },fetchImpl);
   return {
     id:'justone',
-    search({platform, path, page, cursor}, context) {
+    search({platform, keyword: term, page, cursor}, context) {
       return safely(context.signal, async () => {
-        const keyword = path[2]?.trim();
+        const keyword = term?.trim();
         checkResponse(keyword && Number.isSafeInteger(page) && page > 0);
         const params = {keyword, page:String(page)};
         if (platform === 'douyin') {

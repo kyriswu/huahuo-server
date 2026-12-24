@@ -39,6 +39,17 @@ describe('closed catalog news classification',()=>{
     expect(recall({...input,text:'手机回收'},[{id:'used',path:['社会','环保','电子产品回收']}])[0]?.id).toBe('used');
   });
 
+  it('only boosts text hits from a second-level source and still permits cross-topic evidence',()=>{
+    const sport = {...snow,parentId:'sport'};
+    const sibling:Tag={id:'cycling',parentId:'sport',path:['户外','运动','骑行']};
+    const input={...article,sourceTagIds:['sport']};
+    const catalog=[sport,sibling,{...photo,parentId:'art'}];
+    expect(recall(input,catalog).map(t=>[t.id,t.fromSource])).toEqual([['ski',true],['photo',false]]);
+    expect(recall({...input,title:'运动',topics:[],text:'冬天的故事'},catalog)).toEqual([]);
+    expect(recall({...input,title:'',topics:[],text:'冬天的故事',sourceTagIds:['ski']},catalog)
+      .map(t=>t.id)).toEqual(['ski']);
+  });
+
   it('reserves candidate space for evidence and limits the first pass to eight',()=>{
     const tags:Tag[]=Array.from({length:12},(_,i)=>({id:String(i),path:['大类','子类','关键词'+i]}));
     const hits=recall({...article,sourceTagIds:tags.map(t=>t.id)},[...tags,photo]);

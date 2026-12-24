@@ -26,7 +26,7 @@ function pool(role: string) {
 
 describe.skipIf(!endpoint)('news tagging on PostgreSQL and Manticore with a local judge', () => {
   const root = randomUUID(), parent = randomUUID(), leaf = randomUUID(), other = randomUUID();
-  const source = 'bilibili:topic:'+leaf;
+  const source = 'bilibili:topic:'+parent;
   let owner: pg.Pool, worker: pg.Pool, scheduler: pg.Pool, store: ManticoreWorldStore;
   let previous: {enabled:boolean;platforms:unknown;cursor_id:string;eligible_from:Date|null};
   const signal = new AbortController().signal;
@@ -43,7 +43,7 @@ describe.skipIf(!endpoint)('news tagging on PostgreSQL and Manticore with a loca
     await owner.query(`INSERT INTO system_tags(id,parent_id,name,code) VALUES
       ($1,NULL,$1::uuid::text,'r_'||$1::uuid::text),($2,$1,'技术','p_'||$2::uuid::text),
       ($3,$2,'机器人','l_'||$3::uuid::text),($4,$2,'摄影','s_'||$4::uuid::text)`,[root,parent,leaf,other]);
-    await owner.query("INSERT INTO collection_topics(platform,tag_id) VALUES('bilibili',$1)",[leaf]);
+    await owner.query("INSERT INTO collection_topics(platform,tag_id) VALUES('bilibili',$1)",[parent]);
     await owner.query(`UPDATE collection_config SET enabled=true,
       platforms=jsonb_set(platforms,'{bilibili,enabled}','true') WHERE singleton`);
     await syncWorldSources(scheduler,['bilibili']);
@@ -52,7 +52,7 @@ describe.skipIf(!endpoint)('news tagging on PostgreSQL and Manticore with a loca
     try {
       if (previous) {
         await owner.query('UPDATE collection_config SET enabled=$1,platforms=$2 WHERE singleton',[previous.enabled,previous.platforms]);
-        await owner.query('DELETE FROM collection_topics WHERE tag_id=$1',[leaf]);
+        await owner.query('DELETE FROM collection_topics WHERE tag_id=$1',[parent]);
         await owner.query("UPDATE world_sources SET enabled=false WHERE source_key=$1",[source]);
         await owner.query('DELETE FROM system_tags WHERE id=ANY($1::uuid[])',[[root,parent,leaf,other]]);
         await owner.query('UPDATE news_tagging_cursor SET cursor_id=$1,eligible_from=$2',[previous.cursor_id,previous.eligible_from]);
@@ -63,7 +63,7 @@ describe.skipIf(!endpoint)('news tagging on PostgreSQL and Manticore with a loca
   async function collect(secondsFromMidnight=0, ready=true) {
     const platformItemId='BV'+randomUUID().replaceAll('-','').slice(0,10);
     const work={platform:'bilibili',platformItemId,sourceUrl:'https://www.bilibili.com/video/'+platformItemId,
-      title:'机器人',mediaKind:'video',tagIds:[leaf],accessMode:'public',subtitle:'用机器人稳定云台，讲解摄影的构图和曝光设置。'};
+      title:'机器人',mediaKind:'video',tagIds:[parent],accessMode:'public',subtitle:'用机器人稳定云台，讲解摄影的构图和曝光设置。'};
     const id:string=(await worker.query(`INSERT INTO world_ingest_items(platform,platform_item_id,source_key,source_keys,source_url,first_seen_at)
       VALUES('bilibili',$1,$2,$3,$4,date_trunc('day',now(),'Asia/Shanghai')+$5*interval '1 second')
       RETURNING article_id`,[platformItemId,source,[source],work.sourceUrl,secondsFromMidnight])).rows[0].article_id;
@@ -84,7 +84,9 @@ describe.skipIf(!endpoint)('news tagging on PostgreSQL and Manticore with a loca
     const read=worldReader(store);
     const classifier=createClassifier('fixture-v1',{judge:async (a,c)=>{
       expect(a.text).toBe(work.subtitle);
-      expect(a.sourceTagIds).toEqual([leaf]);
+      expect(a.sourceTagIds).toEqual([parent]);
+      expect(c.map(t=>t.id).sort()).toEqual([leaf,other].sort());
+      expect(c.every(t=>t.fromSource)).toBe(true);
       return c.map(t=>({tagId:t.id,score:t.id===leaf||t.id===other?0.98:0}));
     }});
     expect(await processNext(worker,read,classifier,signal)).toBe(true);
@@ -129,7 +131,7 @@ describe.skipIf(!endpoint)('news tagging on PostgreSQL and Manticore with a loca
     }));
     const runner=startNewsTagging(worker,config,app.log,createJevClient(config.jev!,{fetchImpl}));
     try {
-      await vi.waitFor(async()=>expect((await state(id)).classifier).toBe('news-v1/jev-1.16.0'),{timeout:3000});
+      await vi.waitFor(async()=>expect((await state(id)).classifier).toBe('news-v2/jev-1.16.0'),{timeout:3000});
       expect(await visible(id)).toHaveLength(2);
       expect(fetchImpl).toHaveBeenCalledOnce();
     } finally {

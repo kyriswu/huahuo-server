@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## P11 按二级主题采集
+
+仅后台 `GET/PUT /admin/api/v1/collection-config` 的选题调整为二级 ID，topics 的 path 含两段，保存时拒绝一级、三级 ID。花火客户端和 Agent 检索契约保持不变。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
 ## 后台用户列表录音卡 SN
 
 `GET /admin/api/v1/users` 的用户项新增 `recorderSns: string[]`。仅管理端受影响，客户端公开 API 不变。[字段和权限](acceptance/admin-users.md#录音卡-sn2026-12-23)

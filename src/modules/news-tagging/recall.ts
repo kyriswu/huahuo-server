@@ -53,8 +53,11 @@ export function createRecall(words: Aliases = aliases, limit = 8): Recall {
         count = Math.max(count, n);
       }
       const weight = Number(inTitle) * 4 + count * 2 + Number(inTopics) * 2;
-      const fromSource = sources.has(tag.id);
-      if (weight || fromSource) hits.push({...tag, weight, fromSource, offset});
+      // Old articles can carry a leaf ID. A broader source only prioritizes matched children.
+      const direct = sources.has(tag.id);
+      if (!weight && !direct) continue;
+      const fromSource = direct || (tag.parentId !== undefined && sources.has(tag.parentId));
+      hits.push({...tag, weight, fromSource, offset});
     }
     // Retain source hints without allowing many weak hits to displace all text matches.
     hits.sort((a,b) => b.weight - a.weight || a.id.localeCompare(b.id));

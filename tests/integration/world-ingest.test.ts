@@ -27,7 +27,7 @@ import { citationPath, searchPath, worldTlsFixture } from '../world-mtls-fixture
 
 const endpoint = process.env.TEST_MANTICORE_URL;
 const tagId = randomUUID();
-const category = randomUUID(), parent = randomUUID();
+const category = randomUUID(), leaf = randomUUID();
 const sourceKey = 'bilibili:topic:' + tagId;
 const subtitle = '甲'.repeat(1498)+'\n\n'+'乙'.repeat(1498)+'\n\n'+'丙'.repeat(998)+'\n\n'+
   '丁'.repeat(94)+' X7 '+'戊'.repeat(351)+'。'+'己'.repeat(3742);
@@ -56,7 +56,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     original = (await root.query('SELECT enabled,platforms FROM collection_config WHERE singleton')).rows[0];
     await root.query(`INSERT INTO system_tags(id,parent_id,name,code) VALUES
       ($1,NULL,$1::uuid::text,'root_'||$1::uuid::text),($2,$1,'技术','group_'||$2::uuid::text),
-      ($3,$2,'机器人','leaf_'||$3::uuid::text)`,[category,parent,tagId]);
+      ($3,$2,'机器人','leaf_'||$3::uuid::text)`,[category,tagId,leaf]);
     await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES('bilibili',$1)",[tagId]);
     await root.query(`UPDATE collection_config SET enabled=true,
       platforms=jsonb_set(platforms,'{bilibili,enabled}','true') WHERE singleton`);
@@ -67,7 +67,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       if (original) {
         await root.query('UPDATE collection_config SET enabled=$1,platforms=$2 WHERE singleton',[original.enabled,original.platforms]);
         await root.query('DELETE FROM collection_topics WHERE tag_id=$1',[tagId]);
-        await root.query('DELETE FROM system_tags WHERE id=ANY($1::uuid[])',[[tagId,parent,category]]);
+        await root.query('DELETE FROM system_tags WHERE id=ANY($1::uuid[])',[[tagId,leaf,category]]);
         await root.query('UPDATE world_sources SET enabled=false WHERE source_key=$1',[sourceKey]);
       }
     } finally { await Promise.all([root,worker,api,scheduler].map(p=>p?.end())); }
@@ -194,7 +194,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       await syncWorldSources(scheduler,['bilibili','douyin']);
       await root.query('UPDATE world_sources SET next_run_at=now() WHERE source_key=$1',[key]);
       await withApplicationMetrics(metrics,()=>search({sourceKey:key}));
-      expect(keyword).toBe('机器人');
+      expect(keyword).toBe('技术');
       const [cached]=await cache.keys(config.queuePrefix+':world:play:*');
       expect(await cache.ttl(cached!)).toBeGreaterThan(0);
       expect(await cache.get(cached!)).not.toContain('fixture-sensitive');

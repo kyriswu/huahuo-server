@@ -1,3 +1,7 @@
+## P11 按二级主题采集
+
+隔离副本完成 PG 0080 到 0081 升级、Redis 和 Manticore 验证。无新增容器或环境变量。已回收本轮临时容器，未操作共享环境。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
 ## 聊天回复沉淀
 
 临时 PostgreSQL 和 Redis 验收完成并已回收，无迁移或新增运行配置。共享测试环境尚未部署该功能。[验收证据](acceptance/chat-history-management.md#验收证据)

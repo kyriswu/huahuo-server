@@ -13,7 +13,7 @@ const aid = '117822780939669', bvid = 'BV1L7SFzvEvh';
 const bili:WorldItem = {platform:'bilibili',platformItemId:aid,sourceUrl:'https://www.bilibili.com/video/av'+aid};
 const aweme = '7591234567890123456';
 const dy:WorldItem = {platform:'douyin',platformItemId:aweme,sourceUrl:'https://www.douyin.com/video/'+aweme};
-const first = {platform:dy.platform,page:1,offset:0,limit:1,path:['体育','球类','网球'],tagId:'local'};
+const first = {platform:dy.platform,page:1,offset:0,limit:1,keyword:'球类',tagId:'local'};
 const tik = <T>(data:T)=>({code:200,data:{code:0,data}});
 const manifest = tik({
   arc:{aid,bvid,title:'网球',owner:{name:'教练'},pubdate:1790000000,rights:{pay:0},state:0,videos:2},
