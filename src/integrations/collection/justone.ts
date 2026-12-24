@@ -87,12 +87,13 @@ function bilibiliDetail(data: Row, id: string): WorldCandidate {
 
 export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fetch): CollectionAdapter {
   const request = createRequest({
+    vendor:'justone',
     origin:'https://api.justoneapi.com',
     authorize(url) { url.searchParams.set('token',token); },
     unwrap(body,response) {
       if (body.code===302) rejected(429,response);
       if ([100,101,303,600].includes(body.code as number)) rejected(401,response);
-      if (body.code!==0) rejected(response.status,response);
+      if (body.code!==0) rejected(response.status,response,body.code);
       return body.data;
     },
   },fetchImpl);

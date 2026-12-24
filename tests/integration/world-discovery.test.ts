@@ -9,6 +9,7 @@ import { migrate } from '../../src/db/migrate.js';
 import { discoverWorldPage, mayFetchWorldDetail, syncWorldSources } from '../../src/modules/external-world/discovery.js';
 import { createRemoteWorldProvider } from '../../src/modules/external-world/remote.js';
 import { claim } from '../../src/modules/external-world/ledger.js';
+import { coolingDown, recordFailure } from '../../src/modules/external-world/backoff.js';
 import { ManticoreWorldStore } from '../../src/integrations/search-index/world.js';
 import { scheduleWorld, type WorldWake } from '../../src/modules/external-world/schedule.js';
 import { worldHandler } from '../../src/modules/external-world/runtime.js';
@@ -292,6 +293,76 @@ describe('world discovery with real scheduler and worker roles and an authorized
     expect((await source()).scan_state).toMatchObject({requests:1,valid_count:2,stop_reason:'quota'});
   });
 
+  it('isolates a full video backlog by platform and routes image/text separately from videos',async()=>{
+    const names=['bilibili','douyin','xiaohongshu'];
+    const keys=names.map(name=>name+':topic:'+tagId);
+    const old=(await root.query('SELECT platforms FROM collection_config')).rows[0].platforms;
+    try{
+      await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('douyin',$1),('xiaohongshu',$1)",[tagId]);
+      await root.query(`UPDATE collection_config SET updated_at=clock_timestamp(),platforms=
+        jsonb_set(jsonb_set(platforms,'{douyin,enabled}','true'),'{xiaohongshu,enabled}','true')`);
+      await syncWorldSources(scheduler,['bilibili','douyin','xiaohongshu']);
+      await root.query('UPDATE world_sources SET next_run_at=now() WHERE source_key=ANY($1)',[keys]);
+      await root.query(`INSERT INTO world_ingest_items(platform,platform_item_id,source_key,source_url)
+        SELECT 'bilibili',$1::text||n,$2,'test' FROM generate_series(1,100) n`,[prefix,key]);
+      const rows=(await root.query(`INSERT INTO world_ingest_items(platform,platform_item_id,source_key,source_url)
+        VALUES ('douyin',$1,$2,'test'),('xiaohongshu',$1,$3,'test') RETURNING article_id`,[prefix,keys[1],keys[2]])).rows;
+      const batches=new Map<string,WorldWake[]>();
+      const tick=()=>scheduleWorld(scheduler,true,async(jobs,lane)=>{batches.set(lane??'maintenance',jobs);},true);
+      await tick();
+      expect(batches.has('world-search-bilibili')).toBe(false);
+      expect(batches.get('world-search-douyin')).toContainEqual({sourceKey:keys[1]});
+      expect(batches.get('world-search-xiaohongshu')).toContainEqual({sourceKey:keys[2]});
+      expect(batches.get('world-collect')).toContainEqual({articleId:rows[1].article_id});
+      expect(batches.get('world-transcribe')?.slice(0,2)).toContainEqual({articleId:rows[0].article_id});
+      await recordFailure(worker,'asr',35_000);
+      expect(await coolingDown(worker,'asr')).toBe(true);
+      batches.clear();
+      await tick();
+      expect(batches.has('world-transcribe')).toBe(false);
+      expect(batches.get('world-collect')).toContainEqual({articleId:rows[1].article_id});
+      expect(batches.get('world-search-douyin')).toContainEqual({sourceKey:keys[1]});
+      await root.query("UPDATE world_provider_backoff SET retry_at=now() WHERE route='asr'");
+      expect(await coolingDown(worker,'asr')).toBe(false);
+      const lease=await claim(worker,Number(rows[1].article_id));
+      await lease!.beginRemoteRound();
+      await lease!.deferAudio();
+      batches.clear();
+      await tick();
+      expect(batches.get('world-collect')??[]).not.toContainEqual({articleId:rows[1].article_id});
+      expect(batches.get('world-transcribe')).toContainEqual({articleId:rows[1].article_id});
+      const res=await worker.query('SELECT attempts,pending_plan FROM world_ingest_items WHERE article_id=$1',[rows[1].article_id]);
+      expect(res.rows[0]).toEqual({attempts:0,pending_plan:{remote_rounds:1}});
+    } finally {
+      await root.query("DELETE FROM world_provider_backoff WHERE route='asr'");
+      await root.query('DELETE FROM world_ingest_items WHERE source_key=ANY($1)',[keys]);
+      await root.query('DELETE FROM world_sources WHERE source_key=ANY($1)',[keys]);
+      await root.query('UPDATE collection_config SET platforms=$1,updated_at=clock_timestamp()',[old]);
+    }
+  });
+
+  it('stops buying pages for a failing search route and immediately admits another vendor',async()=>{
+    const route='test-bili-'+tagId;
+    let calls=0;
+    const search={...provider,remote:true,searchRevision:()=>route,
+      list:async()=>{calls++;throw new WorldProviderError('WORLD_PROVIDER_REJECTED_301');}};
+    try {
+      await sync();
+      for(let i=0;i<3;i++){
+        await due();
+        await expect(discoverWorldPage(worker,key,search)).rejects.toThrow('WORLD_PROVIDER_REJECTED_301');
+      }
+      await due();
+      const before=(await source()).scan_state;
+      expect(await discoverWorldPage(worker,key,search)).toBe(0);
+      expect(calls).toBe(3);
+      expect((await source()).scan_state).toEqual(before);
+      expect(await discoverWorldPage(worker,key,{...provider,remote:true,searchRevision:()=>route+'-backup'})).toBe(2);
+    } finally {
+      await root.query('DELETE FROM world_provider_backoff WHERE route=$1',[route]);
+    }
+  });
+
   it('pauses remote discovery at 100 ready fetches while continuing work and syncing disabled topics', async () => {
     await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',$1)",[other]);
     await sync();
@@ -309,7 +380,7 @@ describe('world discovery with real scheduler and worker roles and an authorized
     const ids = new Set([...backlog.rows,...controls.rows].map(row=>row.article_id));
     const ours = (jobs:WorldWake[])=>jobs.filter(j=>'articleId' in j ? ids.has(j.articleId) : [key,secondKey].includes(j.sourceKey));
     const queued=await pending(true);
-    expect(queued).toHaveLength(50);
+    expect(ours(queued)).toHaveLength(6); // two priority tasks, four ready video wake-ups
     const priority=[{articleId:id('revoke')},{articleId:id('index')}];
     expect(ours(queued).slice(0,2)).toEqual(priority);
     expect(ours(queued).length).toBeGreaterThan(2);

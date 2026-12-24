@@ -1,14 +1,17 @@
 import type pg from 'pg';
 import type { WorldArticle, WorldBlock, WorldChunk, WorldStore } from '../../integrations/search-index/world.js';
 import { canonical } from '../../lib/crypto.js';
-import { claim, reserve, type Lease } from './ledger.js';
+import { claim, reserve, type ItemStage, type Lease } from './ledger.js';
 import { operation, type IndexPlan, type SavePlan } from './ingest-plan.js';
 import { buildChunks, ensure, ids, indexSpec, inputHash, manifest, restoreSources, sourceIds, splitMaterial, WorldConflict } from './material.js';
-import { type WorldProvider, WorldProviderError } from './provider.js';
+import { type WorldMaterial, type WorldItem, WorldProviderError } from './provider.js';
 import { mayFetchWorldDetail } from './discovery.js';
 import { directory, readSources } from './read.js';
 
-type DetailProvider = Pick<WorldProvider,'detail'|'remote'>;
+interface DetailProvider {
+  remote?:boolean;
+  detail(item:WorldItem,signal:AbortSignal,lease:Lease):Promise<WorldMaterial|'transcribe'>;
+}
 
 async function current(store:WorldStore, lease:Lease) {
   const {head,withdrawn} = await directory(store,lease.id,lease.signal);
@@ -59,6 +62,7 @@ async function fetchAndSave(lease:Lease, store:WorldStore, provider?:DetailProvi
   }
   if (head) manifest(head);
   const material = await detail(lease,provider);
+  if (material==='transcribe') return lease.deferAudio();
   const sources = splitMaterial(lease.id,material);
   if (head && !sources.length) return confirm(lease,head,provider?.remote);
   const blocks = sources.flatMap(s=>s.blocks);
@@ -103,6 +107,7 @@ async function save(lease:Lease, store:WorldStore, plan:SavePlan, provider?:Deta
     if (rows.length!==range.length) {
       if (!fresh) {
         const material = await detail(lease,provider);
+        if (material==='transcribe') return lease.deferAudio();
         const recovered = splitMaterial(lease.id,material,range[0]);
         ensure(canonical(recovered.map(s=>s.info))===canonical(parts),'WORLD_CHANGED_SOURCE');
         fresh = recovered.flatMap(s=>s.blocks);
@@ -219,8 +224,8 @@ async function execute(lease:Lease,store:WorldStore,provider?:DetailProvider) {
   }
 }
 
-export async function processWorldItem(pool:pg.Pool,store:WorldStore,articleId:number,provider?:DetailProvider) {
-  const lease = await claim(pool,articleId);
+export async function processWorldItem(pool:pg.Pool,store:WorldStore,articleId:number,provider?:DetailProvider,stage?:ItemStage) {
+  const lease = await claim(pool,articleId,stage);
   if (!lease) return 'skipped';
   try {
     await lease.run(()=>execute(lease,store,provider));

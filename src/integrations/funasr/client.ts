@@ -1,3 +1,4 @@
+import { Agent } from 'undici';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { readJsonResponse, ServiceHttpClient, ServiceHttpError } from '../http-client.js';
@@ -249,12 +250,22 @@ export class FunAsrClient {
 
   /** Synchronous multipart contract. The caller owns the processing lease and stores the result. */
   async transcribe(baseUrl:string, upload:AudioUpload, signal:AbortSignal):Promise<string> {
-    return this.upload(upload,signal,false,init=>this.request(baseUrl,'/v1/transcriptions',init,this.requestTimeoutMs,'transcribe',async response=>{
-      if (response.status!==200) this.reject(response);
-      const {text} = object(await this.read(response,this.maxResultBytes,'FUNASR_RESULT_RESPONSE_INVALID',false));
-      if (!validText(text)) throw new FunAsrError('FUNASR_RESULT_RESPONSE_INVALID',false);
-      return text;
-    }));
+    // The default transport aborts at 300 s even when the task deadline
+    // allows more. Scope both socket timers to this synchronous upload only.
+    const dispatcher = new Agent({headersTimeout:this.requestTimeoutMs,bodyTimeout:this.requestTimeoutMs});
+    try {
+      return await this.upload(upload,signal,false,init=>{
+        const request = {...init,dispatcher};
+        return this.request(baseUrl,'/v1/transcriptions',request,this.requestTimeoutMs,'transcribe',async response=>{
+          if (response.status!==200) this.reject(response);
+          const {text} = object(await this.read(response,this.maxResultBytes,'FUNASR_RESULT_RESPONSE_INVALID',false));
+          if (!validText(text)) throw new FunAsrError('FUNASR_RESULT_RESPONSE_INVALID',false);
+          return text;
+        });
+      });
+    } finally {
+      await dispatcher.destroy();
+    }
   }
 
   private async upload<T>(upload:AudioUpload & {callbackUrl?:string}, signal:AbortSignal|undefined, callback:boolean,
@@ -350,6 +361,9 @@ export class FunAsrClient {
     } catch (error) {
       if (error instanceof FunAsrError) throw error;
       init.signal?.throwIfAborted();
+      if (operation==='transcribe' && error instanceof Error && error.name==='TimeoutError') {
+        throw new FunAsrError('FUNASR_TIMEOUT',true);
+      }
       throw new FunAsrError('FUNASR_TRANSPORT_FAILED', true);
     }
   }

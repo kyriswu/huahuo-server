@@ -195,7 +195,7 @@ describe('external world configuration', () => {
     expect(initial.plan).toMatchObject({enabled:false,times:['06:00','18:00']});
     expect(initial.plan.platforms.map(p => p.platform)).toEqual(['xiaohongshu','douyin','bilibili']);
     expect(initial.plan.platforms[2]).toMatchObject({enabled:false,defaultCount:20,topics:[],
-      providers:{search:'justone',detail:'justone',fallback:'tikhub',media:'tikhub'}});
+      providers:{search:'tikhub',detail:'justone',fallback:'tikhub',media:'tikhub'}});
     const legacy = structuredClone(initial.plan);
     Object.assign(legacy.platforms[2]!, {platform:'wechat'});
     expect((await save(initial.revision,legacy)).statusCode).toBe(400);

@@ -24,6 +24,19 @@ beforeAll(() => migrate(config), 20000);
 afterAll(async () => { await Promise.all([owner, scheduler, worker, admin, api].map(pool => pool.end())); });
 
 describe('world ingestion tables and runtime grants', () => {
+  it('restricts shared cooldowns and audio handoff writes to workers', async () => {
+    await scheduler.query('SELECT platform,asr_required FROM world_ingest_items LIMIT 0');
+    await scheduler.query('SELECT route,retry_at FROM world_provider_backoff LIMIT 0');
+    await expect(scheduler.query('UPDATE world_ingest_items SET asr_required=true WHERE false')).rejects.toMatchObject(denied);
+    await expect(scheduler.query('DELETE FROM world_provider_backoff WHERE false')).rejects.toMatchObject(denied);
+    for (const role of [api,admin]) {
+      await expect(role.query('SELECT * FROM world_provider_backoff LIMIT 0')).rejects.toMatchObject(denied);
+    }
+    const route = randomUUID();
+    await worker.query('INSERT INTO world_provider_backoff VALUES ($1,1,now(),now())',[route]);
+    expect((await worker.query('DELETE FROM world_provider_backoff WHERE route=$1',[route])).rowCount).toBe(1);
+  });
+
   it('keeps configuration read-only for collection roles and exposes only the public event stream to API', async () => {
     for (const role of [scheduler, worker]) {
       await role.query('SELECT enabled, daily_minutes, platforms, updated_at FROM collection_config WHERE singleton');

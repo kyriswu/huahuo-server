@@ -27,6 +27,13 @@ export const worldSources = pgTable('world_sources', {
   check('world_sources_check', sql`(${t.leaseToken} IS NULL) = (${t.leaseUntil} IS NULL)`),
 ]);
 
+export const worldProviderBackoff = pgTable('world_provider_backoff', {
+  route: text().primaryKey(),
+  failures: integer().notNull(),
+  retryAt: instant('retry_at').notNull(),
+  failedAt: instant('failed_at').notNull(),
+}, t => [check('world_provider_backoff_failures_check', sql`${t.failures} > 0`)]);
+
 export const worldIngestItems = pgTable('world_ingest_items', {
   articleId: bigint('article_id', { mode: 'number' }).generatedAlwaysAsIdentity({ maxValue: articleMax }).primaryKey(),
   platform: text().notNull(),
@@ -36,6 +43,7 @@ export const worldIngestItems = pgTable('world_ingest_items', {
   sourceUrl: text('source_url').notNull(),
   firstSeenAt: instant('first_seen_at').notNull().defaultNow(),
   lastSeenAt: instant('last_seen_at').notNull().defaultNow(),
+  asrRequired: boolean('asr_required').notNull().default(false),
   nextAction: text('next_action', { enum: actions }).notNull().default('fetch'),
   dueAt: instant('due_at').notNull().defaultNow(),
   leaseToken: uuid('lease_token'),

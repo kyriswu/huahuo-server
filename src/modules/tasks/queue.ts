@@ -5,7 +5,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import type { QueueName } from './model.js';
-import { defaultTaskConcurrency, worldCollectionQueue } from './task-policy.js';
+import { defaultTaskConcurrency, isWorldQueue, worldQueues, worldAudioQueue, type WorldQueue } from './task-policy.js';
 import type { TaskEngine } from './engine.js';
 import type { Attempt } from './execution.js';
 import { RuntimeSettings } from '../runtime-settings/service.js';
@@ -21,6 +21,7 @@ export interface TaskWorkerOptions {
  metrics?: TaskMetrics;
  logger?: FastifyBaseLogger;
  queueJobs?: Readonly<Record<string,{ run(job:Job):Promise<unknown>; delayOnDrain?:boolean }>>;
+ audioConcurrency?():Promise<number>;
  beforeExecute?(attempt:Attempt):Promise<void>;
  startDedicated?(execute:(attempt:Attempt)=>Promise<void>):DedicatedConsumer;
  onConfiguration?():void;
@@ -75,9 +76,9 @@ export class TaskWorkers {
    try { await withApplicationMetrics(metrics,()=>settings.run(()=>runAttempt(attempt))); }
    finally { this.active--; }
   });
-  const names:(QueueName|typeof worldCollectionQueue)[]=[...config.workerQueues];
-  if(config.worldRemote && config.workerQueues.includes('maintenance') && options.queueJobs?.[worldCollectionQueue+':world.process']) {
-   names.push(worldCollectionQueue);
+  const names:(QueueName|WorldQueue)[]=[...config.workerQueues];
+  if(config.worldRemote && config.workerQueues.includes('maintenance')) {
+   names.push(...worldQueues.filter(q=>options.queueJobs?.[q+':world.process']));
   }
   this.workers=names.map(name=>{
    const w=new Worker(name,async (job,token)=>{
@@ -91,7 +92,7 @@ export class TaskWorkers {
     observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, 1));
     try{
     if(queueJob)return await queueJob.run(job);
-    if(name===worldCollectionQueue)return;
+    if(isWorldQueue(name))return;
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
@@ -108,7 +109,7 @@ export class TaskWorkers {
     this.active--;
     observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, -1));
    }
-   },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:name===worldCollectionQueue?1:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
+   },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:isWorldQueue(name)?1:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
    w.on('error',()=>undefined);return w;
   });
   const refresh = async () => {
@@ -116,9 +117,15 @@ export class TaskWorkers {
     await settings.run(async () => {
      options.onConfiguration?.();
      for (const w of this.workers) {
-      if(w.name!==worldCollectionQueue)w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
+      if (!isWorldQueue(w.name)) w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
       observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(w.name, w.concurrency));
       if (!w.isRunning() && !this.stopping) void w.run().catch(() => undefined);
+     }
+     // Start all lanes at their safe initial limits before observing the ASR pool.
+     const audio = this.workers.find(w=>w.name===worldAudioQueue);
+     if (audio && options.audioConcurrency) {
+      audio.concurrency = await options.audioConcurrency().catch(()=>1);
+      observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(audio.name, audio.concurrency));
      }
     });
    } catch { /* Keep last validated limits; task execution still requires a current DB snapshot. */ }

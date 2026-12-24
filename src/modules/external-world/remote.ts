@@ -1,3 +1,5 @@
+import { coolingDown, recordFailure } from './backoff.js';
+import type { Lease } from './ledger.js';
 import type { AppConfig } from '../../config/config.js';
 import { FunAsrClient, FunAsrError } from '../../integrations/funasr/client.js';
 import { digest, seal, unseal } from '../../lib/crypto.js';
@@ -8,7 +10,7 @@ import { withWorldAudio } from './audio.js';
 import { admitWorldAudio, type WorldAckCapacity } from './capacity.js';
 import { mayFetchWorldDetail } from './discovery.js';
 import { collectionRoute, searchRevision, type ResolvedWork } from './routing.js';
-import { canonicalWorkUrl, WorldProviderError, type WorldItem, type WorldProvider } from './provider.js';
+import { canonicalWorkUrl, WorldProviderError, type WorldItem, type WorldProvider, type WorldMaterial } from './provider.js';
 
 export interface RemoteDependencies {
   registry?: CollectionRegistry;
@@ -50,7 +52,11 @@ function playbackCache(config:AppConfig, secret:string, cache:Dependencies['cach
   };
 }
 
-export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependencies):WorldProvider {
+interface RemoteProvider extends WorldProvider {
+  prepare(item:WorldItem,signal:AbortSignal,lease:Lease):Promise<WorldMaterial|'transcribe'>;
+}
+
+export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependencies):RemoteProvider {
   const {funAsr} = config;
   const {ack,cache,fetchImpl,audio=withWorldAudio} = deps;
   if (funAsr?.role!=='worker') throw new Error('WORLD_REMOTE_NOT_CONFIGURED');
@@ -59,7 +65,36 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
   const client = new FunAsrClient({apiToken:funAsr.apiToken,requestTimeoutMs:funAsr.taskTimeoutMs,fetchImpl});
   const registry = deps.registry ?? createCollectionRegistry(config,fetchImpl);
   const playback = playbackCache(config,registry.cacheSecret,cache);
+  async function lookup(item:WorldItem,signal:AbortSignal,lease?:Lease) {
+    canonicalWorkUrl(item);
+    if (!lease || lease.item.platform!==item.platform || lease.item.platform_item_id!==item.platformItemId) {
+      throw new WorldProviderError('WORLD_LEASE_REQUIRED',true);
+    }
+    const guard = async () => {
+      signal.throwIfAborted();
+      if (!await mayFetchWorldDetail(lease.pool,lease.id,lease.item.lease_token)) throw new WorldProviderError('WORLD_SOURCE_PAUSED');
+      signal.throwIfAborted();
+    };
+    const beforeRequest = async () => {
+      await guard();
+      await lease.beginRemoteRound();
+    };
+    const route = collectionRoute(registry,item.platform,lease.item.providers);
+    const ctx = {signal,beforeRequest};
+    signal.throwIfAborted();
+    const cached = await playback.get(item,route.cacheVersion);
+    return {guard,beforeRequest,ctx,route,cached,lease};
+  }
   return {
+    async prepare(item,signal,lease) {
+      const {ctx,route,cached,guard}=await lookup(item,signal,lease);
+      if (cached || route.videoOnly) return 'transcribe';
+      const work=await route.resolve(item,ctx);
+      await guard();
+      if (work.candidate.material.mediaKind!=='video') return work.candidate.material;
+      await playback.put(item,route.cacheVersion,work);
+      return 'transcribe';
+    },
     remote:true, platforms, searchRevision,
     async list(input,signal,providers) {
       const route = collectionRoute(registry,input.platform,providers);
@@ -77,24 +112,12 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
           await Promise.all(writes);
         }};
     },
-    async detail(item,signal,lease) {
-      canonicalWorkUrl(item);
-      if (!lease || lease.item.platform!==item.platform || lease.item.platform_item_id!==item.platformItemId) {
-        throw new WorldProviderError('WORLD_LEASE_REQUIRED',true);
-      }
-      const guard = async () => {
-        signal.throwIfAborted();
-        if (!await mayFetchWorldDetail(lease.pool,lease.id,lease.item.lease_token)) throw new WorldProviderError('WORLD_SOURCE_PAUSED');
-        signal.throwIfAborted();
+    async detail(item,signal,inputLease) {
+      const {guard,beforeRequest,ctx,route,cached,lease}=await lookup(item,signal,inputLease);
+      const checkAudio = async () => {
+        if (await coolingDown(lease.pool,'asr')) throw new WorldProviderError('WORLD_ASR_WAITING');
       };
-      const beforeRequest = async () => {
-        await guard();
-        await lease.beginRemoteRound();
-      };
-      const route = collectionRoute(registry,item.platform,lease.item.providers);
-      const ctx = {signal,beforeRequest};
-      signal.throwIfAborted();
-      const cached = await playback.get(item,route.cacheVersion);
+      await checkAudio();
       const reserveAudio = async () => {
         if (ack && funAsr.compute.provider!=='fixed') {
           await guard();
@@ -125,10 +148,21 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
         const idempotencyKey = 'world-'+digest(JSON.stringify([item.platform,item.platformItemId,id==='0'?0:id]));
         const text = await route.transcribePart(item,work,index,!!cached,ctx,
           (urls,budget)=>audio(item.platform,urls,signal,async upload=>{
+            // A different replica can be throttled while we download or decode.
+            await checkAudio();
             await beforeRequest();
             try { return await client.transcribe(baseUrl,{...upload,idempotencyKey},signal); }
             catch (error) {
-              if (error instanceof FunAsrError) throw new WorldProviderError('WORLD_ASR_FAILED',!error.retryable,error.retryAfterMs);
+              if (error instanceof FunAsrError) {
+                // A timed-out synchronous request may still own the CPU slot.
+                // Gate other articles too, including jobs queued before the failure.
+                const timedOut = error.code==='FUNASR_TIMEOUT' || error.status===408 || error.status===504;
+                if (error.status===429 || timedOut || error.code==='FUNASR_TRANSPORT_FAILED') {
+                  await recordFailure(lease.pool,'asr',Math.max(30_000,error.retryAfterMs ?? 0));
+                }
+                const code=error.status===429 ? 'WORLD_ASR_THROTTLED' : timedOut ? 'WORLD_ASR_TIMEOUT' : 'WORLD_ASR_FAILED';
+                throw new WorldProviderError(code,!error.retryable,error.retryAfterMs);
+              }
               throw error;
             }
           },budget));
