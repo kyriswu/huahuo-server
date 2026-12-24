@@ -380,37 +380,6 @@
   border-top: 0;
 }
 
-.deployment-summary {
-  display: grid;
-  gap: 12px 20px;
-  margin-block: 16px;
-}
-
-.deployment-summary dt {
-  color: var(--color-console-muted);
-  font-size: .8125rem;
-}
-
-.deployment-summary dd {
-  margin-top: 4px;
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-}
-
-.deployment-keys {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-  border-block: 1px solid var(--color-console-line);
-}
-
-.deployment-keys li {
-  min-width: 0;
-  padding: 8px 12px;
-  background: var(--color-console-canvas);
-  font-size: .75rem;
-  overflow-wrap: anywhere;
-}
-
 @media (min-width: 40rem) {
   .configuration-settings .ant-form-item-row {
     display: grid;
@@ -427,8 +396,7 @@
     max-width: 28rem;
   }
 
-  .node-fields,
-  .deployment-summary {
+  .node-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

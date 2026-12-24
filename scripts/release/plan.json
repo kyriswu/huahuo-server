@@ -1,25 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-world-pipeline",
-  "baseRevision": "f3b97bda3afd3ec7b1d87b3667183ebe71444677",
+  "id": "20261224-admin-asr-scheduling-copy",
+  "baseRevision": "38bb7d18667bcdf07a497ed7173ce68167d2b971",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0088_world_pipeline.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261224-world-pipeline/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/world-schema.test.ts",
-      "caseName": "world ingestion tables and runtime grants preserves legacy discovery and lease writes across audio handoff"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅追加带常量默认值的分流字段、空的退避表和角色授权。旧记录由平台和处理阶段识别，无需回填。"
+      "reason": "调整 Admin 运行配置页签和处理节点说明。"
     }
   },
   "configuration": {
@@ -40,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 分离三个搜索队列、图文和视频转写，Scheduler 按平台调度。Admin 调整 B 站默认搜索供应商。迁移覆盖四个数据库角色，API 契约和任务载荷不变。H5 与 Web 保留原镜像。",
-    "steps": "先验收 0088 及角色授权，再按 Worker、Scheduler、API、Admin 顺序滚动更新。由 PG 重新投递旧消息，无需清空队列。核验就绪状态与采集计划。",
-    "recovery": "若采集异常，先暂停受影响的平台，核对队列和在途租约。按发布流程恢复上次成功镜像，保留新增列、退避记录、已写原文和迁移账本。旧调度可根据原有动作继续投递。"
+    "impact": "更新热 GPU 与腾讯天籁的调度说明，保留仅用 ACK CPU 选项，移除重复的空闲回收行、功能开关和部署配置页签。",
+    "steps": "更新 Admin，核对运行配置的六个页签、并发与容量导航、调度说明、应急选项和空闲回收时长。",
+    "recovery": "按测试发布流程恢复上一版 Admin 镜像。"
   },
   "smoke": "health"
 }
