@@ -4,7 +4,7 @@ import type { Redis } from 'ioredis';
 import { assertQueueControlReady, ensurePeriodicJob, queueControlConnection } from './periodic.js';
 import type { AppConfig } from '../../config/config.js';
 import { queues, type QueueName } from './model.js';
-import { worldQueues, type WorldQueue } from './task-policy.js';
+import { worldAsrQueue, worldQueues, type WorldQueue } from './task-policy.js';
 import type { Delivery, TaskPublisher } from './scheduler.js';
 
 // Scheduler publishes deliveries without loading Worker execution dependencies.
@@ -12,9 +12,14 @@ export class QueuePublisher implements TaskPublisher {
   readonly connection: Redis;
   readonly queues: Map<QueueName, Queue>;
   private readonly remote = new Map<WorldQueue, Queue>();
+  readonly worldAsr: Queue;
 
   constructor(config: AppConfig) {
     this.connection = queueControlConnection(config.redisQueueUrl);
+    // Deliveries already admitted before collection was disabled still need
+    // their own lane for receipts, reconciliation and retries.
+    this.worldAsr = new Queue(worldAsrQueue,{connection:this.connection,prefix:config.queuePrefix});
+    this.worldAsr.on('error',()=>undefined);
     if (config.worldRemote) {
       for (const name of worldQueues) {
         const queue = new Queue(name,{connection:this.connection,prefix:config.queuePrefix});
@@ -32,7 +37,8 @@ export class QueuePublisher implements TaskPublisher {
   async publish(delivery: Delivery) {
     if (delivery.queue === 'voiceprint') return;
     assertQueueControlReady(this.connection);
-    const queue = this.queues.get(delivery.queue)!;
+    const queue = delivery.background ? this.worldAsr : this.queues.get(delivery.queue);
+    if (!queue) throw new Error('QUEUE_JOB_UNAVAILABLE');
     const existing = await queue.getJob(delivery.id);
     if (existing) {
       const state = await existing.getState();
@@ -75,7 +81,7 @@ export class QueuePublisher implements TaskPublisher {
 
   async close() {
     try {
-      await Promise.all([...this.remote.values(),...this.queues.values()].map(queue => queue.close()));
+      await Promise.all([this.worldAsr.close(), ...[...this.remote.values(),...this.queues.values()].map(queue => queue.close())]);
     } finally {
       this.connection.disconnect();
     }

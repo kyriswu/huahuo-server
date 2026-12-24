@@ -39,7 +39,7 @@ export function gpuReporter(pool: pg.Pool, mode: Extract<FunAsrComputeConfig, { 
           AND j.ack_pool_key IS NULL AND a.provider='acs' AND a.state<>'released'
         UNION ALL
         SELECT j.base_url FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id
-        WHERE j.gpu_waiting_at IS NOT NULL AND j.finished_at IS NULL AND j.allocation_id IS NULL
+        WHERE j.world_article_id IS NULL AND j.gpu_waiting_at IS NOT NULL AND j.finished_at IS NULL AND j.allocation_id IS NULL
           AND j.ack_pool_key IS NULL AND t.cancel_requested_at IS NULL AND t.state='queued'
       ) j`);
     if (!activity) return;

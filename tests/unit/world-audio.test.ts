@@ -4,15 +4,28 @@ import { access, readFile, writeFile } from 'node:fs/promises';
 import { request } from 'node:https';
 import { dirname } from 'node:path';
 import { Readable } from 'node:stream';
-import { buffer } from 'node:stream/consumers';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import type { Platform } from '../../src/modules/collection-config/plan.js';
+import type { DownloadBudget } from '../../src/modules/tasks/video-download.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withWorldAudio } from '../../src/modules/external-world/audio.js';
+import { extractWorldAudio } from '../../src/modules/external-world/audio.js';
 import { extractLocalAudio } from '../../src/modules/tasks/local-audio-extraction.js';
 import { videoDownloadByteLimit } from '../../src/modules/tasks/video-download.js';
 
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }));
 vi.mock('node:https', async original => ({ ...await original<typeof import('node:https')>(), request: vi.fn() }));
 vi.mock('../../src/modules/tasks/local-audio-extraction.js', () => ({ extractLocalAudio: vi.fn() }));
+
+async function extract(platform:Platform, urls:string[], signal:AbortSignal, budget?:DownloadBudget) {
+  const directory=await mkdtemp(join(tmpdir(),'world-test-'));
+  const target=join(directory,'audio.wav');
+  try {
+    await extractWorldAudio(platform,urls,target,directory,signal,budget);
+    return await readFile(target);
+  } finally { await rm(directory,{recursive:true,force:true}); }
+}
 
 const signal = new AbortController().signal;
 const wav = Buffer.alloc(48, 1);
@@ -38,27 +51,19 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe('external world audio', () => {
-  it('tries distinct mirrors and removes the input before streaming the WAV', async () => {
+  it('tries distinct mirrors and removes the input after extracting the WAV', async () => {
     reply(403);
     reply(200);
-    const result = await withWorldAudio('douyin', [media, media, 'http://v.douyinvod.com/backup'], signal, async audio => {
-      expect(audio).toMatchObject({ filename: 'audio.wav', sizeBytes: wav.length, mimeType: 'audio/wav' });
-      const [input] = vi.mocked(extractLocalAudio).mock.calls[0]!;
-      await expect(access(input)).rejects.toMatchObject({ code: 'ENOENT' });
-      return buffer(audio.body);
-    });
+    const result = await extract('douyin', [media, media, 'http://v.douyinvod.com/backup'], signal);
     expect(result).toEqual(wav);
     expect(request).toHaveBeenCalledTimes(2);
     expect(vi.mocked(request).mock.calls[1]![0]).toMatchObject({ protocol: 'https:', hostname: 'v.douyinvod.com' });
     await expect(access(dirname(vi.mocked(extractLocalAudio).mock.calls[0]![0]))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('uses the playback Referer for Bilibili DASH and preserves a failing submit without refreshing the source', async () => {
+  it('uses the playback Referer for Bilibili DASH without refreshing the source', async () => {
     reply(200);
-    const failure = new Error('FUNASR_TRANSPORT_FAILED');
-    const submit = vi.fn(async () => { throw failure; });
-    await expect(withWorldAudio('bilibili', ['https://audio.bilivideo.cn/dash.m4s', 'https://cdn.bilivideo.com/b'],
-      signal, submit)).rejects.toBe(failure);
+    await extract('bilibili', ['https://audio.bilivideo.cn/dash.m4s', 'https://cdn.bilivideo.com/b'],signal);
     expect(request).toHaveBeenCalledWith(expect.any(URL),
       expect.objectContaining({ headers: expect.objectContaining({ referer: 'https://www.bilibili.com/' }) }), expect.any(Function));
     expect(request).toHaveBeenCalledTimes(1);
@@ -69,7 +74,7 @@ describe('external world audio', () => {
     reply(302, { location: 'https://xhscdn.com.example/outside' });
     const urls = ['/tmp/video', 'file:///etc/passwd', 'https://user@xhscdn.com/x', 'https://xhscdn.com:9000/x',
       'https://xhscdn.com.example/x', 'https://notxhscdn.com/x', media, 'https://sns-video-hw.xhscdn.com/source'];
-    await expect(withWorldAudio('xiaohongshu', urls, signal, vi.fn())).rejects.toMatchObject({ code: 'WORLD_MEDIA_UNAVAILABLE' });
+    await expect(extract('xiaohongshu', urls, signal)).rejects.toMatchObject({ code: 'WORLD_MEDIA_UNAVAILABLE' });
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenCalledTimes(1);
     expect(extractLocalAudio).not.toHaveBeenCalled();
@@ -77,7 +82,7 @@ describe('external world audio', () => {
 
   it('blocks non-public DNS responses even for a permitted CDN', async () => {
     vi.mocked(lookup).mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }] as never);
-    await expect(withWorldAudio('douyin', [media], signal, vi.fn()))
+    await expect(extract('douyin', [media], signal))
       .rejects.toMatchObject({ code: 'WORLD_MEDIA_FORBIDDEN', blocked: true });
     expect(request).not.toHaveBeenCalled();
   });
@@ -86,7 +91,7 @@ describe('external world audio', () => {
     reply(200);
     vi.mocked(extractLocalAudio).mockRejectedValueOnce(new Error('AUDIO_EXTRACTION_FAILED'));
     reply(200, { 'content-length': String(videoDownloadByteLimit) });
-    await expect(withWorldAudio('douyin', [media, 'https://video.douyinvod.com/file'], signal, vi.fn()))
+    await expect(extract('douyin', [media, 'https://video.douyinvod.com/file'], signal))
       .rejects.toMatchObject({ code: 'WORLD_MEDIA_UNAVAILABLE' });
     expect(request).toHaveBeenCalledTimes(2);
     expect(extractLocalAudio).toHaveBeenCalledTimes(1);
@@ -97,20 +102,18 @@ describe('external world audio', () => {
     const budget = { remaining: 9 };
     reply(200);
     vi.mocked(extractLocalAudio).mockRejectedValueOnce(new Error('AUDIO_EXTRACTION_FAILED'));
-    const submit = vi.fn();
-    const get = (id: number) => withWorldAudio('bilibili', ['https://cdn.bilivideo.com/'+id], signal, submit, budget);
+    const get = (id: number) => extract('bilibili', ['https://cdn.bilivideo.com/'+id], signal, budget);
     await expect(get(1)).rejects.toMatchObject({ code: 'WORLD_MEDIA_UNAVAILABLE' });
     expect(budget.remaining).toBe(4);
     reply(200, { 'content-length': '5' });
     await expect(get(2)).rejects.toMatchObject({ code: 'WORLD_MEDIA_TOO_LARGE', blocked: true });
     expect(extractLocalAudio).toHaveBeenCalledTimes(1);
-    expect(submit).not.toHaveBeenCalled();
   });
 
   it('limits four expired links and reports a stable refresh code', async () => {
     const urls = Array.from({ length: 8 }, (_, i) => media + i);
     for (let i=0; i<4; i++) reply(403);
-    await expect(withWorldAudio('douyin', urls, signal, vi.fn()))
+    await expect(extract('douyin', urls, signal))
       .rejects.toMatchObject({ message: 'WORLD_MEDIA_UNAVAILABLE', blocked: false });
     expect(request).toHaveBeenCalledTimes(4);
   });
@@ -122,9 +125,7 @@ describe('external world audio', () => {
       await writeFile(target, wav);
       lease.abort(new Error('WORLD_LEASE_LOST'));
     });
-    const submit = vi.fn();
-    await expect(withWorldAudio('douyin', [media], lease.signal, submit)).rejects.toThrow('WORLD_LEASE_LOST');
-    expect(submit).not.toHaveBeenCalled();
+    await expect(extract('douyin', [media], lease.signal)).rejects.toThrow('WORLD_LEASE_LOST');
     await expect(access(dirname(vi.mocked(extractLocalAudio).mock.calls[0]![0]))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

@@ -6,7 +6,7 @@ import { platforms, type Platform } from '../collection-config/plan.js';
 import { providerOptions } from '../collection-config/providers.js';
 import { maxRemoteRounds, type Action, type CleanupPlan, type IndexPlan, type SavePlan } from './ingest-plan.js';
 import { ensure, maxArticleId, validId } from './material.js';
-import { WorldProviderError } from './provider.js';
+import { WorldProviderError, type WorldMaterial } from './provider.js';
 
 type Event = 'article_collected'|'content_ready'|'withdrawn';
 // A retry, a publication and a withdrawal have different legal receipts.
@@ -19,6 +19,7 @@ type Completion =
   | [action:'blocked',hash:string|null,events:['withdrawn']]
   | [action:'reconcile',hash:string,events:[],delayMs:number,plan:CleanupPlan];
 interface Item {
+  asr_material?: { material:WorldMaterial; mediaHash:string } | null;
   article_id:string;
   platform:Platform;
   providers?:unknown;
@@ -35,10 +36,16 @@ interface Item {
 }
 
 export type ItemStage = 'maintenance' | 'detail' | 'audio';
+export const worldObjectKey = (id:string) => 'world-asr/'+id+'.wav';
 export const videoPlatforms = platforms.filter(p=>providerOptions(p).videoOnly);
 // Scheduling and claim must agree even when an old wake-up arrives after
 // handoff. Recovery first checks the stored blocks and needs audio only on a miss.
 export const needsAudio = `(i.asr_required OR (i.next_action='fetch' AND i.platform=ANY($4::text[])))`;
+
+// A missed completion notification is recoverable from the part/task links alone.
+export const asrSettled = `EXISTS (SELECT 1 FROM world_asr_parts p WHERE p.article_id=i.article_id)
+  AND NOT EXISTS (SELECT 1 FROM world_asr_parts p LEFT JOIN tasks t ON t.id=p.task_id
+    WHERE p.article_id=i.article_id AND (t.id IS NULL OR t.state NOT IN ('succeeded','failed','cancelled')))`;
 
 export async function claim(pool: pg.Pool, id: number, stage?: ItemStage) {
   ensure(validId(id,maxArticleId));
@@ -51,7 +58,8 @@ export async function claim(pool: pg.Pool, id: number, stage?: ItemStage) {
         WHEN i.next_action IN ('index','repair','revoke') THEN 'maintenance'
         WHEN ${needsAudio} THEN 'audio' ELSE 'detail' END)
       AND (next_action='revoke' OR revoked_at IS NULL)
-      AND (next_action<>'fetch' OR EXISTS (SELECT 1 FROM world_sources s
+      AND (next_action<>'waiting_asr' OR (${asrSettled}))
+      AND (next_action NOT IN ('fetch','waiting_asr') OR EXISTS (SELECT 1 FROM world_sources s
         WHERE s.enabled AND (s.source_key=i.source_key OR s.source_key=ANY(i.source_keys))))
     RETURNING *, (SELECT c.platforms->i.platform->'providers'
                     FROM collection_config c WHERE c.singleton) AS providers`,[id,randomUUID(),stage,videoPlatforms]);
@@ -71,6 +79,7 @@ export async function reserve(tx: pg.PoolClient, key:'block'|'chunk'|'change'|'b
 export class Lease {
   readonly id: number;
   private readonly controller = new AbortController();
+  heartbeatClient?:pg.PoolClient;
   private remoteStart?:Promise<void>;
   private remoteRound = 0;
   readonly signal = this.controller.signal;
@@ -110,7 +119,7 @@ export class Lease {
   }
 
   async renew() {
-    const result = await this.pool.query(`UPDATE world_ingest_items
+    const result = await (this.heartbeatClient ?? this.pool).query(`UPDATE world_ingest_items
       SET lease_until=clock_timestamp()+interval '90 seconds'
       WHERE article_id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()
         AND (revoked_at IS NULL OR next_action='revoke')`, [this.id,this.item.lease_token]);
@@ -129,12 +138,18 @@ export class Lease {
     finally { clearInterval(timer); await pulse; }
   }
 
-  private async check(tx:pg.PoolClient) {
+  async check(tx:pg.PoolClient) {
     this.signal.throwIfAborted();
     const result = await tx.query(`SELECT article_id FROM world_ingest_items
       WHERE article_id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()
         AND (revoked_at IS NULL OR next_action='revoke') FOR UPDATE`, [this.id,this.item.lease_token]);
     if (!result.rowCount) throw new Error('WORLD_LEASE_LOST');
+  }
+
+  async handoff(tx:pg.PoolClient) {
+    await tx.query(`UPDATE world_ingest_items SET next_action='waiting_asr',asr_required=false,
+      lease_token=NULL,lease_until=NULL,due_at=now(),attempts=0,last_error_code=NULL
+      WHERE article_id=$1`,[this.id]);
   }
 
   async prepare<T extends SavePlan|IndexPlan>(fn:(tx:pg.PoolClient)=>Promise<T>):Promise<T> {

@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type QueueName, type TaskRow, event, enqueueIntent, retryDelay, taskEventFieldsSql, taskEventSql } from './model.js';
+import { type QueueName, type TaskRow, funAsrTaskKind, event, enqueueIntent, retryDelay, taskEventFieldsSql, taskEventSql } from './model.js';
 import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type WorkerDeliveryPolicy } from './delivery-policy.js';
 import type { Attempt, TaskFailure, TaskResolver, TaskStepOutcome } from './execution.js';
 import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../../plugins/metrics.js';
@@ -28,11 +28,14 @@ export class TaskEngine {
  constructor(readonly pool:pg.Pool,readonly leaseMs=15000,private readonly options:TaskEngineOptions={}){}
  runTransaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.options.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.options.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
- async claim(id:string,owner:string,queue:QueueName):Promise<Attempt|null>{
+ async claim(id:string,owner:string,queue:QueueName,background?:boolean):Promise<Attempt|null>{
   const delivery=this.options.delivery;
+  const lane=queue!=='transcription' || background===undefined ? 'true'
+    : background ? `t.user_id IS NULL AND t.kind='${funAsrTaskKind}'` : 't.user_id IS NOT NULL';
   return this.runTransaction(async tx=>{
    const {rows:[row]}=await tx.query<TaskRow>(`SELECT t.* FROM tasks t WHERE t.id=$1 AND t.available_at<=now()
     AND t.queue=$2 AND (${delivery?.supportedKinds??'true'})
+    AND (${lane})
     AND ((${runnableTaskSql}) OR (${releasedLeaseSql} AND ${continuationTaskSql(delivery?.continuations)}))
     FOR UPDATE`,[id,queue]);
    return row?this.claimLocked(tx,row,owner):null;

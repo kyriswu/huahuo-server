@@ -1,5 +1,13 @@
-import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
+import type { StoragePort } from '../../src/modules/storage/port.js';
+import { preparePart, reserveParts } from '../../src/modules/external-world/asr.js';
+
+vi.mock('../../src/modules/external-world/asr.js',()=>({
+  resumePreparation:async()=>false,
+  reserveParts:vi.fn(async (_lease:Lease,_bucket:string,candidate:import('../../src/integrations/collection/types.js').WorldCandidate)=>candidate.media.map((part:{id:string},ordinal:number)=>({ordinal,part_id:part.id}))),
+  preparePart:vi.fn(async (_lease:Lease,_storage:StoragePort,_part:unknown,generate:(wav:string,directory:string)=>Promise<void>)=>generate('audio.wav','fixture')),
+  registerWorldAsr:vi.fn(),
+}));
 import type { AppConfig } from '../../src/config/config.js';
 import { Lease } from '../../src/modules/external-world/ledger.js';
 import { WorldProviderError, type WorldItem } from '../../src/modules/external-world/provider.js';
@@ -37,10 +45,10 @@ const search = {code:0,data:{business_data:[{type:1,data:{aweme_info:video('sear
 const detail = {code:0,data:{aweme_detail:video('detail')}};
 const throttle = ()=>new Response('sensitive',{status:429,headers:{'retry-after':'35'}});
 
-// Exercise the real provider parsers, cache envelope, source guard and ASR client in memory.
+// Exercise provider parsers, cache, source guards and ordered preparation.
 function fixture(item:WorldItem,...responses:unknown[]) {
-  const steps:string[] = [], keys:(string|null)[] = [];
-  const state = {allowed:true,cacheValue:'',badDownloads:0,cooling:false,throttleDuringDownload:false};
+  const steps:string[] = [];
+  const state = {allowed:true,cacheValue:'',badDownloads:0,cooling:false};
   const query = vi.fn(async()=>({rows:[{allowed:state.allowed,cooling:state.cooling ? 1 : 0}]}));
   const pool = {query} as unknown as Lease['pool'];
   const lease = new Lease(pool,{
@@ -54,26 +62,25 @@ function fixture(item:WorldItem,...responses:unknown[]) {
     get:async()=>state.cacheValue,
     set:vi.fn(async(_id:string,value:string)=>{state.cacheValue=value;return 'OK';}),
   };
-  const fetchImpl:typeof fetch = async(input,init)=>{
+  const fetchImpl:typeof fetch = async(input)=>{
     const url = new URL(String(input));
     const cid = url.searchParams.get('cid');
     steps.push(url.pathname.split('/').pop()! + (cid ? '-'+cid : ''));
-    if (url.hostname==='asr.invalid') keys.push(new Headers(init?.headers).get('idempotency-key'));
+    if (url.hostname==='asr.invalid') throw new Error('Unexpected synchronous ASR');
     const response = responses.shift();
     if (typeof response==='function') return response(state);
     return response instanceof Response ? response : Response.json(response);
   };
-  const audio:RemoteDependencies['audio'] = async(_platform,urls,_signal,consume)=>{
+  const audio:RemoteDependencies['audio'] = async(_platform,urls)=>{
     steps.push(new URL(urls[0]!).pathname);
-    if (state.throttleDuringDownload) state.cooling=true;
     if (state.badDownloads>0) {
       state.badDownloads--;
       throw new WorldProviderError('WORLD_MEDIA_UNAVAILABLE');
     }
-    return consume({filename:'audio.wav',mimeType:'audio/wav',sizeBytes:1,body:Readable.from([Buffer.from('a')])});
   };
-  const provider = createRemoteWorldProvider(config,{fetchImpl,audio,cache:cache as unknown as RemoteDependencies['cache']});
-  return {steps,keys,state,cache,lease,provider,begin,query,
+  const target={storage:{} as StoragePort,bucket:'fixture'};
+  const provider = createRemoteWorldProvider(config,{fetchImpl,audio,target,cache:cache as unknown as RemoteDependencies['cache']});
+  return {steps,state,cache,lease,provider,begin,query,
     prepare:()=>provider.prepare(item,lease.signal,lease),
     list:async()=>{
       const page=await provider.list(first,lease.signal);
@@ -83,7 +90,7 @@ function fixture(item:WorldItem,...responses:unknown[]) {
     read:()=>provider.detail(item,lease.signal,lease)};
 }
 
-describe('external world remote provider with simulated vendors, cache, audio and ASR',()=>{
+describe('external world remote provider with simulated vendors, cache, audio and handoff',()=>{
   it('defers playback writes until selection and writes at most once per selected ID',async()=>{
     const hits=search.data.business_data;
     const {provider,lease,cache}=fixture(dy,{...search,data:{...search.data,business_data:[...hits,...hits]}});
@@ -96,32 +103,32 @@ describe('external world remote provider with simulated vendors, cache, audio an
   });
 
   it('can still fetch details after a playback cache write fails',async()=>{
-    const {list,cache,steps,read}=fixture(dy,search,detail,{text:'转写'});
+    const {list,cache,steps,read}=fixture(dy,search,detail);
     cache.set.mockRejectedValueOnce(new Error('redis down'));
     await list();
     await read();
-    expect(steps).toEqual(['v4','v2','/detail.mp4','transcriptions']);
+    expect(steps).toEqual(['v4','v2','/detail.mp4']);
   });
 
   it('defaults to TikHub search and JustOneAPI details, requesting playback only for the missing part',async()=>{
     const card={param:aid,goto:'av',av:{title:'网球',author:'教练'}};
     const {read,steps,lease,provider} = fixture(bili,tik({items:[card]}),{code:0,data:alternative},
-      {text:'握拍'},stream(222),{text:'击球'});
+      stream(222));
     lease.item.providers=undefined;
     const page=await provider.list({...first,platform:'bilibili'},lease.signal);
     expect(page.items).toEqual([{platformItemId:aid,sourceUrl:bili.sourceUrl}]);
-    expect((await read()).parts[0]?.text).toBe('握拍\n\n击球');
-    expect(steps).toEqual(['fetch_search_by_type','v2','/alternative.m4s','transcriptions',
-      'fetch_video_playurl-222','/222.m4s','transcriptions']);
+    expect(await read()).toBe('waiting_asr');
+    expect(steps).toEqual(['fetch_search_by_type','v2','/alternative.m4s',
+      'fetch_video_playurl-222','/222.m4s']);
   });
 
   it('uses independent playback after a bad embedded URL without requesting the same directory twice',async()=>{
     const single = {...alternative,videoData:{...alternative.videoData,videos:1,pages:[{page:1,cid:111}]}};
-    const {read,steps,lease,state} = fixture(bili,{code:0,data:single},stream(111),{text:'握拍'});
+    const {read,steps,lease,state} = fixture(bili,{code:0,data:single},stream(111));
     lease.item.providers=undefined;
     state.badDownloads=1;
-    expect((await read()).parts[0]?.text).toBe('握拍');
-    expect(steps).toEqual(['v2','/alternative.m4s','fetch_video_playurl-111','/111.m4s','transcriptions']);
+    expect(await read()).toBe('waiting_asr');
+    expect(steps).toEqual(['v2','/alternative.m4s','fetch_video_playurl-111','/111.m4s']);
   });
 
   it('only consults the alternative detail endpoint on transient failures, never on a restricted work',async()=>{
@@ -129,40 +136,40 @@ describe('external world remote provider with simulated vendors, cache, audio an
     denied.lease.item.providers=undefined;
     await expect(denied.read()).rejects.toMatchObject({blocked:true});
     expect(denied.steps).toEqual(['v2']);
-    const retry = fixture(bili,new Response('',{status:503}),manifest,stream(111),{text:'握拍'},stream(222),{text:'击球'});
+    const retry = fixture(bili,new Response('',{status:503}),manifest,stream(111),stream(222));
     retry.lease.item.providers=undefined;
-    await expect(retry.read()).resolves.toMatchObject({title:'网球'});
+    await expect(retry.read()).resolves.toBe('waiting_asr');
     expect(retry.steps.slice(0,3)).toEqual(['v2','fetch_one_video','fetch_video_playurl-111']);
   });
 
   it('never reuses encrypted media after a provider change and rejects an invalid policy before a request',async()=>{
-    const {read,list,steps,lease} = fixture(dy,search,detail,{text:'训练'});
+    const {read,list,steps,lease} = fixture(dy,search,detail);
     await list();
     lease.item.providers={search:'justone',detail:'justone',fallback:'justone',media:null};
     await expect(read()).rejects.toThrow('WORLD_ROUTE_INVALID');
     lease.item.providers={search:'tikhub',detail:'justone',fallback:null,media:null};
-    expect((await read()).parts[0]?.text).toBe('训练');
-    expect(steps).toEqual(['v4','v2','/detail.mp4','transcriptions']);
+    expect(await read()).toBe('waiting_asr');
+    expect(steps).toEqual(['v4','v2','/detail.mp4']);
   });
 
-  it('waits for each Bilibili transcript before fetching the next part and uses a distinct key per CID',async()=>{
-    const {read,steps,keys} = fixture(bili,manifest,stream(111),{text:'握拍'},stream(222),{text:'挥拍'});
-    expect((await read()).parts).toEqual([{part:'transcript',origin:'asr',text:'握拍\n\n挥拍'}]);
-    expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s','transcriptions',
-      'fetch_video_playurl-222','/222.m4s','transcriptions']);
-    expect(keys).toEqual([expect.stringMatching(/^world-/u),expect.stringMatching(/^world-/u)]);
-    expect(keys[0]).not.toBe(keys[1]);
+  it('prepares Bilibili parts in page order and hands off once',async()=>{
+    vi.mocked(reserveParts).mockClear();
+    const {read,steps} = fixture(bili,manifest,stream(111),stream(222));
+    expect(await read()).toBe('waiting_asr');
+    expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s',
+      'fetch_video_playurl-222','/222.m4s']);
+    expect(vi.mocked(reserveParts).mock.calls[0]![2].media.map((p:{id:string})=>p.id)).toEqual(['111','222']);
   });
 
   it('refreshes failed P1 media once via JustOneAPI and continues with the original P2',async()=>{
     const {state,read,steps,begin} = fixture(bili,manifest,stream(111),{code:0,data:alternative},
-      {text:'握拍'},stream(222),{text:'挥拍'});
+      stream(222));
     state.badDownloads=1;
-    expect((await read()).parts[0]?.text).toBe('握拍\n\n挥拍');
+    expect(await read()).toBe('waiting_asr');
     expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s','v2','/alternative.m4s',
-      'transcriptions','fetch_video_playurl-222','/222.m4s','transcriptions']);
+      'fetch_video_playurl-222','/222.m4s']);
     // Each outbound API call checks the same lease. The lease counts the round once.
-    expect(begin).toHaveBeenCalledTimes(6);
+    expect(begin).toHaveBeenCalledTimes(4);
   });
 
   it.each([
@@ -178,16 +185,14 @@ describe('external world remote provider with simulated vendors, cache, audio an
     expect(steps.at(-1)).toBe('v2');
   });
 
-  it('does not use P1 as a substitute for P2 or refresh media on P1 ASR errors',async()=>{
-    const later = fixture(bili,manifest,stream(111),(state:{badDownloads:number})=>{
-      state.badDownloads=1;
-      return Response.json({text:'握拍'});
-    },stream(222));
+  it('does not use the first part as a substitute for the second',async()=>{
+    const later = fixture(bili,manifest,stream(111),stream(222));
+    vi.mocked(preparePart).mockImplementationOnce(async (_lease,_storage,_part,generate)=>{
+      await generate('audio.wav','fixture');
+      later.state.badDownloads=1;
+    });
     await expect(later.read()).rejects.toMatchObject({code:'WORLD_MEDIA_UNAVAILABLE'});
     expect(later.steps.at(-1)).toBe('/222.m4s');
-    const firstPart = fixture(bili,manifest,stream(111),throttle());
-    await expect(firstPart.read()).rejects.toMatchObject({code:'WORLD_ASR_THROTTLED'});
-    expect(firstPart.steps.at(-1)).toBe('transcriptions');
   });
 
   it('rechecks the source before paying for replacement media',async()=>{
@@ -200,22 +205,14 @@ describe('external world remote provider with simulated vendors, cache, audio an
     expect(steps).not.toContain('v2');
   });
 
-  it('rejects the whole work on a later ASR failure, preserves backoff and reuses the manifest and keys on retry',async()=>{
-    const {read,steps,keys} = fixture(bili,manifest,stream(111),{text:'握拍'},stream(222),throttle(),
-      stream(111),{text:'握拍'},stream(222),{text:'挥拍'});
-    await expect(read()).rejects.toMatchObject({code:'WORLD_ASR_THROTTLED',blocked:false,retryAfterMs:35000});
-    expect((await read()).parts[0]?.text).toBe('握拍\n\n挥拍');
-    expect(steps.filter(s=>s==='fetch_one_video')).toHaveLength(1);
-    expect(keys.slice(0,2)).toEqual(keys.slice(2));
-  });
-
   it('checks the source again before the next paid stream request',async()=>{
-    const {read,steps} = fixture(bili,manifest,stream(111),(state:{allowed:boolean})=>{
+    const {read,steps,state} = fixture(bili,manifest,stream(111));
+    vi.mocked(preparePart).mockImplementationOnce(async (_lease,_storage,_part,generate)=>{
+      await generate('audio.wav','fixture');
       state.allowed=false;
-      return Response.json({text:'握拍'});
     });
     await expect(read()).rejects.toMatchObject({code:'WORLD_SOURCE_PAUSED'});
-    expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s','transcriptions']);
+    expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s']);
   });
 
   it('does not start a cached download after the remote round limit',async()=>{
@@ -235,11 +232,6 @@ describe('external world remote provider with simulated vendors, cache, audio an
     expect(begin).not.toHaveBeenCalled();
   });
 
-  it('returns metadata with no invented text when every part is silent',async()=>{
-    const {read} = fixture(bili,manifest,stream(111),{text:''},stream(222),{text:' \n'});
-    await expect(read()).resolves.toMatchObject({title:'网球',mediaKind:'video',parts:[]});
-  });
-
   it('uses the full note body without downloading media, caching playback or calling ASR',async()=>{
     const id = '697c0eee000000000a03c308';
     const item:WorldItem = {platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
@@ -252,45 +244,27 @@ describe('external world remote provider with simulated vendors, cache, audio an
     expect(cache.set).not.toHaveBeenCalled();
   });
 
-  it('hands a mixed-feed video to the audio worker without a second lookup and checks shared cooldown first',async()=>{
+  it('hands a mixed-feed video to the audio worker without a second lookup',async()=>{
     const id='697c0eee000000000a03c308';
     const item:WorldItem={platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
     const note={id,type:'video',title:'网球',user:{nickname:'教练'},timestamp:1790000000,
       video_info_v2:{media:{stream:{h264:[{master_url:'https://sns-video-al.xhscdn.com/video.mp4'}]}}}};
-    const {prepare,read,state,steps,cache,begin}=fixture(item,tik([{note_list:[note]}]),{text:'握拍'});
+    const {prepare,read,steps,cache,begin}=fixture(item,tik([{note_list:[note]}]));
     await expect(prepare()).resolves.toBe('transcribe');
     expect(steps).toEqual(['get_note_detail']);
     expect(cache.set).toHaveBeenCalledTimes(1);
     begin.mockClear();
-    state.cooling=true;
-    await expect(read()).rejects.toMatchObject({code:'WORLD_ASR_WAITING'});
-    expect(begin).not.toHaveBeenCalled();
-    state.cooling=false;
-    await expect(read()).resolves.toMatchObject({parts:[{part:'transcript',origin:'asr',text:'握拍'}]});
-    expect(steps).toEqual(['get_note_detail','/video.mp4','transcriptions']);
+    await expect(read()).resolves.toBe('waiting_asr');
+    expect(steps).toEqual(['get_note_detail','/video.mp4']);
   });
 
-  it('keeps playback out of discovery records and does not pay for detail when ASR is throttled',async()=>{
-    const {list,read,steps,cache,state,query} = fixture(dy,search,throttle());
+  it('keeps playback out of discovery records and hands the cached video to storage',async()=>{
+    const {list,read,steps,cache,state} = fixture(dy,search);
     expect((await list()).items).toEqual([{platformItemId:aweme,sourceUrl:dy.sourceUrl}]);
     expect(cache.set).toHaveBeenCalledWith(expect.any(String),expect.any(String),'EX',900);
     expect(state.cacheValue).not.toContain('sig=private');
-    await expect(read()).rejects.toMatchObject({code:'WORLD_ASR_THROTTLED',blocked:false,retryAfterMs:35000});
-    expect(steps).toEqual(['v4','/search.mp4','transcriptions']);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO world_provider_backoff'),['asr',35]);
-  });
-
-  it('skips the upload when another worker was throttled during download',async()=>{
-    const {read,steps,state}=fixture(dy,detail);
-    state.throttleDuringDownload=true;
-    await expect(read()).rejects.toMatchObject({code:'WORLD_ASR_WAITING'});
-    expect(steps).toEqual(['v2','/detail.mp4']);
-  });
-
-  it('pauses other uploads when the upstream gateway times out',async()=>{
-    const {read,query}=fixture(dy,detail,new Response(null,{status:504}));
-    await expect(read()).rejects.toMatchObject({code:'WORLD_ASR_TIMEOUT',blocked:false});
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO world_provider_backoff'),['asr',30]);
+    await expect(read()).resolves.toBe('waiting_asr');
+    expect(steps).toEqual(['v4','/search.mp4']);
   });
 
   it('does not accept encrypted playback copied to a different work',async()=>{
@@ -308,25 +282,25 @@ describe('external world remote provider with simulated vendors, cache, audio an
   });
 
   it.each(['corrupt','expired'])('recovers from a %s playback entry using one detail lookup',async reason=>{
-    const {list,read,steps,state} = fixture(dy,search,detail,{text:'转写'});
+    const {list,read,steps,state} = fixture(dy,search,detail);
     await list();
     expect(state.cacheValue.length).toBeGreaterThan(0);
     if (reason==='corrupt') state.cacheValue='invalid-ciphertext';
     const now = Date.now();
     const clock = vi.spyOn(Date,'now').mockReturnValue(now+(reason==='expired'?901000:0));
     try {
-      expect((await read()).parts[0]?.text).toBe('转写');
-      expect(steps).toEqual(['v4','v2','/detail.mp4','transcriptions']);
+      expect(await read()).toBe('waiting_asr');
+      expect(steps).toEqual(['v4','v2','/detail.mp4']);
     } finally { clock.mockRestore(); }
   });
 
   it.each([1,2])('refreshes stale URLs once even when %i downloads fail',async failures=>{
-    const {list,read,steps,state} = fixture(dy,search,detail,{text:'转写'});
+    const {list,read,steps,state} = fixture(dy,search,detail);
     await list();
     state.badDownloads=failures;
-    if (failures===1) expect((await read()).parts[0]?.text).toBe('转写');
+    if (failures===1) expect(await read()).toBe('waiting_asr');
     else await expect(read()).rejects.toMatchObject({code:'WORLD_MEDIA_UNAVAILABLE'});
-    expect(steps).toEqual(['v4','/search.mp4','v2','/detail.mp4',...(failures===1?['transcriptions']:[])]);
+    expect(steps).toEqual(['v4','/search.mp4','v2','/detail.mp4']);
   });
 
   it('stops before billing on an absent or unrelated lease, paused source or aborted signal',async()=>{

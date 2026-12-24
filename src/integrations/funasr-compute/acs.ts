@@ -207,7 +207,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     }
   }
 
-  async start(id: string, signal?: AbortSignal, options?: { preferDefault?: boolean }): Promise<void> {
+  async start(id: string, signal?: AbortSignal, options?: { preferDefault?: boolean; gpuOnly?: boolean }): Promise<void> {
     const name = allocationName(id);
     signal?.throwIfAborted();
     const previous = await this.getAllocation(name, signal);
@@ -216,10 +216,11 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const startupDeadline = Date.now() + this.options.startupTimeoutSeconds * 1000;
     // A replacement can start at the existing default batch. Keep the original
     // fingerprint and persist the offset before creating any candidate Jobs.
+    const plan = options?.gpuOnly ? this.options : this.plan;
     const batchOffset = options?.preferDefault
-      ? Math.max(0, this.plan.candidates.findIndex(candidate => 'cpuImage' in candidate || candidate.qos !== 'best-effort')) : 0;
-    const data = { fingerprint: this.fingerprint, attempt, startupDeadline: String(startupDeadline),
-      phase: 'submitting', submissionComplete: 'false', candidateCount: String(this.plan.candidates.length),
+      ? Math.max(0, plan.candidates.findIndex(candidate => 'cpuImage' in candidate || candidate.qos !== 'best-effort')) : 0;
+    const data = { fingerprint: options?.gpuOnly ? planFingerprint(this.options,plan) : this.fingerprint, attempt, startupDeadline: String(startupDeadline),
+      phase: 'submitting', submissionComplete: 'false', candidateCount: String(plan.candidates.length),
       batchOffset: String(batchOffset), jobUids: '[]' };
     let claimed: Allocation;
     try {

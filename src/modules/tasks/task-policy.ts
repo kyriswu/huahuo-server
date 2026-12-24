@@ -3,6 +3,8 @@ export type QueueName = typeof queues[number];
 // Internal wake-ups only. Never create a personal task or bill a user on this queue.
 export const worldCollectionQueue = 'world-collect';
 export const worldAudioQueue = 'world-transcribe';
+// The logical task queue stays transcription. Only the delivery lane differs.
+export const worldAsrQueue = 'world-asr';
 export const worldSearchQueues = {
   bilibili: 'world-search-bilibili', douyin: 'world-search-douyin', xiaohongshu: 'world-search-xiaohongshu',
 } as const;

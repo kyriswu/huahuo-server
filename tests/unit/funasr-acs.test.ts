@@ -323,6 +323,21 @@ describe('ACS FunASR compute', () => {
     expect(cluster.jobSubmissions()).toHaveLength(6);
   });
 
+  it('persists a GPU-only plan across restarts even when the user pool has a CPU tier',async()=>{
+    const config=defaultAcsOptions({FUNASR_COMPUTE_CPU_IMAGE:'registry.example/funasr-cpu@sha256:'+'b'.repeat(64)});
+    const cluster=new FakeCluster();
+    const pool=new AcsFunAsrCompute(config,cluster.request);
+    await pool.start('world-only',undefined,{gpuOnly:true});
+    cluster.failJobs();
+    await pool.status('world-only');
+    await pool.status('world-only');
+    cluster.failJobs();
+    const restarted=new AcsFunAsrCompute(config,cluster.request);
+    await expect(restarted.status('world-only')).resolves.toEqual({state:'failed'});
+    expect(cluster.jobSubmissions()).toHaveLength(config.candidates.length);
+    expect(cluster.jobSubmissions().every(job=>!JSON.stringify(job.body).includes('general-purpose'))).toBe(true);
+  });
+
   it('tries CPU only after both GPU batches are gone and begins the next allocation on GPU', async () => {
     const cpuImage = 'registry.example/funasr-cpu@sha256:' + 'b'.repeat(64);
     const config = defaultAcsOptions({ FUNASR_COMPUTE_CPU_IMAGE: cpuImage });

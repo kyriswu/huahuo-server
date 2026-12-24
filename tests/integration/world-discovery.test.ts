@@ -114,6 +114,8 @@ describe('world discovery with real scheduler and worker roles and an authorized
   it('routes the next page and work using persisted policy without carrying a cursor or duplicating an AV',async()=>{
     const config = loadTestConfig('worker',{...process.env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
       REDIS_KEY_PREFIX:'routing-'+tagId,WORLD_ENABLED:'true',WORLD_REMOTE_ENABLED:'true',
+      STORAGE_DRIVER:'aliyun-oss',STORAGE_ALIYUN_OSS_ENDPOINT:'https://oss-cn-beijing.aliyuncs.com',
+      STORAGE_ALIYUN_OSS_BUCKET:'fixture',ALIYUN_RAM_ACCESS_KEY_ID:'fixture',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture',
       JUSTONE_API_TOKEN:'fixture-jo',TIKHUB_API_TOKEN:'fixture-tik',FUNASR_API_TOKEN:'fixture-asr',
       FUNASR_COMPUTE_PROVIDER:'fixed',FUNASR_COMPUTE_CALLBACK_ORIGIN:'https://server.internal',
       FUNASR_COMPUTE_FIXED_BASE_URL:'http://funasr.internal:8000',
@@ -319,7 +321,7 @@ describe('world discovery with real scheduler and worker roles and an authorized
       expect(await coolingDown(worker,'asr')).toBe(true);
       batches.clear();
       await tick();
-      expect(batches.has('world-transcribe')).toBe(false);
+      expect(batches.get('world-transcribe')).toContainEqual({articleId:rows[0].article_id});
       expect(batches.get('world-collect')).toContainEqual({articleId:rows[1].article_id});
       expect(batches.get('world-search-douyin')).toContainEqual({sourceKey:keys[1]});
       await root.query("UPDATE world_provider_backoff SET retry_at=now() WHERE route='asr'");

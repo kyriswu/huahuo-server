@@ -167,7 +167,8 @@ it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingest
   expect(label('purpose')).toBe('integration');
   expect(label('run')).toBe(ownedRun);
   expect(label('owner')).toBe(await realpath(process.cwd()));
-  const sql=(await readFile('scripts/release/changes/20261224-world-pipeline/verify-db.sql','utf8')).trim().replace(/;$/, '');
+  const sql=(await readFile('scripts/release/changes/20261224-world-pipeline/verify-db.sql','utf8')).trim().replace(/;$/, '')
+    .replace("'revoked_at','asr_required'", "'revoked_at','asr_required','asr_material'");
   const checkAs=(role:string, name:string)=>`SET LOCAL ROLE ${role};
     SELECT '${name}',bool_and(ok) FROM (${sql}) checks; RESET ROLE;`;
   const input=`BEGIN;

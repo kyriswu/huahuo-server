@@ -81,8 +81,8 @@ describe('ACS pool decisions', () => {
       { ...mixed, lifetimeSeconds: 700 })).toBe(false);
   });
 
-  it('respects world CPU reservations without adding world work to ACS demand', async () => {
-    let personal = false, world = 1;
+  it('excludes world work from ACK CPU demand', async () => {
+    let personal = false;
     const assignment = vi.fn(), allocation = vi.fn();
     const connect = async () => ({
       async query(statement: string | { text: string }) {
@@ -96,7 +96,7 @@ describe('ACS pool decisions', () => {
         if (sql.includes('FROM public.funasr_ack_node_pools')) {
           return { rows: [{ readyAt: new Date(), maxConcurrency: 2, desiredOperation: null, removal: [] }] };
         }
-        if (sql.includes('FROM public.world_ingest_items')) return { rows: [{ active: world, queued: 0 }] };
+        if (sql.includes('FROM public.world_ingest_items')) throw new Error('Unexpected world CPU reservations');
         if (sql.includes('FOR UPDATE OF t,j')) assignment();
         if (sql.includes('INSERT INTO funasr_allocations')) allocation();
         if (sql.includes('AS cooling')) return { rows: [{ active: false, count: 0, starting: false, cooling: false }] };
@@ -107,17 +107,14 @@ describe('ACS pool decisions', () => {
     const database = { connect } as unknown as pg.Pool;
     const settings = { provider: 'ack-cpu' as const, baseUrl: 'http://funasr.test', startupTimeoutMs: 60_000,
       regionId: 'test', clusterId: 'cluster', nodePoolId: 'pool', submissionConcurrency: 1 };
-    const store = new FunAsrNodePoolStore(database, settings, true, 600_000, true);
+    const store = new FunAsrNodePoolStore(database, settings, true, 600_000);
     const pool = new AcsFunAsrPool(database, { start: vi.fn(), status: vi.fn(), release: vi.fn() },
       { maxPods: 1, idleMs: 10_000, waitMs: 600_000, taskTimeoutMs: 1_800_000, ack: { store, settings } });
     expect(await pool.collect()).toBe('standby');
     personal = true;
     pool.wake();
     expect(await pool.collect()).toBe('active');
-    expect(assignment).not.toHaveBeenCalled();
     expect(allocation).not.toHaveBeenCalled();
-    world = 0;
-    await pool.collect();
     expect(assignment).toHaveBeenCalledOnce();
   });
 

@@ -5,7 +5,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import type { QueueName } from './model.js';
-import { defaultTaskConcurrency, isWorldQueue, worldQueues, worldAudioQueue, type WorldQueue } from './task-policy.js';
+import { defaultTaskConcurrency, isWorldQueue, worldAsrQueue, worldQueues, type WorldQueue } from './task-policy.js';
 import type { TaskEngine } from './engine.js';
 import type { Attempt } from './execution.js';
 import { RuntimeSettings, currentRuntimeConfig } from '../runtime-settings/service.js';
@@ -22,7 +22,6 @@ export interface TaskWorkerOptions {
  metrics?: TaskMetrics;
  logger?: FastifyBaseLogger;
  queueJobs?: Readonly<Record<string,{ run(job:Job):Promise<unknown>; delayOnDrain?:boolean }>>;
- audioConcurrency?():Promise<number>;
  beforeExecute?(attempt:Attempt):Promise<void>;
  startDedicated?(execute:(attempt:Attempt)=>Promise<void>,concurrency?:number):DedicatedConsumer;
  onConfiguration?():void;
@@ -68,7 +67,7 @@ export class TaskWorkers {
     }
     finally{
      clearInterval(timer);
-     observeTaskMetrics(metrics, m => m.recordTaskStage?.(a.task.queue, 'execution', (performance.now() - startedAt) / 1000));
+     observeTaskMetrics(metrics, m => m.recordTaskStage?.(a.task.queue==='transcription' && !a.task.user_id ? worldAsrQueue : a.task.queue, 'execution', (performance.now() - startedAt) / 1000));
     }
     });
   };
@@ -77,7 +76,8 @@ export class TaskWorkers {
    try { await withApplicationMetrics(metrics,()=>settings.run(()=>runAttempt(attempt))); }
    finally { this.active--; }
   };
-  const names:(QueueName|WorldQueue)[]=[...config.workerQueues];
+  const names:(QueueName|WorldQueue|typeof worldAsrQueue)[]=[...config.workerQueues];
+  if(config.funAsr?.role==='worker' && config.workerQueues.includes('transcription')) names.push(worldAsrQueue);
   if(config.worldRemote && config.workerQueues.includes('maintenance')) {
    names.push(...worldQueues.filter(q=>options.queueJobs?.[q+':world.process']));
   }
@@ -97,7 +97,8 @@ export class TaskWorkers {
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
-    const attempt=await engine.claim(job.data.taskId,config.instanceId,name);
+    const background=name===worldAsrQueue;
+    const attempt=await engine.claim(job.data.taskId,config.instanceId,background?'transcription':name,background);
     if(attempt){
      // Re-armed Redis jobs retain their original timestamp.
      const processedOn = job.processedOn;
@@ -110,7 +111,7 @@ export class TaskWorkers {
     this.active--;
     observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, -1));
    }
-   },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:isWorldQueue(name)?1:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
+   },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:isWorldQueue(name)||name===worldAsrQueue?1:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
    w.on('error',()=>undefined);return w;
   });
   const refresh = async () => {
@@ -118,15 +119,9 @@ export class TaskWorkers {
     const voiceprintConcurrency=await settings.run(async () => {
      options.onConfiguration?.();
      for (const w of this.workers) {
-      if (!isWorldQueue(w.name)) w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
+      if (!isWorldQueue(w.name) && w.name!==worldAsrQueue) w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
       observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(w.name, w.concurrency));
       if (!w.isRunning() && !this.stopping) void w.run().catch(() => undefined);
-     }
-     // Start all lanes at their safe initial limits before observing the ASR pool.
-     const audio = this.workers.find(w=>w.name===worldAudioQueue);
-     if (audio && options.audioConcurrency) {
-      audio.concurrency = await options.audioConcurrency().catch(()=>1);
-      observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(audio.name, audio.concurrency));
      }
      return currentRuntimeConfig()?.voiceprint?.dispatchConcurrency;
     });

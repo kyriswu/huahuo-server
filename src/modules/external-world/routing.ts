@@ -62,8 +62,8 @@ export function collectionRoute({adapters}:CollectionRegistry, platform:Platform
     }
   }
 
-  async function transcribePart(item:WorldItem, work:ResolvedWork, index:number, cached:boolean,
-    ctx:CollectionContext, transcribe:(urls:string[],budget:DownloadBudget)=>Promise<string>) {
+  async function preparePart(item:WorldItem, work:ResolvedWork, index:number, cached:boolean,
+    ctx:CollectionContext, prepare:(urls:string[],budget:DownloadBudget)=>Promise<void>) {
     const {candidate,from} = work;
     const part = candidate.media[index]!;
     const budget = {remaining:videoDownloadByteLimit};
@@ -76,7 +76,7 @@ export function collectionRoute({adapters}:CollectionRegistry, platform:Platform
       const unique = [...new Set(urls)].filter(url=>!tried.has(url)).slice(0,Math.min(reserve?2:4,4-tried.size));
       if (!unique.length) return;
       unique.forEach(url=>tried.add(url));
-      try { return await transcribe(unique,budget); }
+      try { await prepare(unique,budget); return true; }
       catch (error) {
         if (!(error instanceof WorldProviderError) || !mediaFailure(error)) throw error;
         failure = error;
@@ -119,7 +119,7 @@ export function collectionRoute({adapters}:CollectionRegistry, platform:Platform
   }
 
   return {
-    cacheVersion, resolve, transcribePart, videoOnly:providerOptions(platform).videoOnly,
+    cacheVersion, resolve, preparePart, videoOnly:providerOptions(platform).videoOnly,
     async search(input:SearchInput, context:CollectionContext) {
       const source = adapters[search];
       if (!source?.search || !primary?.detail) missing();

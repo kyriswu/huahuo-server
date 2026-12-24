@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config/config.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { queues, worldQueues } from '../modules/tasks/task-policy.js';
+import { queues, worldAsrQueue, worldQueues } from '../modules/tasks/task-policy.js';
 import { telemetryIdentity } from '../observability/identity.js';
 import type { WorldSearchResult } from '../modules/external-world/search/contracts.js';
 import type { DecisionStats } from '../modules/external-world/search/decision.js';
@@ -15,7 +15,7 @@ const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'storage.
   'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
 const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 3600];
-const taskQueues = [...queues, 'voiceprint', 'asset-graph', ...worldQueues] as const;
+const taskQueues = [...queues, 'voiceprint', 'asset-graph', worldAsrQueue, ...worldQueues] as const;
 export type TaskResult = 'success' | 'failure';
 export type TaskStage = 'outbox' | 'redis_wait' | 'execution';
 export type DocumentStage = 'probe' | 'node_admission' | 'job_queue' | 'chunk_queue_max' |

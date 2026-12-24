@@ -1,13 +1,11 @@
-import { coolingDown, recordFailure } from './backoff.js';
 import type { Lease } from './ledger.js';
 import type { AppConfig } from '../../config/config.js';
-import { FunAsrClient, FunAsrError } from '../../integrations/funasr/client.js';
 import { digest, seal, unseal } from '../../lib/crypto.js';
 import type { Dependencies } from '../../plugins/dependencies.js';
 import { createCollectionRegistry, type CollectionRegistry } from '../../integrations/collection/registry.js';
 import { platforms } from '../collection-config/plan.js';
-import { withWorldAudio } from './audio.js';
-import { admitWorldAudio, type WorldAckCapacity } from './capacity.js';
+import { extractWorldAudio } from './audio.js';
+import { preparePart, registerWorldAsr, reserveParts, resumePreparation, type WorldStorage } from './asr.js';
 import { mayFetchWorldDetail } from './discovery.js';
 import { collectionRoute, searchRevision, type ResolvedWork } from './routing.js';
 import { canonicalWorkUrl, WorldProviderError, type WorldItem, type WorldProvider, type WorldMaterial } from './provider.js';
@@ -15,9 +13,9 @@ import { canonicalWorkUrl, WorldProviderError, type WorldItem, type WorldProvide
 export interface RemoteDependencies {
   registry?: CollectionRegistry;
   cache?: Dependencies['cache'];
-  ack?: WorldAckCapacity;
+  target?: WorldStorage;
   fetchImpl?: typeof fetch;
-  audio?: typeof withWorldAudio;
+  audio?: typeof extractWorldAudio;
 }
 
 const ttl = 900;
@@ -52,17 +50,13 @@ function playbackCache(config:AppConfig, secret:string, cache:Dependencies['cach
   };
 }
 
-interface RemoteProvider extends WorldProvider {
+interface RemoteProvider extends Omit<WorldProvider,'detail'> {
+  detail(item:WorldItem,signal:AbortSignal,lease?:Lease):Promise<WorldMaterial|'waiting_asr'>;
   prepare(item:WorldItem,signal:AbortSignal,lease:Lease):Promise<WorldMaterial|'transcribe'>;
 }
 
 export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependencies):RemoteProvider {
-  const {funAsr} = config;
-  const {ack,cache,fetchImpl,audio=withWorldAudio} = deps;
-  if (funAsr?.role!=='worker') throw new Error('WORLD_REMOTE_NOT_CONFIGURED');
-  const baseUrl = funAsr.compute.provider==='fixed' ? funAsr.compute.baseUrl : ack?.settings.baseUrl;
-  if (!baseUrl) throw new Error('WORLD_FUNASR_ENDPOINT');
-  const client = new FunAsrClient({apiToken:funAsr.apiToken,requestTimeoutMs:funAsr.taskTimeoutMs,fetchImpl});
+  const {target,cache,fetchImpl,audio=extractWorldAudio} = deps;
   const registry = deps.registry ?? createCollectionRegistry(config,fetchImpl);
   const playback = playbackCache(config,registry.cacheSecret,cache);
   async function lookup(item:WorldItem,signal:AbortSignal,lease?:Lease) {
@@ -114,66 +108,28 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
     },
     async detail(item,signal,inputLease) {
       const {guard,beforeRequest,ctx,route,cached,lease}=await lookup(item,signal,inputLease);
-      const checkAudio = async () => {
-        if (await coolingDown(lease.pool,'asr')) throw new WorldProviderError('WORLD_ASR_WAITING');
-      };
-      await checkAudio();
-      const reserveAudio = async () => {
-        if (ack && funAsr.compute.provider!=='fixed') {
-          await guard();
-          await admitWorldAudio(lease,ack);
-        }
-      };
-      // Reserve before paying for video details. Mixed feeds may return text.
-      const videoOnly = cached || route.videoOnly;
-      if (videoOnly) await reserveAudio();
+      if (target && await resumePreparation(lease,target)) return 'waiting_asr';
       const work = cached ?? await route.resolve(item,ctx);
       const {candidate} = work;
       if (candidate.material.mediaKind!=='video') {
         await guard();
+        if (lease.item.asr_material) throw new WorldProviderError('WORLD_MEDIA_CHANGED',true);
         return candidate.material;
       }
+      if (!target) throw new WorldProviderError('WORLD_AUDIO_STORAGE_UNAVAILABLE');
       if (!cached) await playback.put(item,route.cacheVersion,work);
-      if (!videoOnly) await reserveAudio();
-      const ids = candidate.media.map(p=>p.id);
-      if (!ids.length || ids.length>64 || ids.some(id=>!id) || new Set(ids).size!==ids.length) {
-        throw new WorldProviderError('WORLD_MEDIA_INVALID',true);
-      }
-      // Cached videos bypass detail. Count their first download after admission,
-      // even if decoding fails before ASR. Later requests share this lease's debit.
+      const parts = await reserveParts(lease,target.bucket,candidate);
       if (cached) await beforeRequest();
-      const parts:string[] = [];
-      let length = 0;
-      for (const [index,id] of ids.entries()) {
-        const idempotencyKey = 'world-'+digest(JSON.stringify([item.platform,item.platformItemId,id==='0'?0:id]));
-        const text = await route.transcribePart(item,work,index,!!cached,ctx,
-          (urls,budget)=>audio(item.platform,urls,signal,async upload=>{
-            // A different replica can be throttled while we download or decode.
-            await checkAudio();
-            await beforeRequest();
-            try { return await client.transcribe(baseUrl,{...upload,idempotencyKey},signal); }
-            catch (error) {
-              if (error instanceof FunAsrError) {
-                // A timed-out synchronous request may still own the CPU slot.
-                // Gate other articles too, including jobs queued before the failure.
-                const timedOut = error.code==='FUNASR_TIMEOUT' || error.status===408 || error.status===504;
-                if (error.status===429 || timedOut || error.code==='FUNASR_TRANSPORT_FAILED') {
-                  await recordFailure(lease.pool,'asr',Math.max(30_000,error.retryAfterMs ?? 0));
-                }
-                const code=error.status===429 ? 'WORLD_ASR_THROTTLED' : timedOut ? 'WORLD_ASR_TIMEOUT' : 'WORLD_ASR_FAILED';
-                throw new WorldProviderError(code,!error.retryable,error.retryAfterMs);
-              }
-              throw error;
-            }
-          },budget));
-        if (text.trim()) {
-          length += text.length + (parts.length ? 2 : 0);
-          if (length>2_000_000) throw new WorldProviderError('WORLD_TEXT_TOO_LONG',true);
-          parts.push(text);
-        }
+      for (const part of parts) {
+        if (part.ready_at) continue;
+        await route.preparePart(item,work,part.ordinal,!!cached,ctx,
+          (urls,budget)=>preparePart(lease,target,part,async (wav,directory)=>{
+            await guard();
+            await audio(item.platform,urls,wav,directory,signal,budget);
+          }));
       }
-      await guard();
-      return {...candidate.material,parts:parts.length ? [{part:'transcript',origin:'asr',text:parts.join('\n\n')}] : []};
+      await registerWorldAsr(lease);
+      return 'waiting_asr';
     },
   };
 }

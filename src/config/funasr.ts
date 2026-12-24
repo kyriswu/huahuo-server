@@ -6,7 +6,7 @@ export type FunAsrWorkflowConfig =
   | { role: 'api-server'; callbackSecret: string; taskCredits: number }
   | { role: 'worker'; compute: Exclude<FunAsrComputeConfig, { provider: 'disabled' }>; callbackOrigin: string;
       apiToken: string; callbackWaitMs: number; taskTimeoutMs: number; computeWaitMs: number;
-      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number; maxComputePods?: number; tianlai?: TianlaiConfig };
+      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number; maxComputePods?: number; worldMaxWaitMs?: number; tianlai?: TianlaiConfig };
 
 export const funAsrCallbackBodyLimit = 16 * 1024 * 1024;
 
@@ -56,6 +56,9 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
     // Leaving it unset keeps older Workers compatible during the rollout.
     ...(compute.provider === 'acs' && acsPoolLimit && {
       maxComputePods: integer('FUNASR_COMPUTE_MAX_PODS', 1, 1, 5),
+    }),
+    ...(env.WORLD_ENABLED==='true' && env.WORLD_REMOTE_ENABLED==='true' && {
+      worldMaxWaitMs: integer('WORLD_ASR_MAX_WAIT_MS',43_200_000,0,2_147_483_647),
     }),
     taskTimeoutMs: integer('FUNASR_TASK_TIMEOUT_MS', 1_800_000, uploadTimeoutMs + callbackWaitMs + 1000, 43_200_000),
     computeWaitMs: compute.provider === 'acs'

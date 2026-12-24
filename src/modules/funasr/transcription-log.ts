@@ -22,6 +22,6 @@ export async function recordTranscriptionLog(tx: pg.PoolClient, taskId: string) 
     LEFT JOIN video_transcription_jobs v ON v.audio_resource_id=j.resource_id AND v.asset_id=j.asset_id
     LEFT JOIN funasr_allocations a ON a.id=j.allocation_id
     CROSS JOIN completion c
-    WHERE t.id=$1 AND j.chat_media_kind IS NULL
+    WHERE t.id=$1 AND t.user_id IS NOT NULL AND j.chat_media_kind IS NULL
     ON CONFLICT DO NOTHING`, [taskId, tianlaiUrl]);
 }
