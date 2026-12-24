@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 后台用户列表录音卡 SN
+
+`GET /admin/api/v1/users` 的用户项新增 `recorderSns: string[]`。仅管理端受影响，客户端公开 API 不变。[字段和权限](acceptance/admin-users.md#录音卡-sn2026-12-23)
+
 ## 图片与录音卡默认标题
 
 撤回空标题创建契约，恢复原请求校验和文件名回退。图片解读、录音卡转写完成后可异步更新默认标题，响应结构与鉴权不变。Apifox 原条目 539018651、542192140、541196538、539018661 已更新并回读。[验收记录](acceptance/content-asset-titles.md)

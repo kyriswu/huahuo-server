@@ -239,13 +239,15 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
   checkInterrupted();
   if (rehearsalExit !== 0) throw new IntegrationError('TEST_RELEASE_REHEARSAL_FAILED');
 
-  // The deployed runtime account can read session state. Give this disposable
-  // suite's dedicated Worker login only the columns it needs to exercise that path.
+  // Mirror the shared test runtime's existing reads with minimal grants for
+  // the disposable suite's separate Worker and Admin logins.
   const fixtureOwner = new pg.Client({ connectionString: testEnv.TEST_DATABASE_MIGRATION_URL });
   try {
     await fixtureOwner.connect();
     await fixtureOwner.query(`GRANT SELECT (id, user_id, revoked_at, expires_at, access_expires_at)
       ON public.user_sessions TO huahuo_worker`);
+    await fixtureOwner.query(`GRANT SELECT (user_id, device_id, unbound_at, bound_at, binding_id)
+      ON public.recorder_bindings TO huahuo_admin`);
   } finally { await fixtureOwner.end(); }
 
   const plan = JSON.parse(readFileSync(join(root, 'scripts/release/plan.json'), 'utf8'));

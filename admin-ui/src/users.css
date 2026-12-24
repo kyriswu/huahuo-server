@@ -41,10 +41,11 @@
 
 .user-table-scroll { overflow-x: auto; }
 .user-table-scroll:focus-visible { outline-offset: -2px; }
-.user-table { width: 100%; min-width: 620px; table-layout: fixed; text-align: start; }
-.user-col-identity { width: 36%; }
-.user-col-phone { width: 20%; }
-.user-col-status { width: 17%; }
+.user-table { width: 100%; min-width: 820px; table-layout: fixed; text-align: start; }
+.user-col-identity { width: 30%; }
+.user-col-phone { width: 16%; }
+.user-col-recorder { width: 20%; }
+.user-col-status { width: 12%; }
 .user-table thead { background: var(--table-head); border-block: 1px solid var(--divider); }
 .user-table th {
   height: var(--table-header-height);
@@ -60,6 +61,8 @@
 .user-table tr + tr { border-top: 1px solid var(--divider); }
 .user-table tbody tr:hover, .user-table tbody tr:focus-within { background: var(--table-hover); }
 .user-number { font-family: var(--font-data); font-size: 13px; white-space: nowrap; }
+.user-recorder-sns { padding-block: var(--space-1); font-size: 13px; }
+.user-recorder-sns code { display: block; font-family: var(--font-data); overflow-wrap: anywhere; }
 
 .user-identity {
   display: flex;

@@ -1,4 +1,22 @@
-# Admin 基础用户列表验收（2026-11-14）
+# Admin 用户列表验收
+
+## 录音卡 SN（2026-12-23）
+
+“手机号”右侧显示当前绑定的录音卡 SN。多张卡按绑定时间倒序逐行展示，时间相同时按绑定 ID 升序。无有效绑定显示“未绑定”。列表仍按用户分页，查询条件不变。
+
+`GET /admin/api/v1/users` 每项新增 `recorderSns: string[]`，无绑定返回 `[]`。直接查询 `recorder_bindings`，按用户 ID 和 `unbound_at IS NULL` 筛选，沿用 `recorder_bindings_active_user` 索引。
+
+测试环境使用与就绪 Admin 实例相同的数据库连接配置执行只读核验。`huahuo_normal` 已有整表 SELECT 权限，5 列权限检查和 `LIMIT 0` 查询均通过。此次不新增迁移、视图或字段，不回填数据。
+
+本地开发库的独立账号 `huahuo_admin` 缺少查询权限，该环境使用新版列表前需另行配置 `user_id`、`device_id`、`unbound_at`、`bound_at` 和 `binding_id` 的 SELECT 权限。隔离测试脚本只在一次性测试库为独立 Admin 角色提供这 5 列的读取权限。列表不返回蓝牙绑定码。
+
+只读核对 App `535fcb2`，前后工作树干净。`lib/features/cd_record_card/` 下的 `cd_account_recorder_pairing_flow.dart` 将广播序列号作为 `deviceId` 交给 `data/cd_recorder_bindings_repository.dart` 提交。两文件 SHA-256 依次为 `48989c1538e7d6afac06ac3bc3200dc4b0a51f042bc2131c3255cf90d59bf617`、`b7a337ddf6b128c79212957829ac4d6f98351275780ec73f631fe2f35a6b6f18`。
+
+- 通过类型检查、改动文件 ESLint、Admin UI 构建和 13 项 API 契约测试。
+- 使用仓库隔离容器流程在临时 PostgreSQL/Redis 空库执行 `admin-users`、`recorder-bindings`、`infrastructure`、`no-foreign-keys` 四组集成测试，32 项通过。覆盖多卡、转绑、权限、分页、关系索引、CRUD 和业务库零物理外键。未执行发布清单演练。
+- 浏览器使用构建产物和模拟响应核对多卡、未绑定及 128 字符 SN 换行。开发库仅检查权限和对象元数据，已恢复容器停止状态。未部署，未向开发库应用授权。
+
+## 基础用户列表（2026-11-14）
 
 本轮仅交付用户指定的基础只读页面，是既有 Admin 的增量，不宣称完成整个 P14，也不推进其他阶段。
 

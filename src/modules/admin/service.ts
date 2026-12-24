@@ -111,12 +111,15 @@ export class AdminService {
    await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
    const count = await tx.query<{ total: string }>(`SELECT count(*) AS total FROM users u ${where}`, values);
    const result = await tx.query<{
-    id: string; display_name: string; phone_masked: string | null;
+    id: string; display_name: string; phone_masked: string | null; recorder_sns: string[];
     status: AdminUserList['items'][number]['status']; created_at: Date;
    }>(`SELECT u.id,u.display_name,u.status,u.created_at,
      (SELECT i.subject_masked FROM user_identities i
       WHERE i.user_id=u.id AND i.provider='phone' AND i.verified_at IS NOT NULL
-      ORDER BY i.created_at,i.id LIMIT 1) AS phone_masked
+      ORDER BY i.created_at,i.id LIMIT 1) AS phone_masked,
+     ARRAY(SELECT b.device_id FROM recorder_bindings b
+      WHERE b.user_id=u.id AND b.unbound_at IS NULL
+      ORDER BY b.bound_at DESC,b.binding_id) AS recorder_sns
      FROM users u ${where} ORDER BY u.created_at DESC,u.id DESC
      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
    [...values, pageSize, (page - 1) * pageSize]);
@@ -124,7 +127,7 @@ export class AdminService {
    return {
     items: result.rows.map(row => ({
      userId: row.id, displayName: row.display_name, phoneMasked: row.phone_masked,
-     status: row.status, createdAt: row.created_at.toISOString(),
+     recorderSns: row.recorder_sns, status: row.status, createdAt: row.created_at.toISOString(),
     })),
     total: Number(count.rows[0]!.total), page, pageSize,
    };

@@ -1,3 +1,7 @@
+## 后台用户列表录音卡 SN
+
+只读核对 App `535fcb2` 的录音卡配对与绑定请求，确认 `deviceId` 对应 SN。[源码和哈希](acceptance/admin-users.md#录音卡-sn2026-12-23)
+
 ## 图片与录音卡默认标题
 
 只读核对 App 535fcb2：图片上传发送“图片笔记”，录音卡归档发送原文件名。后端在各自内容处理完成后生成标题，App 沿用现有非空请求，无需省略标题。本次未修改 App。[源码依据](acceptance/content-asset-titles.md#app-与调用图证据)
