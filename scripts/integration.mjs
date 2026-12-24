@@ -169,7 +169,7 @@ try {
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
   });
   if (manticore) {
-    const sql = ['file-documents-v1.sql','asset-graph-v1.sql','external-world-v1.sql'].map(name => readFileSync(join(root,'infra/manticore',name),'utf8')).join('\n');
+    const sql = ['file-documents-v1.sql','chat-messages-v1.sql','asset-graph-v1.sql','external-world-v1.sql'].map(name => readFileSync(join(root,'infra/manticore',name),'utf8')).join('\n');
     // Bootstrap only the disposable container. The runner captures the two scoped tokens in memory.
     const tokens = docker(['exec', manticore.id, 'bash', '-ec', `
       set -o pipefail
@@ -194,6 +194,8 @@ CREATE USER 'asset_api' IDENTIFIED BY '$(cat /proc/sys/kernel/random/uuid)';
 CREATE USER 'asset_worker' IDENTIFIED BY '$(cat /proc/sys/kernel/random/uuid)';
 GRANT read ON 'huahuo_file_document_chunks_v1' TO 'asset_api';
 GRANT write ON 'huahuo_file_document_chunks_v1' TO 'asset_api';
+GRANT read ON 'huahuo_chat_messages_v1' TO 'asset_api';
+GRANT write ON 'huahuo_chat_messages_v1' TO 'asset_api';
 GRANT read ON 'huahuo_file_document_chunks_v1' TO 'asset_worker';
 GRANT write ON 'huahuo_file_document_chunks_v1' TO 'asset_worker';
 GRANT read ON 'huahuo_asset_graph_slots_v1' TO 'asset_worker';
@@ -281,8 +283,8 @@ SQL
       ? ['exec','vitest','run','tests/integration/world-', 'tests/integration/system-tags.test.ts', 'tests/integration/migration-upgrade.test.ts',
         'tests/integration/no-foreign-keys.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude','**/.local/**']
       : withManticore
-      ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', 'tests/integration/document-extraction.test.ts', 'tests/integration/release-gates.test.ts',
-        '-t', 'Manticore|publishes incremental graph links|indexes imported documents for RAG|applies the default document parsing and outline policy|publishes shared file metadata only']
+      ? ['exec', 'vitest', 'run', 'tests/integration/chat.test.ts', 'tests/integration/knowledge-base.test.ts', 'tests/integration/document-extraction.test.ts', 'tests/integration/release-gates.test.ts',
+        '-t', '^chat\\b|Manticore|publishes incremental graph links|indexes imported documents for RAG|applies the default document parsing and outline policy|publishes shared file metadata only']
       : args.length === 1 && args[0] === '--jev'
       ? ['exec', 'vitest', 'run', 'tests/integration/jev.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude', '**/.local/**']
       : args.length === 1 && args[0] === '--speech'

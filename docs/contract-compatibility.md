@@ -1,3 +1,17 @@
+## 聊天正文关键词搜索（2026-12-24）
+
+新增 `POST /api/v1/chat/messages/search`。请求使用当前登录身份，正文示例为 `{"keyword":"预算","limit":20,"cursor":null}`。关键词去除首尾空白后须有内容，最多 128 个字符。每页默认 20 条，最多 50 条。下一页沿用同一关键词和上页的 `data.nextCursor`。
+
+结果按消息时间和文档 ID 倒序返回。`data.items` 每项包含 `conversationId`、`conversationTitle`、`messageId`、`role`、`createdAt`、`snippet` 及 `highlights`。高亮使用片段内 UTF-16 左闭右开区间。点击时用 `conversationId` 作为 `threadId`，以 `messageId` 定位原消息。服务端核对会话归属和可见性，过滤后当页可能为空，后续页以 `data.hasMore` 为准。请求参数错误返回 400，身份无效返回 401，搜索服务不可用返回 503。
+
+Agent 在首次 `POST /internal/v1/chat/conversations/record` 中附带可选 `searchMessages`，每条包含 `messageId`、`role`、`text` 和 `createdAt`。Server 提交会话登记后异步执行一次 Bulk REPLACE。每个 API 进程最多同时写入 16 批，单次超时 2 秒。超时、过载或重启可能导致漏搜。超过 1 MiB 的登记请求优先保留用户正文，仍超限时只登记会话。
+
+App 的普通消息使用 `POST /agent/api/agents/huox/stream`，排队附件使用 `POST /agent/api/chat/agent-turns/submit`，聊天历史使用 `GET /agent/api/memory/threads/{threadId}/messages?agentId=huox`。Server 已移除 `POST /api/v1/chat/conversations/{id}/messages`、同路径的 `GET`、`GET /api/v1/chat/runs/{id}` 及 `GET /api/v1/chat/runs/{id}/events`，访问这四个接口返回 404。
+
+接入顺序为执行[聊天索引 DDL](../infra/manticore/chat-messages-v1.sql)，给现有 API 账号授予该表的读写权限，更新 Server API 以停止接收旧消息，再更新 Agent。若环境中已有未结束的 `chat.reply` 任务，等旧 Worker 处理完再替换 Worker。索引覆盖接入后的新消息，已删除会话的索引记录由查询时的可见性检查过滤。
+
+发布时同步 Apifox「花火AI」主分支的四个旧接口，并从创建会话的说明中移除旧发送、历史和事件订阅示例。[发送消息](https://app.apifox.com/project/8965877/apis/api-547848385) · [读取消息](https://app.apifox.com/project/8965877/apis/api-547848386) · [运行状态](https://app.apifox.com/project/8965877/apis/api-547848387) · [订阅事件](https://app.apifox.com/project/8965877/apis/api-547848389) · [创建会话](https://app.apifox.com/project/8965877/apis/api-547848196)
+
 ## 后台用户列表录音卡 SN
 
 `GET /admin/api/v1/users` 的用户项新增 `recorderSns: string[]`。仅管理端受影响，客户端公开 API 不变。[字段和权限](acceptance/admin-users.md#录音卡-sn2026-12-23)

@@ -7,7 +7,7 @@ import { failInsightAttempt } from '../modules/content-assets/insight-jobs.js';
 import { withParserContinuation } from '../modules/ingestion/parser-task-continuation.js';
 import type { ManagedDocumentExtractor } from '../modules/ingestion/document-extraction.js';
 import { parkVoiceprintRetry } from '../modules/voiceprint/task-dispatch.js';
-import { agentReplyKind, chatKind } from '../modules/chat/model.js';
+import { agentReplyKind } from '../modules/chat/model.js';
 import { enrollmentKind, voiceprintMatchKind } from '../modules/voiceprint/model.js';
 import {
   extractOriginalKind, fileDocumentParseKind, funAsrTaskKind, hash, initialOutlineKind, insightKind,
@@ -38,7 +38,6 @@ export interface WorkerTaskExecutors {
   fileExtraction?: ParserTask;
   voiceprints?: OwnedTask;
   positioning?: OwnedTask;
-  chat?: OwnedTask;
   agentReply?: OwnedTask;
 }
 
@@ -74,7 +73,6 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
       fail: (attempt, code, retryable, task) =>
         task.recordOwnedFailure(attempt, (tx, row) => failInsightAttempt(tx, row, code, retryable)),
     }],
-    [chatKind, {run:jobs.chat?.execute.bind(jobs.chat)??unavailable('CHAT_WORKER_UNAVAILABLE')}],
     [agentReplyKind, {run:jobs.agentReply?.execute.bind(jobs.agentReply)??unavailable('CHAT_WORKER_UNAVAILABLE')}],
     [positioningKind, { run: jobs.positioning?.execute.bind(jobs.positioning) ?? unavailable('AI_TEMPLATE_EXECUTOR_UNAVAILABLE'),
       afterFailedAttempt: applyPositioningFailure }],

@@ -7,7 +7,7 @@ type BulkAck = { errors?: boolean; error?: unknown; skipped_lines?: number;
 
 export class ManticoreClient {
   private readonly http = new ServiceHttpClient({ dependency: 'manticore' });
-  constructor(private readonly config: NonNullable<AppConfig['manticore']>, private readonly resource: 'FILE_DOCUMENT' | 'GRAPH_VECTOR' | 'WORLD') {}
+  constructor(private readonly config: NonNullable<AppConfig['manticore']>, private readonly resource: 'FILE_DOCUMENT' | 'GRAPH_VECTOR' | 'WORLD' | 'CHAT_MESSAGE') {}
 
   post(operation: 'bulk' | 'search', body: string, signal?: AbortSignal) {
     return this.http.request(this.config.url + '/' + operation, {

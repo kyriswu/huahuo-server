@@ -7,7 +7,7 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { migrate } from '../../src/db/migrate.js';
 import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/aliyun-oss.js';
-import { RedisTemporaryUploads } from '../../src/modules/storage/temporary-uploads.js';
+import { ManticoreClient } from '../../src/integrations/search-index/manticore.js';
 import { cleanDeletedChats, scheduleChatCleanup } from '../../src/modules/chat/cleanup.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -26,14 +26,11 @@ const root = poolFor(migrateConfig);
 const base = '/api/v1/chat/conversations';
 const objects = new Map<string, Buffer>();
 const threads = new Map<string, string>();
-const calls: { user: string; session: string; thread: string; text: string }[] = [];
-let imageCalls = 0;
 let resumeReply: (()=>void)|undefined;
 let refuseLookup = false;
 let denyLookup: 'before' | 'after' | 'foreign' | undefined;
 let loseDeleteResponse = false;
 let agentOrigin = '';
-let apiOrigin = '';
 const agent = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -71,29 +68,22 @@ const agent = createServer(async (req, res) => {
     if (req.method === 'DELETE') { threads.delete(key); if (loseDeleteResponse) {res.destroy();return;} res.end('{"result":"Thread deleted"}'); return; }
     res.end(JSON.stringify({id,resourceId:user})); return;
   }
+  if (req.method !== 'POST' || url.pathname !== '/api/chat/agent-turns/dispatch') { res.writeHead(404).end(); return; }
   const body = JSON.parse(Buffer.concat(chunks).toString());
-  if (req.url === '/internal/v1/image-interpretations' && body.mimeType === 'image/png' && body.imageUrl) {
-    imageCalls++;
-    res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({text:'图中有三颗蓝莓'}));
-    return;
-  }
-  if (req.url !== '/api/agents/huox/stream' || req.method !== 'POST' || body.memory?.resource !== user ||
-    body.messages?.length !== 1 || body.messages[0].role !== 'user') { res.writeHead(400).end(); return; }
-  const thread = String(body.memory.thread), text = String(body.messages[0].content);
-  calls.push({ user, session: String(req.headers['x-huahuo-session-id']), thread, text });
-  const key = user + '/' + thread;
-  const previous = threads.get(key);
-  threads.set(key, text);
-  const frame = (type: string, payload: object) => 'data: ' + JSON.stringify({type, payload}) + '\n\n';
+  const [message] = body.messages;
+  if (!body.runId || message?.id !== body.runId || body.memory.resource !== user) { res.writeHead(400).end(); return; }
+  const threadId = String(body.memory.thread), prompt = String(message.parts[0].text);
+  const claim = await api.inject({method:'POST',url:'/internal/v1/chat/agent-turns/claim',headers:{
+    'x-huahuo-user-id':user,'x-huahuo-session-id':String(req.headers['x-huahuo-session-id']),
+    'x-huahuo-auth-method':String(req.headers['x-huahuo-auth-method']),
+  },payload:{threadId,runId:body.runId,dispatchId:req.headers['x-huahuo-chat-dispatch'],
+    request:{prompt,attachments:message.metadata.attachments}}});
+  if (claim.statusCode !== 200) { res.writeHead(claim.statusCode).end(claim.body); return; }
+  threads.set(user+'/'+threadId, prompt);
   res.writeHead(200, {'content-type':'text/event-stream'});
-  res.write(frame('reasoning-delta', {text:'fixture-private-reasoning'}));
-  res.write(frame('text-delta', {text: previous ?? '首次对话'}));
-  if (text === '暂停生成') {
-    await new Promise<void>(resolve => { resumeReply = resolve; });
-    threads.set(key,'最后一段');
-    res.write(frame('text-delta',{text:'最后一段'}));
-  }
-  res.end(text === '断流' ? '' : frame('finish', {stepResult:{reason:'stop'}}) + 'data: [DONE]\n\n');
+  res.write('data: {"type":"text-delta","payload":{"text":"回复"}}\n\n');
+  await new Promise<void>(resolve => { resumeReply = resolve; });
+  res.end('data: {"type":"finish","payload":{"stepResult":{"reason":"stop"}}}\n\ndata: [DONE]\n\n');
 });
 let api: Awaited<ReturnType<typeof buildApiServer>>;
 let workers: ReturnType<typeof createTaskWorkers>;
@@ -101,7 +91,6 @@ let startWorkers: ()=>typeof workers;
 let pool: ReturnType<typeof poolFor>;
 let publisher: QueuePublisher;
 let schedulerPool: ReturnType<typeof poolFor>;
-let uploads: RedisTemporaryUploads;
 beforeAll(async () => {
   await migrate(migrateConfig);
   vi.spyOn(AliyunOssStorageAdapter.prototype, 'read').mockImplementation(async (key, range, version) => {
@@ -120,13 +109,14 @@ beforeAll(async () => {
   const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'generation,maintenance', REDIS_QUEUE_URL:redis,
     REDIS_CACHE_URL:process.env.REDIS_CACHE_URL, REDIS_KEY_PREFIX:'chat-' + randomUUID(),
     APP_TOKEN_SECRET:'chat-fixture'.repeat(4), APP_PUBLIC_BASE_URL:'http://api.test', HUAHUO_AGENT_BASE_URL:'http://127.0.0.1:' + address.port };
-  api = await buildApiServer({config:mockOssUploadConfig(loadTestConfig('api-server', {...env, DATABASE_URL:process.env.TEST_DATABASE_API_URL}))});
-  apiOrigin=await api.listen({host:'127.0.0.1',port:0});
+  const search = process.env.TEST_MANTICORE_URL ? {
+    MANTICORE_URL:process.env.TEST_MANTICORE_URL, MANTICORE_TOKEN:process.env.TEST_MANTICORE_READER,
+  } : {};
+  api = await buildApiServer({config:mockOssUploadConfig(loadTestConfig('api-server', {...env, ...search, DATABASE_URL:process.env.TEST_DATABASE_API_URL}))});
   const config = mockOssUploadConfig(loadTestConfig('worker', {...env, DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL}));
   pool = poolFor(config);
   startWorkers=()=>createTaskWorkers(pool,config);
   workers=startWorkers();
-  uploads = new RedisTemporaryUploads(config);
   const schedulerConfig=loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
   publisher = new QueuePublisher(schedulerConfig);
   schedulerPool=poolFor(schedulerConfig);
@@ -136,7 +126,7 @@ afterAll(async () => {
   await workers?.close();
   agent.closeAllConnections();
   agent.close();
-  await Promise.all([api?.close(),pool?.end(),schedulerPool?.end(),publisher?.close(),uploads?.close(),root.end()]);
+  await Promise.all([api?.close(),pool?.end(),schedulerPool?.end(),publisher?.close(),root.end()]);
   vi.restoreAllMocks();
 });
 
@@ -178,6 +168,64 @@ async function sweep(id:string) {
   await cleanDeletedChats(pool,agentOrigin);
 }
 describe('chat', () => {
+  it.runIf(Boolean(process.env.TEST_MANTICORE_URL))('Manticore write failures leave the saved conversation available', async () => {
+    const a = await account(), conversationId = randomUUID(), messageAt = new Date().toISOString();
+    let rejectWrite!: (error: Error) => void;
+    const pending = new Promise<void>((_, reject) => { rejectWrite = reject; });
+    const write = vi.spyOn(ManticoreClient.prototype, 'write').mockReturnValueOnce(pending);
+    try {
+      const result = await a.post('/internal/v1/chat/conversations/record', {
+        conversationId, title:'登记成功', messageAt,
+        searchMessages:[{messageId:randomUUID(), role:'user', text:'问题', createdAt:messageAt}],
+      });
+      expect(result.statusCode).toBe(200);
+      expect(write).toHaveBeenCalledOnce();
+      rejectWrite(new Error('unavailable'));
+      expect((await a.get(base)).json().data.items).toMatchObject([{conversationId, title:'登记成功'}]);
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      write.mockRestore();
+    }
+  });
+  it.runIf(Boolean(process.env.TEST_MANTICORE_URL))('Manticore searches only visible chat messages and highlights phrases across pages', async () => {
+    const a = await account(), b = await account();
+    const conversationId = randomUUID(), messageAt = '2026-12-24T10:00:00.000Z';
+    const searchMessages = [
+      {messageId:randomUUID(), role:'user', text:'🌸年度预算有多少？', createdAt:messageAt},
+      {messageId:randomUUID(), role:'assistant', text:'预算是30万元。', createdAt:messageAt},
+    ];
+    const receipt = {conversationId, title:'标题', messageAt, searchMessages};
+    const record = '/internal/v1/chat/conversations/record', search = '/api/v1/chat/messages/search';
+    for (const input of [receipt, receipt, {...receipt, searchMessages:[
+      {...searchMessages[0], messageId:randomUUID(), text:'预计明天结算'},
+    ]}]) {
+      const res = await a.post(record, input);
+      expect(res.statusCode, res.body).toBe(200);
+    }
+    expect((await a.rename(conversationId, '最新标题')).statusCode).toBe(200);
+    const keyword = '预算';
+    await vi.waitFor(async () => {
+      const res = await a.post(search, {keyword});
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json().data.items).toHaveLength(2);
+    }, {timeout:3000});
+    const first = (await a.post(search, {keyword, limit:1})).json().data;
+    expect(first.hasMore).toBe(true);
+    const second = (await a.post(search, {keyword, limit:1, cursor:first.nextCursor})).json().data;
+    expect(second).toMatchObject({hasMore:false, nextCursor:null});
+    const items = [...first.items, ...second.items];
+    expect(items.map(item => item.messageId).sort()).toEqual(searchMessages.map(message => message.messageId).sort());
+    for (const item of items) {
+      expect(item).toMatchObject({conversationId, conversationTitle:'最新标题', createdAt:messageAt});
+      expect(item.snippet.slice(item.highlights[0].start, item.highlights[0].end)).toBe(keyword);
+      if (item.role === 'user') expect(item.highlights[0].start).toBe(4);
+    }
+    expect((await b.post(search, {keyword})).json().data.items).toEqual([]);
+    expect((await a.post(search, {keyword, userId:b.user})).statusCode).toBe(400);
+    expect((await a.post(search, {keyword, cursor:'bad'})).statusCode).toBe(400);
+    expect((await a.remove(conversationId)).statusCode).toBe(202);
+    expect((await a.post(search, {keyword})).json().data.items).toEqual([]);
+  });
   const createAsset='/api/v1/content-assets', lookup='/internal/v1/chat/message-assets/query';
   const reply={title:'选题',sourceKind:'ai_chat',parts:{raw:'正文'}};
   it('deduplicates chat saves across request keys and reads live deletion and restore state',async()=>{
@@ -405,7 +453,11 @@ describe('chat', () => {
     const title='😀'.repeat(48);
     expect((await a.rename(first,' '+title+' ')).json().data.title).toBe(title);
     expect((await a.get(base)).json().data.items).toEqual([before[0],{...before[1],title}]);
-    const run=(await a.post(base+'/'+first+'/messages',{input:{type:'text',text:'第一条'}})).json().data.runId;
+    const run=randomUUID(), image=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a0000000d49484452','hex'));
+    const sent=await a.post('/internal/v1/chat/agent-turns/submit',{
+      threadId:first,runId:run,prompt:'第一条',attachments:[{resourceId:image}],
+    });
+    expect(sent.statusCode,sent.body).toBe(202);
     expect((await a.get(base)).json().data.items[0].title).toBe(title);
     expect((await a.remove(first)).statusCode).toBe(202);
     await scheduleChatCleanup(schedulerPool,()=>publisher.wakeChatCleanup());
@@ -416,36 +468,34 @@ describe('chat', () => {
   });
   it('deletes during generation, drains the upstream reply and preserves saved asset and its shared Resource', async () => {
     const a=await account(), b=await account(), createKey=randomUUID();
-    const id=(await a.post(base,{},createKey)).json().data.conversationId, url=base+'/'+id+'/messages';
-    const png=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
+    const id=(await a.post(base,{},createKey)).json().data.conversationId;
+    const bytes=Buffer.from('89504e470d0a1a0a0000000d49484452','hex');
+    const png=await resource(a.user,'image/png',bytes), temporaryImage=await resource(a.user,'image/png',bytes);
     const saved=await a.post('/api/v1/content-assets',{sourceKind:'ai_chat',title:'已保存的资产',parts:{raw:'![图](asset://'+png+')'}});
     expect(saved.statusCode,saved.body).toBe(200);
     const assetId=saved.json().data.contentAssetId;
-    const send=async(input:object) => (await a.post(url,{input})).json().data.runId;
-    await deliver(await send({type:'image',resourceId:png}),'succeeded');
-    const temporaryImage=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
-    await deliver(await send({type:'image',resourceId:temporaryImage}),'succeeded');
-    const other=await a.create();
-    const otherRun=(await a.post(base+'/'+other+'/messages',{input:{type:'text',text:'另一会话'}})).json().data.runId;
-    await deliver(otherRun,'succeeded');
-    const key=randomUUID(), body={input:{type:'text',text:'暂停生成'}};
-    const run=(await a.post(url,body,key)).json().data.runId, path='/api/v1/chat/runs/'+run;
+    const other=randomUUID();
+    threads.set(a.user+'/'+other,'另一会话');
+    expect((await a.post('/internal/v1/chat/conversations/record',{
+      conversationId:other,title:'另一会话',messageAt:new Date().toISOString(),
+    })).statusCode).toBe(200);
+    const run=randomUUID(), submit='/internal/v1/chat/agent-turns/submit', status='/internal/v1/chat/agent-turns/status';
+    const input={threadId:id,runId:run,prompt:'暂停生成',attachments:[{resourceId:png},{resourceId:temporaryImage}]};
+    const send=await a.post(submit,input);
+    expect(send.statusCode,send.body).toBe(202);
     const active=deliver(run,'cancelled');
     try {
       await vi.waitFor(()=>expect(resumeReply).toBeTypeOf('function'));
-      await vi.waitFor(async()=>expect((await root.query('SELECT 1 FROM chat_reply_chunks WHERE run_id=$1',[run])).rowCount).toBe(1));
-      const response=await fetch(apiOrigin+path+'/events',{headers:a.headers,signal:AbortSignal.timeout(5000)});
-      const reader=response.body!.pipeThrough(new TextDecoderStream()).getReader();
-      expect((await reader.read()).value).toContain('event: delta');
+      expect((await a.post(status,{threadId:id,runId:run})).json().data.state).toBe('generating');
       expect((await b.remove(id)).statusCode).toBe(404);
       expect((await a.remove(id)).statusCode).toBe(202);
       expect((await a.get(base)).json().data.items.map((i:{conversationId:string})=>i.conversationId)).toEqual([other]);
-      for(const response of await Promise.all([a.get(url),a.get(path),a.get(path+'/events'),a.get('/api/v1/tasks/'+run),a.post('/api/v1/tasks/'+run+'/retry',{}),a.rename(id,'改名'),a.post(url,body,key),a.post(base,{},createKey)]))
+      for (const response of await Promise.all([a.post(status,{threadId:id,runId:run}),
+        a.post(submit,input),a.rename(id,'改名'),a.post(base,{},createKey)]))
         expect(response.statusCode).toBe(404);
       await sweep(id);
       expect((await a.remove(id)).statusCode).toBe(202);
       expect(threads.has(a.user+'/'+id)).toBe(true);
-      expect((await reader.read()).done).toBe(true);
     } finally { resumeReply?.(); resumeReply=undefined; await active; }
     refuseLookup=true;
     try { await sweep(id); expect((await a.remove(id)).statusCode).toBe(202); }
@@ -470,17 +520,18 @@ describe('chat', () => {
     await deliver(storage.rows[0].task_id,'succeeded');
     expect(objects.has(temporaryImage)).toBe(false);
     expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1',[temporaryImage])).rowCount).toBe(0);
-    expect(objects.get(png)).toEqual(Buffer.from('89504e470d0a1a0a','hex'));
+    expect(objects.get(png)).toEqual(bytes);
     expect((await a.get('/api/v1/media/resources/'+png+'/playback')).statusCode).toBe(200);
     expect((await root.query('SELECT 1 FROM chat_conversations WHERE id=$1',[id])).rowCount).toBe(0);
     expect((await root.query('SELECT 1 FROM chat_turns WHERE conversation_id=$1',[id])).rowCount).toBe(0);
-    expect((await root.query('SELECT 1 FROM chat_reply_chunks WHERE run_id=$1',[run])).rowCount).toBe(0);
   });
   it('serializes a concurrent asset save and release of the last chat Resource reference', async () => {
     const a=await account(), id=await a.create();
-    const image=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
-    const sent=await a.post(base+'/'+id+'/messages',{input:{type:'image',resourceId:image}});
-    expect(sent.statusCode).toBe(202);
+    const image=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a0000000d49484452','hex'));
+    const sent=await a.post('/internal/v1/chat/agent-turns/submit',{
+      threadId:id,runId:randomUUID(),prompt:'保存这张图',attachments:[{resourceId:image}],
+    });
+    expect(sent.statusCode,sent.body).toBe(202);
     const payload={sourceKind:'ai_chat',title:'并发保存',parts:{raw:'![图](asset://'+image+')'}};
     const [saved]=await Promise.all([a.post('/api/v1/content-assets',payload), (async()=>{
       expect((await a.remove(id)).statusCode).toBe(202);
@@ -497,77 +548,14 @@ describe('chat', () => {
       expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[a.user])).rowCount).toBe(0);
     }
   });
-  it('persists two turns, isolates threads and accounts, and replays idempotent sends and public events', async () => {
-    const a = await account(), b = await account(), thread = await a.create();
-    const url = base + '/' + thread + '/messages';
-    const key = randomUUID(), body = {input:{type:'text',text:'我的代号是松鼠'}};
-    const [first,replay] = await Promise.all([a.post(url,body,key),a.post(url,body,key)]);
-    expect(first.statusCode,first.body).toBe(202);
-    expect(replay.json().data).toEqual(first.json().data);
-    const firstRun = first.json().data.runId;
-    expect((await a.post(url,{input:{type:'text',text:'同时发送'}})).statusCode).toBe(409);
-    expect((await b.get(url)).statusCode).toBe(404);
-    expect((await b.get('/api/v1/chat/runs/'+firstRun+'/events')).statusCode).toBe(404);
-    await deliver(firstRun,'succeeded');
-    const second = await a.post(url,{input:{type:'text',text:'代号是什么？'}});
-    expect(second.statusCode,second.body).toBe(202);
-    const run = second.json().data.runId;
-    await deliver(run,'succeeded');
-    const path = '/api/v1/chat/runs/'+run;
-    expect((await a.get(path)).json().data.phase).toBe('completed');
-    expect((await a.get(base)).json().data.items[0]).toMatchObject({conversationId:thread,title:body.input.text});
-    expect((await b.get(base)).json().data.items).toEqual([]);
-    expect((await a.get(path)).json().data.answer).toBe(body.input.text);
-    const history = (await a.get(url)).json().data.items;
-    expect(history.map((m:{role:string})=>m.role)).toEqual(['user','assistant','user','assistant']);
-    expect(history.at(-1).text).toBe(body.input.text);
-    const events = await a.get(path+'/events');
-    expect(events.body).toContain('event: delta');
-    expect(events.body).toContain('event: result');
-    expect(events.body).not.toContain('fixture-private-reasoning');
-    expect((await a.get(path+'/events',{'last-event-id':'1'})).body).not.toContain('event: delta');
-    expect(calls.filter(c=>c.thread===thread).map(c=>c.session)).toEqual(Array(2).fill(a.headers['x-huahuo-session-id']));
-    const separate = await a.create();
-    const fresh = await a.post(base+'/'+separate+'/messages',{input:{type:'text',text:'代号是什么？'}});
-    await deliver(fresh.json().data.runId,'succeeded');
-    expect((await a.get('/api/v1/chat/runs/'+fresh.json().data.runId)).json().data.answer).toBe('首次对话');
-    const dbCheck = await root.query("SELECT count(*) FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace");
-    expect(dbCheck.rows[0].count).toBe('0');
-  });
-  it('interprets direct image messages and leaves documents to the current Agent attachment flow', async () => {
-    const a=await account(),b=await account(),thread=await a.create(),url=base+'/'+thread+'/messages';
-    const png=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
-    const txt=await resource(a.user,'text/plain',Buffer.from('测试文件正文'));
-    const initialImageCalls=imageCalls;
-    for(const input of [{type:'text',text:123},{type:'text',text:' '},{type:'text',text:'含\0字'},
-      {type:'file',resourceId:txt},{type:'file',resourceId:[txt]},{type:'image',resourceId:png,text:'混合'},
-      [{type:'image',resourceId:png},{type:'file',resourceId:txt}]])
-      expect((await a.post(url,{input})).statusCode).toBe(400);
-    expect((await b.post(base+'/'+await b.create()+'/messages',{input:{type:'image',resourceId:png}})).statusCode).toBe(404);
-    const res=await a.post(url,{input:{type:'image',resourceId:png}});
-    expect(res.statusCode,res.body).toBe(202);
-    await deliver(res.json().data.runId,'succeeded');
-    expect(calls.at(-1)?.text).toContain('图中有三颗蓝莓');
-    expect(calls.at(-1)?.text).not.toContain('https://');
-    const question=await a.post(url,{input:{type:'text',text:'这份材料中写了什么？'}});
-    await deliver(question.json().data.runId,'succeeded');
-    expect((await a.get('/api/v1/chat/runs/'+question.json().data.runId)).json().data.answer).toContain('图中有三颗蓝莓');
-    expect(imageCalls).toBe(initialImageCalls+1);
-    expect((await root.query('SELECT 1 FROM chat_turns WHERE resource_id=$1',[txt])).rowCount).toBe(0);
-    expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[a.user])).rowCount).toBe(0);
-  });
-  it('does not automatically repeat a dispatched turn after a truncated response', async () => {
-    const a = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';
-    const res = await a.post(url,{input:{type:'text',text:'断流'}});
-    const run = res.json().data.runId;
-    await deliver(run,'reconciling');
-    expect((await a.get('/api/v1/chat/runs/'+run)).json().data.answer).toBeNull();
-    expect((await a.post(url,{input:{type:'text',text:'继续'}})).statusCode).toBe(409);
-    expect(calls.filter(c=>c.thread===thread)).toHaveLength(1);
-    await a.remove(thread);
-    await sweep(thread);
-    expect((await a.remove(thread)).statusCode).toBe(202);
-    expect(threads.has(a.user+'/'+thread)).toBe(true);
+  it('has no Server message, run or event routes and queues no work for retired sends', async () => {
+    const a=await account(), thread=await a.create();
+    const messages=base+'/'+thread+'/messages', run='/api/v1/chat/runs/'+randomUUID();
+    for (const response of await Promise.all([a.post(messages,{input:{type:'text',text:'正文'}}),
+      a.post(messages,{input:{type:'image',resourceId:randomUUID()}}),a.get(messages),a.get(run),a.get(run+'/events')]))
+      expect(response.statusCode,response.body).toBe(404);
+    expect((await root.query('SELECT 1 FROM chat_turns WHERE conversation_id=$1',[thread])).rowCount).toBe(0);
+    expect((await root.query('SELECT 1 FROM tasks WHERE user_id=$1',[a.user])).rowCount).toBe(0);
   });
 
   it.each(['before','after','foreign'] as const)('keeps the cleanup receipt when thread ownership cannot be confirmed (%s)', async mode => {

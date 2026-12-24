@@ -46,20 +46,19 @@ export class DocumentAckNodePoolStore extends AckNodePoolStore {
 
   async waiting(client: pg.PoolClient, limit: number): Promise<WaitingDocument[]> {
     const { rows } = await client.query<WaitingDocument>(`WITH waiting AS (
-      SELECT id, user_id, workspace_id, input_id, kind, created_at, external_reference FROM public.tasks
+      SELECT id, user_id, workspace_id, input_id, created_at, external_reference FROM public.tasks
       WHERE ${pendingDocuments} ORDER BY created_at, id LIMIT $2
     ), sources AS (
-      SELECT w.*, turn.resource_id AS chat_resource,
+      SELECT w.*,
         CASE WHEN i.body IS JSON OBJECT THEN i.body::json->>'resourceId' END AS file_resource
       FROM waiting w
       LEFT JOIN public.task_inputs i ON i.id=w.input_id AND i.user_id=w.user_id
         AND i.workspace_id IS NOT DISTINCT FROM w.workspace_id
-      LEFT JOIN public.chat_turns turn ON w.kind='chat.reply' AND turn.run_id=w.id AND turn.user_id=w.user_id
     )
     SELECT s.id, s.external_reference AS reference, s.created_at AS "createdAt", r.size_bytes::float8 AS "sizeBytes"
     FROM sources s
-    LEFT JOIN public.resources r ON r.user_id=s.user_id AND r.resource_id=coalesce(s.chat_resource,
-      CASE WHEN pg_input_is_valid(s.file_resource,'uuid') THEN s.file_resource::uuid END)
+    LEFT JOIN public.resources r ON r.user_id=s.user_id AND r.resource_id=
+      CASE WHEN pg_input_is_valid(s.file_resource,'uuid') THEN s.file_resource::uuid END
     ORDER BY s.created_at, s.id`, [this.config.queueId, limit]);
     return rows;
   }
