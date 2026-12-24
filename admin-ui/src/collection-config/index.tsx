@@ -105,7 +105,7 @@ function Editor({initial, editable, csrfToken, onSessionExpired, onDirtyChange, 
     {notice && <Alert type="success" showIcon title={notice} closable onClose={()=>setNotice('')} />}
     <Schedule plan={plan} perDay={stats.perDay} editable={canEdit} update={update} />
     {issue && <Alert type="warning" showIcon title={messages[issue] ?? '请检查平台和主题设置。'} />}
-    {plan.enabled && !stats.perRun && <Alert type="warning" showIcon title="尚无可采集的主题。请开启平台，并勾选可用的三级主题。" />}
+    {plan.enabled && !stats.perRun && <Alert type="warning" showIcon title="尚无可采集的主题。请开启平台，并勾选可用的二级主题。" />}
     <div className="surface collection-platforms">
       <div className="collection-tabs" role="group" aria-label="选择平台">
         {plan.platforms.map((p,i) => <button key={p.platform} type="button" aria-pressed={i === index} onClick={() => setIndex(i)}>
@@ -123,7 +123,7 @@ function Editor({initial, editable, csrfToken, onSessionExpired, onDirtyChange, 
       <ProviderSelection current={current} editable={canEdit} update={providers => platformChange({providers})} />
       <div className="collection-topics-heading">
         <h2>采集主题</h2>
-        <span>仅采集勾选的三级主题，数量留空时跟随平台默认值。</span>
+        <span>按二级主题名称搜索，每个主题独立计数。数量留空时使用平台默认值。</span>
       </div>
       <TopicSelection key={current.platform} platform={current} topics={saved.topics} editable={canEdit} update={platformChange} />
     </div>

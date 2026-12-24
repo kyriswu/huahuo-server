@@ -1,3 +1,7 @@
+## P11 按二级主题采集
+
+仅后台 `GET/PUT /admin/api/v1/collection-config` 的选题调整为二级 ID，topics 的 path 含两段，保存时拒绝一级、三级 ID。花火客户端和 Agent 检索契约保持不变。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
 ## 聊天正文关键词搜索（2026-12-24）
 
 新增 `POST /api/v1/chat/messages/search`。请求使用当前登录身份，正文示例为 `{"keyword":"预算","limit":20,"cursor":null}`。关键词去除首尾空白后须有内容，最多 128 个字符。每页默认 20 条，最多 50 条。下一页沿用同一关键词和上页的 `data.nextCursor`。

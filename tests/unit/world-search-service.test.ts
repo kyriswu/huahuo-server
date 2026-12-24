@@ -120,16 +120,28 @@ it('uses a source block once, drops redundant spans and preserves cross-block UT
   expect((await service.search(caller,{query:'x7',publishedFromMs:0})).items).toEqual([]);
 });
 
-it.each(['withdraw','rotate','private','change'])('fails closed during source I/O on %s', async action => {
+it.each(['withdraw','rotate','private','change','identity','url','manifest'])('fails closed during source I/O on %s', async action => {
   const {service,reader,heads,withdraw,blocks}=fixture([work(1,'x7','目标文字')]);
   reader.readBlocks.mockImplementationOnce(async () => {
     if (action==='withdraw') withdraw(1);
     if (action==='rotate') heads[0]={...heads[0]!,active_build_id:2};
     if (action==='private') heads[0]={...heads[0]!,access_mode:'private'};
     if (action==='change') heads[0]={...heads[0]!,input_hash:'f'.repeat(64)};
+    if (action==='identity') heads[0]={...heads[0]!,platform_item_id:'other'};
+    if (action==='url') heads[0]={...heads[0]!,source_url:'https://example.org/other'};
+    if (action==='manifest') heads[0]={...heads[0]!,parts_json:'[]'};
     return blocks;
   });
   expect(await service.search(caller,{query:'x7'})).toMatchObject({status:'partial',stopReason:'index_changed',items:[]});
+});
+
+it('enforces the code point budget even when a source block has a valid digest', async () => {
+  const valid = fixture([work(1,'x7','😀'.repeat(2000))]);
+  expect((await valid.service.search(caller,{query:'x7'})).items[0]!.evidence[0]!.text).toHaveLength(4000);
+  const {service,chunks,blocks}=fixture([work(1,'x7','甲'.repeat(2001))]);
+  chunks[0]!.end_utf16=blocks[0]!.end_utf16;
+  chunks[0]!.fragment_hash=blocks[0]!.block_hash;
+  await expect(service.search(caller,{query:'x7'})).rejects.toMatchObject({statusCode:502,code:'WORLD_INTEGRITY_MISMATCH'});
 });
 
 it.each(['fragment','manifest','block','missing'])('never treats corrupt %s as an empty result', async kind => {

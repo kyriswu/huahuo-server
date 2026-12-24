@@ -1,6 +1,8 @@
 import type { WorldArticle, WorldBlock, WorldChunk, WorldStore } from '../../integrations/search-index/world.js';
 import { digest } from '../../lib/crypto.js';
-import { ensure, ids, manifest, maxArticleId, restore, validId, type Source } from './material.js';
+import { textChunkMaxChars } from '../../lib/document-processing/chunker.js';
+import { advance } from '../../lib/document-processing/cuts.js';
+import { ensure, ids, manifest, maxArticleId, restoreSources, sourceIds, validId, type PartInfo, type Source } from './material.js';
 
 export type WorldReader = Pick<WorldStore,'readArticles'|'readBlocks'|'readChunks'>;
 
@@ -26,13 +28,13 @@ export async function directory(store:WorldReader, articleId:number, signal?:Abo
   return {head:rows.get(2*articleId),withdrawn:rows.has(2*articleId+1)};
 }
 
+async function loadParts(store:WorldReader, parts:PartInfo[], signal?:AbortSignal) {
+  return parts.length ? store.readBlocks(sourceIds(parts),signal) : [];
+}
+
 export async function readSources(store:WorldReader, head:WorldArticle, signal?:AbortSignal):Promise<Source[]> {
-  const sources:Source[] = [];
-  for (const part of manifest(head)) {
-    const blocks = await store.readBlocks(ids(part.first_block_id,part.block_count),signal);
-    sources.push(restore(head.article_id,part,blocks));
-  }
-  return sources;
+  const parts=manifest(head);
+  return restoreSources(head.article_id,parts,await loadParts(store,parts,signal));
 }
 
 export async function visibleHeads(store:WorldReader, ids:readonly number[], signal?:AbortSignal) {
@@ -44,14 +46,41 @@ export async function visibleHeads(store:WorldReader, ids:readonly number[], sig
   return heads;
 }
 
-// Internal only. Recheck the marker after I/O so a withdrawal during a read fails closed.
-export async function readWorldArticle(store:WorldReader, articleId:number, signal?:AbortSignal, allowed?:readonly string[]) {
+// Only the first manifest was verified. Compare its inputs as well as the stored hash and source identity.
+function sameSource(before:WorldArticle, after?:WorldArticle):after is WorldArticle {
+  return !!after && before.article_id===after.article_id && before.platform===after.platform &&
+    before.platform_item_id===after.platform_item_id && before.source_url===after.source_url &&
+    before.published_ms===after.published_ms && before.material_state===after.material_state &&
+    before.title_raw===after.title_raw && before.description_raw===after.description_raw &&
+    before.topics_json===after.topics_json && before.parts_json===after.parts_json &&
+    before.input_hash===after.input_hash;
+}
+
+export function sameBuild(before:WorldArticle, after?:WorldArticle) {
+  return sameSource(before,after) && after.active_build_id===before.active_build_id && after.index_spec===before.index_spec;
+}
+
+export function matchesChunkMetadata(head:WorldArticle, hit:WorldChunk) {
+  return hit.platform===head.platform && hit.published_ms===head.published_ms;
+}
+
+async function readVisibleMaterial(store:WorldReader, articleId:number, signal?:AbortSignal,
+  allowed?:readonly string[], quote?:Pick<WorldCitation,'part'|'end'>) {
   const head = (await visibleHeads(store,[articleId],signal)).get(articleId);
   if (!head || (allowed && !allowed.includes(head.platform))) return;
-  const sources = await readSources(store,head,signal);
+  const parts = manifest(head);
+  // Keep whole-part verification even for a short quote. No other part is required.
+  const selected = quote ? parts.filter(p=>p.part===quote.part && quote.end<=p.length_utf16) : parts;
+  ensure(!quote || selected.length,'WORLD_CITATION_MISMATCH');
+  const loaded = await loadParts(store,selected,signal);
   const current = (await visibleHeads(store,[articleId],signal)).get(articleId);
-  if (current?.input_hash !== head.input_hash || current.platform !== head.platform) return;
-  return {head, parts:sources.map(({info,text})=>({part:info.part,origin:info.origin,text}))};
+  if (!sameSource(head,current)) return;
+  const partsText=restoreSources(articleId,selected,loaded);
+  return {head,parts:partsText.map(({info,text})=>({part:info.part,origin:info.origin,text}))};
+}
+
+export function readWorldArticle(store:WorldReader, articleId:number, signal?:AbortSignal, allowed?:readonly string[]) {
+  return readVisibleMaterial(store,articleId,signal,allowed);
 }
 
 export interface WorldCitation {
@@ -74,11 +103,9 @@ export async function readWorldCitation(store:WorldReader, citation:WorldCitatio
   ensure(typeof articleId==='string' && /^[1-9]\d{0,15}$/.test(articleId) && validId(Number(articleId),maxArticleId));
   ensure(Number.isSafeInteger(start) && start>=0 && Number.isSafeInteger(end) && end>start &&
     typeof hash==='string' && /^[a-f0-9]{64}$/.test(hash));
-  const article = await readWorldArticle(store,Number(articleId),signal,allowed);
+  const article = await readVisibleMaterial(store,Number(articleId),signal,allowed,{part,end});
   if (!article) return;
-  const source = article.parts.find(p=>p.part===part);
-  ensure(source && end<=source.text.length,'WORLD_CITATION_MISMATCH');
-  const text = checkedText(source.text.slice(start,end),hash,'WORLD_CITATION_MISMATCH');
+  const text = checkedText(article.parts[0]!.text.slice(start,end),hash,'WORLD_CITATION_MISMATCH');
   return {text,articleId,part,start,end,hash};
 }
 
@@ -100,6 +127,7 @@ export function restoreFragment({hit,part,range}:ReturnType<typeof locateFragmen
   const base = blocks[0]!.start_utf16;
   ensure(hit.start_utf16>=base && hit.end_utf16<=blocks.at(-1)!.end_utf16);
   const text = checkedText(blocks.map(b=>b.raw_text).join('').slice(hit.start_utf16-base,hit.end_utf16-base),hit.fragment_hash);
+  ensure(advance(text,0,text.length,textChunkMaxChars)===text.length);
   return {text, articleId:String(hit.article_id), part:hit.part, start:hit.start_utf16,end:hit.end_utf16,hash:hit.fragment_hash};
 }
 
@@ -108,10 +136,9 @@ export async function readWorldFragment(store:WorldReader, chunkId:number, signa
   const [hit] = await store.readChunks([chunkId],signal);
   if (!hit || hit.id!==chunkId || !hit.build_id) return;
   const head = (await visibleHeads(store,[hit.article_id],signal)).get(hit.article_id);
-  if (head?.active_build_id !== hit.build_id) return;
+  if (head?.active_build_id !== hit.build_id || head.material_state!=='complete' || !matchesChunkMetadata(head,hit)) return;
   const location = locateFragment(head,hit);
-  const fragment = restoreFragment(location, await store.readBlocks(location.range,signal));
+  const blocks = await store.readBlocks(location.range,signal);
   const current = (await visibleHeads(store,[hit.article_id],signal)).get(hit.article_id);
-  if (current?.active_build_id!==hit.build_id || current.input_hash!==head.input_hash) return;
-  return fragment;
+  if (sameBuild(head,current)) return restoreFragment(location,blocks);
 }

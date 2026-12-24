@@ -48,7 +48,8 @@ export function collectionRoute({adapters}:CollectionRegistry, platform:Platform
   const primary = adapters[detail];
   const backup = fallback && adapters[fallback];
   const stream = media && adapters[media];
-  const cacheVersion = JSON.stringify([platform,search,detail,fallback,media]);
+  // Bilibili entries created before nested identity checks lack the source declarations.
+  const cacheVersion = JSON.stringify([platform==='bilibili'?'bilibili-v2':platform,search,detail,fallback,media]);
 
   async function resolve(item:WorldItem, ctx:CollectionContext):Promise<ResolvedWork> {
     if (!primary?.detail) missing();

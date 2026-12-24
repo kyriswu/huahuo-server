@@ -25,7 +25,7 @@ const plan = Type.Object({
 const revision = Type.String({pattern: '^[a-f0-9]{64}$'});
 const response = {
   200: Envelope(Type.Object({revision, plan, topics: Type.Array(Type.Object({
-    id: Id, path: Type.Array(Type.String()), available: Type.Boolean(),
+    id: Id, path: Type.Array(Type.String(), {minItems: 2, maxItems: 2}), available: Type.Boolean(),
   }))})),
   400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 409: ErrorSchema, 413: ErrorSchema, 503: ErrorSchema,
 };
