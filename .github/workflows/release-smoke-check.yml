@@ -110,7 +110,7 @@ jobs:
         shell: bash
         run: |
           image="example.invalid/huahuo-server@sha256:$(printf '%064d' 0)"
-          for role in api admin worker scheduler h5 migrate; do
+          for role in api admin worker scheduler h5 web migrate; do
             python3 deploy/k8s/render.py "$role" --image "$image" |
               ruby .github/release-impact/check-workload.rb "$role" "$image"
           done

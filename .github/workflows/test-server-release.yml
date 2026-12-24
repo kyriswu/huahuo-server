@@ -59,6 +59,7 @@ jobs:
       maintenance_run: ${{ steps.candidate.outputs.maintenance_run }}
       maintenance_target: ${{ steps.candidate.outputs.maintenance_target }}
       has_h5: ${{ steps.h5.outputs.enabled }}
+      has_web: ${{ steps.h5.outputs.web }}
       other_lane: ${{ steps.candidate.outputs.other_lane }}
       other_sha: ${{ steps.candidate.outputs.other_sha }}
       pending_lane: ${{ steps.candidate.outputs.pending_lane }}
@@ -66,6 +67,7 @@ jobs:
       public_lane: ${{ steps.candidate.outputs.public_lane }}
       public_run: ${{ steps.candidate.outputs.public_run }}
       public_h5: ${{ steps.candidate.outputs.public_h5 }}
+      public_web: ${{ steps.candidate.outputs.public_web }}
       other_public_lane: ${{ steps.candidate.outputs.other_public_lane }}
       other_public_sha: ${{ steps.candidate.outputs.other_public_sha }}
       other_public_run: ${{ steps.candidate.outputs.other_public_run }}
@@ -113,6 +115,8 @@ jobs:
           enabled=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$TARGET_SHA?recursive=1" \
             --jq 'if .truncated then error("Incomplete candidate tree") else any(.tree[]; .path == "src/entrypoints/h5.ts") end')
           printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
+          web=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$TARGET_SHA?recursive=1" --jq 'if .truncated then error("Incomplete candidate tree") else any(.tree[]; .path == "src/entrypoints/web.ts") end')
+          printf 'web=%s\n' "$web" >> "$GITHUB_OUTPUT"
 
   release:
     name: ${{ inputs.operation == 'maintenance' && '维护并部署到测试 K8S 集群' || '部署到测试 K8S 集群' }}
@@ -266,8 +270,18 @@ jobs:
         run: |
           bash deploy/k8s/check-test-public.sh h5
           printf '%s\n' '- H5: https://h5-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
+      - name: Confirm the public test Web after deploying
+        id: public_web
+        if: >-
+          needs.candidate.outputs.has_web == 'true' &&
+          (needs.candidate.outputs.public_web == 'true' ||
+          (needs.candidate.outputs.public_sha == '' &&
+          (needs.release.outputs.services == '' || contains(needs.release.outputs.services, 'web'))))
+        run: |
+          bash deploy/k8s/check-test-public.sh web
+          printf '%s\n' '- Web: https://web-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
       - name: Record incomplete public verification
-        if: failure() && (steps.public_api.outcome == 'failure' || steps.public_h5.outcome == 'failure')
+        if: failure() && (steps.public_api.outcome == 'failure' || steps.public_h5.outcome == 'failure' || steps.public_web.outcome == 'failure')
         run: |
           printf '%s\n\n%s\n' '## 公开入口验收未通过' \
             '请核对公布的 SHA、当前镜像和公网入口，再准备修复。' >> "$GITHUB_STEP_SUMMARY"

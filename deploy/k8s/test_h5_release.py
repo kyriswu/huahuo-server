@@ -52,10 +52,17 @@ class H5ReleaseTests(unittest.TestCase):
     def test_first_release_creates_service_policy_and_deployment(self):
         with patch.object(h5, "wait_initial") as ready:
             h5.release("test-ack", IMAGE)
-            ready.assert_called_once_with("test-ack", IMAGE)
+            ready.assert_called_once_with("test-ack", IMAGE, "h5")
         writes = [args for args, _ in self.events if args[0] == "create" and not any(arg.startswith("--dry-run=") for arg in args)]
         self.assertEqual(len(writes), 3)
         self.assertFalse(any(args[0] in ("list", "watch", "rollout") for args, _ in self.events))
+
+    def test_web_first_release_uses_only_web_resources(self):
+        with patch.object(h5, "wait_initial") as ready:
+            h5.release("test-ack", IMAGE, role="web")
+            ready.assert_called_once_with("test-ack", IMAGE, "web")
+        reads = [args[1] for args, _ in self.events if args[0] == "get"]
+        self.assertEqual(reads, ["deployment/huahuo-web", "service/huahuo-web", "networkpolicy/huahuo-web-http"])
 
     def test_existing_release_preflights_immutable_image_patch(self):
         self.live = workload()
@@ -83,7 +90,7 @@ class H5ReleaseTests(unittest.TestCase):
                                                         "clusterIP": "10.0.0.123", "clusterIPs": ["10.0.0.123"]}}
         with patch.object(h5.server, "patch_image"), patch.object(h5, "update") as update:
             h5.release("test-ack", IMAGE)
-            update.assert_called_once_with("test-ack", self.live, IMAGE)
+            update.assert_called_once_with("test-ack", self.live, IMAGE, "h5")
         self.assertFalse(any(args[0] == "create" and not any(arg.startswith("--dry-run=") for arg in args)
                              and "kind: Service" in kwargs.get("source", "") for args, kwargs in self.events))
 

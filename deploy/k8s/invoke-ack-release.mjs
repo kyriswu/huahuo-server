@@ -25,6 +25,9 @@ const SERVER_STAGES = {
   'h5-preflight': 'H5 配置或部署预检失败',
   'h5-rollout': 'H5 容器更新失败',
   'h5-smoke': 'H5 域名健康检查失败',
+  'web-preflight': 'Web 配置或部署预检失败',
+  'web-rollout': 'Web 容器更新失败',
+  'web-smoke': 'Web 域名健康检查失败',
   'gateway-smoke': '测试 API 部署后冒烟检查失败',
   'public-smoke': '测试环境公网入口检查失败',
   record: 'Node01 写入发布记录失败',
@@ -155,7 +158,7 @@ function readReleaseProgress({ database, deployments, lastApplied, failedVersion
 }
 
 function readQueueDiagnostics(previousQueueCode, queueBaseline, errorCode) {
-  const roles = ['api', 'admin', 'scheduler', 'worker', 'h5'];
+  const roles = ['api', 'admin', 'scheduler', 'worker', 'h5', 'web'];
   if (previousQueueCode !== undefined && !['TEST_QUEUE_RESET_SCOPE_INVALID', 'TEST_QUEUE_RESET_FAILED', 'MIGRATION_SQL_FAILED'].includes(previousQueueCode)) {
     fail(errorCode);
   }
@@ -185,9 +188,9 @@ function readServerFailure(receipt, sha, boundToRun) {
   Object.assign(error, readQueueDiagnostics(previousQueueCode, queueBaseline, 'TEST_ACK_REMOTE_FAILED'));
   error.diagnostic = { stage, ...(check && { check }), ...(reason && { reason }), ...(job && { job }) };
   error.progress = readReleaseProgress({ database, deployments, lastApplied, failedVersion }, 'TEST_ACK_REMOTE_FAILED')
-    ?? (['setup', 'registry', 'source', 'credentials', 'baseline', 'gateway-preflight', 'build', 'h5-preflight'].includes(stage)
+    ?? (['setup', 'registry', 'source', 'credentials', 'baseline', 'gateway-preflight', 'build', 'h5-preflight', 'web-preflight'].includes(stage)
       ? { database: 'not-started', deployments: 'not-started' } : undefined);
-  if (boundToRun && ['source', 'credentials', 'gateway-preflight', 'build', 'h5-preflight'].includes(stage)
+  if (boundToRun && ['source', 'credentials', 'gateway-preflight', 'build', 'h5-preflight', 'web-preflight'].includes(stage)
     && error.progress?.database === 'not-started' && error.progress?.deployments === 'not-started') error.beforeEnvironmentWrite = true;
   throw error;
 }
@@ -197,7 +200,7 @@ function readDeployment(deployment, lane, failureCode) {
   if (!deployment || typeof deployment !== 'object'
       || !['finishedAt,services,startedAt', 'finishedAt,services,startedAt,timings'].includes(Object.keys(deployment).sort().join(','))) fail(failureCode);
   const { startedAt, finishedAt, services, timings } = deployment;
-  const allowed = lane === 'voiceprint' ? ['voiceprint'] : ['worker', 'scheduler', 'api-server', 'admin', 'h5'];
+  const allowed = lane === 'voiceprint' ? ['voiceprint'] : ['worker', 'scheduler', 'api-server', 'admin', 'h5', 'web'];
   if (![startedAt, finishedAt].every(time => Number.isInteger(time) && time >= 1_000_000_000 && time <= 9_999_999_999)
       || startedAt > finishedAt || !Array.isArray(services) || services.length === 0
       || new Set(services).size !== services.length

@@ -221,6 +221,9 @@ with_h5=false
 if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
 update_h5=$with_h5
 check_h5=$with_h5
+with_web=false
+if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/web.ts" 2>/dev/null; then with_web=true; fi
+update_web=$with_web
 prepared_state=
 
 if [[ -n "$rollout" ]]; then
@@ -254,14 +257,17 @@ if [[ -n "$rollout" ]]; then
   deployed_sha=$(jq -er 'select(.status=="deployed") | .sha | select(test("^[a-f0-9]{40}$"))' "$last_release")
   had_h5=false
   if git -C "$source_dir" cat-file -e "$deployed_sha:src/entrypoints/h5.ts" 2>/dev/null; then had_h5=true; fi
+  had_web=false
+  if git -C "$source_dir" cat-file -e "$deployed_sha:src/entrypoints/web.ts" 2>/dev/null; then had_web=true; fi
   selection_args=()
   if [[ -n "$approval" ]]; then selection_args+=(--maintenance); fi
   prepared_state=$(git -C "$source_dir" show "$sha:scripts/release/plan.json" |
     python3 -I "$control_dir/release-state.py" prepare --state "$last_release" --sha "$sha" \
-      --has-h5 "$with_h5" --had-h5 "$had_h5" "${selection_args[@]}")
+      --has-h5 "$with_h5" --had-h5 "$had_h5" --has-web "$with_web" --had-web "$had_web" "${selection_args[@]}")
   baseline_digests=$(jq -c '.roleDigests' <<<"$prepared_state")
   read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
   release_progress services "${selected_services[@]/api-server/api}"
+  update_web=$(jq -r '.services | index("web") != null' <<<"$prepared_state")
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
   if [[ "$with_h5" == true && -z "$approval" ]]; then
     check_h5=$(jq -r '.services | any(. == "h5" or . == "api-server")' <<<"$prepared_state")
@@ -306,6 +312,7 @@ if [[ -n "$rollout" ]]; then
   fi
   h5_reserve=0
   if [[ "$update_h5" == true ]]; then h5_reserve=360; fi
+  if [[ "$update_web" == true ]]; then h5_reserve=$((h5_reserve + 360)); fi
   verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100 - h5_reserve))" \
     --services "${selected_services[@]}")
   if jq -e '.checkExternal == true' <<<"$prepared_state" >/dev/null; then
@@ -355,6 +362,12 @@ if [[ "$update_h5" == true ]]; then
       await access("dist/h5-ui/index.html");'
   python3 "$control_dir/release-h5.py" --context "$context" --image "$image" --check-only
 fi
+if [[ "$update_web" == true ]]; then
+  stage=web-preflight
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    "$image" node --input-type=module -e 'import { buildWebServer } from "./dist/apps/web.js"; const app = await buildWebServer({logger:false}); const response = await app.inject("/health/ready"); if (response.statusCode !== 200 || response.json().data.service !== "huahuo-web") throw new Error("WEB_CONFIG_INVALID"); await app.close();'
+  python3 "$control_dir/release-h5.py" --role web --context "$context" --image "$image" --check-only
+fi
 stage=verify
 release_progress configuration
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
@@ -391,6 +404,13 @@ if [[ "$check_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     if [[ "$update_h5" == true ]]; then release_progress checked h5; fi
 fi
 
+if [[ "$update_web" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
+  stage=web-rollout
+  release_progress changing web
+  python3 "$control_dir/release-h5.py" --role web --context "$context" --image "$image"
+  release_progress checked web
+fi
+
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   if [[ -n "$approval" ]]; then
     stage=public-smoke
@@ -403,7 +423,7 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   if [[ -n "$rollout" ]]; then
     release_record_json=$(python3 -I "$control_dir/release-state.py" record --sha "$sha" --digest "$digest" <<<"$prepared_state")
   else
-    release_record_json=$(python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" --has-h5 "$with_h5")
+    release_record_json=$(python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" --has-h5 "$with_h5" --has-web "$with_web")
   fi
   deployment_matches "$(jq -c '.roleDigests' <<<"$release_record_json")"
   # Timings are optional evidence, never a prerequisite for writing the actual release.

@@ -193,7 +193,7 @@ function requireCoveredPlan(earlier, plan, rev) {
     || Object.entries(earlier.compatibility ?? {}).some(([key, value]) => value === false && plan.compatibility?.[key] !== false));
   const missingBackfill = earlier.backfill?.required && (!plan.backfill?.required || !plan.backfill.reference);
   if (missing.length || missingConfig || missingDependency || missingEvidence || missingWindow || missingBackfill || priorConditions) {
-    const names = missing.filter(name => /^(?:worker|scheduler|api-server|admin|h5|[0-9]{4}_[a-z0-9_]+\.sql)$/.test(name));
+    const names = missing.filter(name => /^(?:worker|scheduler|api-server|admin|h5|web|[0-9]{4}_[a-z0-9_]+\.sql)$/.test(name));
     const detail = names.length ? `缺少 ${names.join('、')}。` : '请复核配置、依赖、验收和维护前提。';
     fail('TEST_RELEASE_CUMULATIVE_PLAN_REQUIRED', `当前清单未覆盖较早的发布清单 ${rev}。${detail}`);
   }
@@ -238,6 +238,7 @@ export async function reconcileTestRelease(context, intent, read, cwd = process.
     }
   }
   const voicePending = voiceChanges.length > 0 && !await reviewedExceptions(git, state.voiceprint.sha, target, voiceChanges, read);
+  const requiresWeb = receipt => !receipt.services?.length || receipt.services.includes('web');
   const requiresH5 = receipt => !receipt.services?.length || receipt.services.some(role => role === 'h5' || role === 'api-server');
   const lane = intent.lane === 'voiceprint' && voicePending ? 'voiceprint' : serverPending ? 'server' : undefined;
   if (lane) {
@@ -247,14 +248,14 @@ export async function reconcileTestRelease(context, intent, read, cwd = process.
     const outstanding = lane === 'server' ? voicePending : serverPending;
     return { deploy: true, lane, reason: lane === 'voiceprint' ? intent.reason : 'reviewed-release-plan',
       ...(other?.verified && { otherLane, otherSha: other.sha }), ...(outstanding && { pendingLane: otherLane }),
-      ...(other && !other.verified && !outstanding && { otherPublic: other, publicH5: requiresH5(other) }) };
+      ...(other && !other.verified && !outstanding && { otherPublic: other, publicH5: requiresH5(other), publicWeb: requiresWeb(other) }) };
   }
   if (voicePending) fail('TEST_RELEASE_VOICEPRINT_UPDATE_PENDING');
   if (state.inspected) fail('TEST_RELEASE_REMOTE_RESULT_PENDING');
   const unchecked = [state.server, state.voiceprint].filter(entry => entry && !entry.verified);
   if (unchecked.length) return { deploy: false, reason: 'public-verification-required',
     publicSha: unchecked[0].sha, publicLane: unchecked[0].lane, publicRun: unchecked[0].runId,
-    publicH5: unchecked.some(requiresH5),
+    publicH5: unchecked.some(requiresH5), publicWeb: unchecked.some(requiresWeb),
     ...(unchecked[1] && { otherPublic: unchecked[1] }) };
   const checkpoint = state.anchorId && state.server.verified && state.voiceprint?.verified
     ? `${state.anchorId} · ${state.server.sha} · ${state.voiceprint.sha}` : undefined;
@@ -377,7 +378,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\nmaintenance_run=${result.maintenanceRun ?? ''}\nmaintenance_target=${result.maintenanceRun ? result.maintenanceTarget : ''}\nreason=${result.reason ?? ''}\n`);
     await appendFile(process.env.GITHUB_OUTPUT, `other_lane=${result.otherLane ?? ''}\nother_sha=${result.otherSha ?? ''}\npending_lane=${result.pendingLane ?? ''}\npublic_sha=${result.publicSha ?? ''}\npublic_lane=${result.publicLane ?? ''}\npublic_run=${result.publicRun ?? ''}\n`);
     if (result.checkpoint) await appendFile(process.env.GITHUB_OUTPUT, `checkpoint=${result.checkpoint}\n`);
-    await appendFile(process.env.GITHUB_OUTPUT, `public_h5=${result.publicH5 ?? ''}\nother_public_lane=${result.otherPublic?.lane ?? ''}\nother_public_sha=${result.otherPublic?.sha ?? ''}\nother_public_run=${result.otherPublic?.runId ?? ''}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `public_h5=${result.publicH5 ?? ''}\npublic_web=${result.publicWeb ?? ''}\nother_public_lane=${result.otherPublic?.lane ?? ''}\nother_public_sha=${result.otherPublic?.sha ?? ''}\nother_public_run=${result.otherPublic?.runId ?? ''}\n`);
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, formatTestReleaseSummary(result));
     if (context.eventName === 'workflow_dispatch' && !result.deploy && result.automaticReleaseReady === false) fail('TEST_RELEASE_PREREQUISITES_REQUIRED');
