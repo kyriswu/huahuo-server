@@ -40,7 +40,7 @@ async function tick(){
    if(config.worldEnabled && !stopping && performance.now()>=nextWorldScan) {
      nextWorldScan=performance.now()+5000;
      await scheduleWorld(dependencies.pool!,Boolean(config.worldSourceFile || config.worldRemote),
-       (jobs,collection)=>publisher.wakeWorld(jobs,collection),config.worldRemote)
+       (jobs,lane)=>publisher.wakeWorld(jobs,lane),config.worldRemote)
        .catch(()=>app.log.warn({code:'WORLD_SCHEDULE_FAILED'},'External world scan unavailable'));
    }
    return result;

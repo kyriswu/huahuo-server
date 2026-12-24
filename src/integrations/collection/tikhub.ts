@@ -57,10 +57,11 @@ const finished = (value:unknown) => value===false || value===0 || value==='0';
 
 export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch):CollectionAdapter {
   const request = createRequest({
+    vendor:'tikhub',
     origin:'https://api.tikhub.io',
     authorize(_url,headers) { headers.set('Authorization','Bearer '+token); },
     unwrap(body,response) {
-      if (body.code!==200) rejected(response.status,response);
+      if (body.code!==200) rejected(response.status,response,body.code);
       const wrapper = object(body.data);
       if (!('data' in wrapper)) return body.data;
       checkEnvelope(wrapper);

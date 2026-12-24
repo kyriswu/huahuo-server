@@ -236,7 +236,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     } finally { lost.mockRestore(); }
   });
 
-  it('can withdraw another article while the only remote collection slot remains occupied',async()=>{
+  it('keeps independent search, metadata and withdrawal consumers running while ASR and Bilibili search are blocked',async()=>{
     if (!/^redis:\/\/127\.0\.0\.1:\d+\/15$/.test(process.env.REDIS_QUEUE_URL!)) throw Error('ISOLATED_REDIS_REQUIRED');
     const candidate=await discover(), other=await discover();
     await other.run();
@@ -251,7 +251,11 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     const gate=new Promise<void>(resolve=>{release=resolve;});
     const seen:unknown[]=[];
     const workers=new TaskWorkers(worker,cfg,new TaskEngine(worker),{queueJobs:{
-      'world-collect:world.process':{run:async job=>{seen.push(job.data);await gate;}},
+      'world-transcribe:world.process':{run:async job=>{seen.push(job.data);await gate;}},
+      'world-search-bilibili:world.process':{run:async job=>{seen.push(job.data);await gate;}},
+      'world-search-douyin:world.process':{run:async job=>{seen.push(job.data);}},
+      'world-search-xiaohongshu:world.process':{run:async job=>{seen.push(job.data);}},
+      'world-collect:world.process':{run:async job=>{seen.push(job.data);}},
       'maintenance:world.process':{run:async job=>{seen.push(job.data);await other.offline();}},
     }});
     const publish=(id:number)=>scheduleWorld(scheduler,true,async(jobs,collection)=>{
@@ -271,6 +275,14 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
         expect(await other.events()).toContain('withdrawn');
       },{timeout:5000});
       expect(seen).toEqual([{articleId:String(candidate.id)},{articleId:String(other.id)}]);
+      await publisher.wakeWorld([{sourceKey:'bilibili'}],'world-search-bilibili');
+      await vi.waitFor(()=>expect(seen).toContainEqual({sourceKey:'bilibili'}));
+      await publisher.wakeWorld([{sourceKey:'douyin'}],'world-search-douyin');
+      await publisher.wakeWorld([{sourceKey:'xiaohongshu'}],'world-search-xiaohongshu');
+      await publisher.wakeWorld([{articleId:'900'}],'world-collect');
+      await vi.waitFor(()=>expect(seen).toEqual(expect.arrayContaining([
+        {sourceKey:'douyin'},{sourceKey:'xiaohongshu'},{articleId:'900'},
+      ])),{timeout:5000});
     } finally {
       release();
       await workers.close();
@@ -321,7 +333,10 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       await root.query("UPDATE collection_config SET platforms=jsonb_set(platforms,'{douyin,enabled}','true') WHERE singleton");
       await syncWorldSources(scheduler,['bilibili','douyin']);
       await root.query('UPDATE world_sources SET next_run_at=now() WHERE source_key=$1',[key]);
-      await withApplicationMetrics(metrics,()=>search({sourceKey:key}));
+      await search({sourceKey:key},'world-collect');
+      await search({sourceKey:key},'world-search-bilibili');
+      expect(paths).toHaveLength(0);
+      await withApplicationMetrics(metrics,()=>search({sourceKey:key},'world-search-douyin'));
       expect(keyword).toBe('技术');
       const [cached]=await cache.keys(config.queuePrefix+':world:play:*');
       expect(await cache.ttl(cached!)).toBeGreaterThan(0);
@@ -330,7 +345,9 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       const articleId=String((await row()).article_id);
       expect(JSON.stringify(await row())).not.toContain('fixture-sensitive');
       await withApplicationMetrics(metrics,async()=>{
-        await Promise.all([collect({articleId}),collect({articleId})]);
+        await collect({articleId},'world-collect');
+        expect(await row()).toMatchObject({next_action:'fetch',pending_plan:null,attempts:0,lease_token:null});
+        await Promise.all([collect({articleId},'world-transcribe'),collect({articleId},'world-transcribe')]);
         await collect({articleId});
       });
       const ingestion=await metrics.registry.metrics();

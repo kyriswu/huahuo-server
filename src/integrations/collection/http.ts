@@ -15,7 +15,7 @@ export function checkEnvelope(data:Row) {
     (data.status_code==null || data.status_code===0 || data.status_code==='0'));
 }
 
-export function rejected(status:number, response:Response):never {
+export function rejected(status:number, response:Response, businessCode?:unknown):never {
   if (status===429) {
     const seconds = Number(response.headers.get('Retry-After'));
     const delay = Number.isSafeInteger(seconds) && seconds>0 ? Math.min(seconds,86400)*1000 : 60_000;
@@ -24,18 +24,23 @@ export function rejected(status:number, response:Response):never {
   if (status===401 || status===402 || status===403) {
     throw new WorldProviderError('WORLD_PROVIDER_ACCOUNT',false,3600_000);
   }
-  throw new WorldProviderError(status===200 ? 'WORLD_PROVIDER_REJECTED' : 'WORLD_PROVIDER_HTTP_FAILED');
+  // Never persist the vendor body. A bounded numeric code distinguishes
+  // upstream collection failure from invalid parameters and exhausted credit.
+  const suffix=typeof businessCode==='number' && Number.isInteger(businessCode) && businessCode>0 && businessCode<1_000_000
+    ? '_'+businessCode : '';
+  throw new WorldProviderError(status===200 ? 'WORLD_PROVIDER_REJECTED'+suffix : 'WORLD_PROVIDER_HTTP_FAILED');
 }
 
 // Each adapter owns its fixed origin, authorization and wire format. No URLs or credentials from admin input.
 interface Transport {
+  vendor:'justone'|'tikhub';
   origin:string;
   authorize(url:URL, headers:Headers):void;
   unwrap(body:Row, response:Response):unknown;
 }
 
-export function createRequest({origin,authorize,unwrap}:Transport, fetchImpl:typeof fetch) {
-  const client = new ServiceHttpClient({fetchImpl});
+export function createRequest({origin,authorize,unwrap,vendor}:Transport, fetchImpl:typeof fetch) {
+  const client = new ServiceHttpClient({fetchImpl,dependency:vendor});
   return async (path:string, params:Record<string,string|number>, {signal,beforeRequest}:CollectionContext,
     method:'GET'|'POST'='GET'):Promise<unknown> => {
     const url = new URL(path,origin);

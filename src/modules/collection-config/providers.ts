@@ -23,7 +23,7 @@ const options: Record<Platform, Capabilities> = {
   xiaohongshu: {videoOnly:false, search:['justone','tikhub'], detail:['justone','tikhub'], media:[]},
 };
 const defaults: Record<Platform, CollectionProviders> = {
-  bilibili: {search:'justone', detail:'justone', fallback:'tikhub', media:'tikhub'},
+  bilibili: {search:'tikhub', detail:'justone', fallback:'tikhub', media:'tikhub'},
   douyin: {search:'justone', detail:'justone', fallback:null, media:null},
   xiaohongshu: {search:'justone', detail:'tikhub', fallback:null, media:null},
 };

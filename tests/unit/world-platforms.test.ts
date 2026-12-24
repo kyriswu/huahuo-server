@@ -185,7 +185,8 @@ describe('external world keyword adapters with synthetic vendor responses',()=>{
       {code:301},new Error('secret'),new Response('secret',{status:403}),new Response('secret'),
       jo({business_data:[],business_config:{has_more:1,next_page:{search_id:'https://example.invalid/token'}}}));
     for (let i=0;i<6;i++) {
-      await expect(provider.list({...first,platform:'douyin'},signal)).rejects.toThrow(/^WORLD_PROVIDER_[A-Z_]+$/);
+      await expect(provider.list({...first,platform:'douyin'},signal)).rejects.toThrow(
+        i===1 ? /^WORLD_PROVIDER_REJECTED_301$/ : /^WORLD_PROVIDER_[A-Z_]+$/);
     }
     await expect(provider.list({...first,platform:'douyin',page:2},signal)).rejects.toThrow();
     await expect(provider.list({...first,platform:'douyin'},AbortSignal.abort())).rejects.toThrow();

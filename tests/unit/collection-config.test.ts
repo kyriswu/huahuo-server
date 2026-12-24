@@ -17,8 +17,8 @@ describe('collection quota and eligibility', () => {
     const current = fixture();
     const plan = structuredClone(current.plan);
     const bili = plan.platforms[2]!;
-    expect(bili.providers).toEqual({search:'justone',detail:'justone',fallback:'tikhub',media:'tikhub'});
-    bili.providers = {media:'tikhub',fallback:'tikhub',detail:'justone',search:'justone'};
+    expect(bili.providers).toEqual({search:'tikhub',detail:'justone',fallback:'tikhub',media:'tikhub'});
+    bili.providers = {media:'tikhub',fallback:'tikhub',detail:'justone',search:'tikhub'};
     expect(JSON.stringify(canonical(plan))).toBe(JSON.stringify(current.plan));
     bili.providers.detail='tikhub';
     expect(planIssue(plan,current)).toBe('COLLECTION_PROVIDER_INVALID');

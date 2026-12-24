@@ -34,7 +34,7 @@ Mastra 原生历史处理器已验证指定回复读取，不调用模型。完�
 
 2026-12-22 公共切片器使用入库时已有的正文、字幕或转写文本。此次验证使用本地样例和受控响应，未请求采集供应商或云端转写服务。
 
-采集配置与个人链接导入独立。三平台搜索和详情支持 JustOneAPI、TikHub。B 站默认使用 JustOneAPI 搜索、详情和已有音轨，按需使用 TikHub 备用详情和独立取流。抖音默认使用 JustOneAPI，小红书默认用 JustOneAPI 搜索、TikHub 补详情。凭据只传给 Worker。详见[采集策略、能力边界和真实验证](acceptance/external-world.md)。
+采集配置与个人链接导入独立。三平台搜索和详情支持 JustOneAPI、TikHub。B 站默认用 TikHub 搜索，JustOneAPI 获取详情和已有音轨，按需使用 TikHub 备用详情和独立取流。抖音默认使用 JustOneAPI，小红书默认用 JustOneAPI 搜索、TikHub 补详情。凭据只传给 Worker。详见[采集策略、能力边界和真实验证](acceptance/external-world.md)。
 
 ## 外部世界管理后台（2026-12-21）
 

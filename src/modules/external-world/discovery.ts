@@ -1,3 +1,4 @@
+import { coolingDown, recordFailure } from './backoff.js';
 import { randomUUID } from 'node:crypto';
 import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
@@ -115,7 +116,8 @@ export async function mayFetchWorldDetail(pool: pg.Pool, articleId: number, toke
 const dueSources = `SELECT source_key FROM world_sources
   WHERE enabled AND next_run_at<=now() AND (lease_until IS NULL OR lease_until<=now())
     AND source_key LIKE '%:topic:%'
-  ORDER BY (scan_state ? 'cursor') DESC, next_run_at, source_key LIMIT $1`;
+  ORDER BY row_number() OVER (PARTITION BY platform
+    ORDER BY (scan_state ? 'cursor') DESC, next_run_at, source_key), next_run_at, source_key LIMIT $1`;
 
 const projected = new WeakMap<pg.Pool,string>();
 
@@ -201,6 +203,8 @@ async function claim(pool: pg.Pool, key: string, provider: WorldProvider) {
     if (!row) return;
     const [topic] = await topics(tx, provider.platforms, key);
     if (!topic || row.platform !== topic.platform || row.scan_state.config_rev !== revision(topic)) return;
+    const route = provider.remote && provider.searchRevision?.(topic.platform,topic.providers);
+    if (route && await coolingDown(tx,route)) return;
     const scan = nextScan(row.scan_state,row.next_run_at,topic,provider);
     if ('interrupted_at' in scan) {
       await tx.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL, scan_state=$2, next_run_at=$3
@@ -210,7 +214,7 @@ async function claim(pool: pg.Pool, key: string, provider: WorldProvider) {
     const token = randomUUID();
     await tx.query(`UPDATE world_sources SET lease_token=$2, lease_until=clock_timestamp()+interval '60 seconds',
       scan_state=$3 WHERE source_key=$1`, [key, token, JSON.stringify(scan)]);
-    return {topic, token, scan};
+    return {topic, token, scan, route};
   });
 }
 
@@ -251,7 +255,7 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Wo
   signal?.throwIfAborted();
   const lease = await claim(pool, key, provider);
   if (!lease) return 0;
-  const {topic, token, scan} = lease;
+  const {topic, token, scan, route} = lease;
   const timeout = AbortSignal.timeout(45_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let page: Awaited<ReturnType<typeof listPage>>;
@@ -266,10 +270,15 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Wo
     const next = stop ? interrupt(failed,topic.now,'failed',code) : failed;
     const retryAfter = error instanceof WorldProviderError ? error.retryAfterMs ?? 0 : 0;
     const delay = Math.max(Math.ceil(retryAfter/1000), 30 * 2 ** scan.attempts);
-    await pool.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL, scan_state=$3,
-      next_run_at=GREATEST($4::timestamptz,clock_timestamp()+make_interval(secs=>$5))
-      WHERE source_key=$1 AND lease_token=$2 AND lease_until>clock_timestamp() AND enabled AND scan_state=$6`,
-    [key, token, JSON.stringify(next), stop ? nextWorldRun(topic.times,topic.now) : null, delay, JSON.stringify(scan)]);
+    await transaction(pool,async tx=>{
+      const updated = await tx.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL, scan_state=$3,
+        next_run_at=GREATEST($4::timestamptz,clock_timestamp()+make_interval(secs=>$5))
+        WHERE source_key=$1 AND lease_token=$2 AND lease_until>clock_timestamp() AND enabled AND scan_state=$6`,
+      [key, token, JSON.stringify(next), stop ? nextWorldRun(topic.times,topic.now) : null, delay, JSON.stringify(scan)]);
+      if (updated.rowCount && route && !signal?.aborted && (code.startsWith('WORLD_PROVIDER_') || code==='WORLD_PAGE_ABORTED')) {
+        await recordFailure(tx,route,retryAfter || undefined);
+      }
+    });
     throw new WorldProviderError(code);
   }
 
@@ -282,6 +291,7 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Wo
       AND lease_token=$2 AND lease_until>clock_timestamp() AND scan_state=$3 FOR UPDATE`,
     [key, token, JSON.stringify(scan)]);
     if (!locked.rowCount) return;
+    if (route) await tx.query('DELETE FROM world_provider_backoff WHERE route=$1 AND failed_at<=$2',[route,topic.now]);
     // All discovery writes share the dictionary lock. Lock existing works
     // before applying the quota so a withdrawn item never consumes a slot.
     const known = page.items.size ? (await tx.query<{platform_item_id:string; revoked_at:Date|null}>(`
