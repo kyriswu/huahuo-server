@@ -620,3 +620,7 @@ App HEAD `20f61b78887f9288d1fd3227f326e6374d516f27`，原基线差异为空；�
 请求和解析器另核对 domain_clients.dart:1372/1387、contract_models.dart 的 Search/ownerRef/relative path/敏感字段白名单，后端真实 Fastify + PG 的 tags CRUD、search、navigation 测试覆盖这些数据形状；没有执行 Dart runtime 或手机联调。
 
 本地只读核对 `lib/features/home/data/cd_content_asset_repository.dart` 第 1084 行，列表仍将每个选项直接传给 `CDContentAssetKind.fromWire(value)`。联调时需要读取选项对象的 `kind`，例如 `image`。缺少图标时仍显示类型。没有修改或运行 App。
+
+## 录音卡默认标题（2026-12-24）
+
+App 535fcb2 上传音频时按文件格式补齐扩展名，归档时默认沿用录音卡记录名。转写成功且原音有效时，标题与原文件名或该录音的 `recordingKey` 完全一致才参与自动命名。[调用链与验收](acceptance/content-asset-titles.md#录音卡原始名称2026-12-24)

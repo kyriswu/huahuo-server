@@ -1,19 +1,17 @@
 {
   "version": 1,
-  "id": "20261224-tianlai-errors",
-  "baseRevision": "e0270373afa472c31bc91285a619756aa2c458ca",
+  "id": "20261224-recorder-title-key",
+  "baseRevision": "62dd7da288706fe76f5194ee37c956bc0654dc34",
   "services": [
     "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": ["0087_tianlai_error_codes.sql"],
-    "verifySql": "scripts/release/changes/20261224-tianlai-errors/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新增可空错误码，历史记录保留原始状态。"
+      "reason": "仅调整录音卡转写成功后的默认标题判定，沿用原有任务与写回保护，不回填历史资产。"
     }
   },
   "configuration": {
@@ -34,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "天籁回退时记录错误码，结案时写入转写日志，Admin 详情可查。保留任务最终状态和原有客户端接口。",
-    "steps": "核验迁移字段、权限和索引，更新 Worker、Scheduler、API 和 Admin，确认服务与转写详情。",
-    "recovery": "保留新增可空列和已写入日志，沿用现有流程回退应用版本。"
+    "impact": "API 回调及 Worker 轮询或声纹处理完成后，允许按有效原音文件名或本条录音的 recordingKey 识别默认标题。新旧任务格式和客户端参数不变。",
+    "steps": "核验现有迁移及配置，依次滚动 Worker、API，检查角色镜像、就绪状态和公开入口。",
+    "recovery": "如出现误命名，按标准流程恢复已验收的 Worker 和 API 版本，保留现有任务和用户数据，逐条核实受影响的资产。"
   },
   "smoke": "health"
 }

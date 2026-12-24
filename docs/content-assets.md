@@ -302,3 +302,7 @@ Server 的 `sparse-v1` 集合保存向量、稳定分块 ID 和筛选字段。�
 创建资产、读取列表和详情、搜索筛选共用 `audio`、`image`、`file`、`creative`、`link` 五个分类值。服务端把 `assetKind` 存为 PostgreSQL 的 `asset_kind`，使用混合索引时 Worker 将该值同步到 Milvus 同名字段。搜索可传 `assetKinds`、`from`、`to` 和 `timeField`。时间范围含端点，`timeField` 默认是 `updated_at`，也可指定 `created_at`。RAG 查询通过 `filters` 传递这些字段。文件资产支持相同的资产类型和时间筛选。
 
 切换前需在目标 Milvus 预建和加载新集合，并核实支持部分更新。0025 遇到遗留资产索引或未结束索引任务会停止。测试／开发共享库已核对无旧资产，维护时排空旧写入方后再次确认。
+
+## 录音卡默认标题（2026-12-24）
+
+App 535fcb2 上传音频时按文件格式补齐扩展名，归档时默认沿用录音卡记录名。转写成功且原音有效时，标题与原文件名或该录音的 `recordingKey` 完全一致才参与自动命名。[调用链与验收](acceptance/content-asset-titles.md#录音卡原始名称2026-12-24)

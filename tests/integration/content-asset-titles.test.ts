@@ -8,6 +8,7 @@ import { AssetTitleJobs, titleOutcomeUnknown } from '../../src/modules/content-a
 import { enqueueAssetTitle } from '../../src/modules/content-assets/title-generation.js';
 import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
 import { transaction } from '../../src/modules/identity/store.js';
+import { recordingSourceId } from '../../src/modules/recorder-sync/source.js';
 import { titleGenerationKind } from '../../src/modules/tasks/model.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -173,20 +174,23 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
       await assets.createContentAsset(scope,{title:'图片笔记',assetKind,sourceKind:'home_upload',parts:{raw:assetKind==='file'?'':'完整正文'}},randomUUID());
     expect(await titleTasks(scope.userId)).toHaveLength(0);
   });
-  it.each(['recorder','custom','ordinary','empty','no-session'] as const)('handles %s transcription', async mode => {
-    const {scope} = await fixture(), resourceId = randomUUID(), filename = '20261223_103000.m4a';
+  it.each(['recorder','recording-key','long-key','custom-stem','custom','ordinary','empty','no-session'] as const)('handles %s transcription', async mode => {
+    const {scope} = await fixture(), resourceId = randomUUID(), key = mode === 'long-key' ? '录音卡🎤'.repeat(8) : '20261223103000';
+    const filename = key + '.mp3', usesKey = mode === 'recording-key' || mode === 'long-key';
     await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
-      VALUES($1,$2,$3,'audio/mp4',100,$4,'v1','local','ready')`,[resourceId,scope.userId,filename,randomUUID()]);
+      VALUES($1,$2,$3,'audio/mpeg',100,$4,'v1','local','ready')`,[resourceId,scope.userId,filename,randomUUID()]);
     const enqueue = vi.fn<AudioTranscriptionQueue['enqueue']>().mockResolvedValue(undefined);
     const service = new ContentAssetService(pool,config.appTokenSecret!,undefined,undefined,undefined,{enqueue});
-    const title = mode === 'custom' ? '用户会议名称' : filename;
+    const title = mode === 'custom' ? '用户会议名称' : usesKey || mode === 'custom-stem' ? key : filename;
     const asset = await service.createContentAsset(scope,{title,sourceKind:'home_upload',assetKind:'audio',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]},randomUUID());
     // The archive endpoint is covered by storage.test; seed its persisted source here.
-    if (mode !== 'ordinary') await root.query("UPDATE content_assets SET source_kind='recorder_card' WHERE content_asset_id=$1",[asset.contentAssetId]);
+    if (mode !== 'ordinary') await root.query(
+      "UPDATE content_assets SET source_kind='recorder_card',source_id=$2 WHERE content_asset_id=$1",
+      [asset.contentAssetId,recordingSourceId('device',mode === 'custom-stem' ? 'different-key' : key)]);
     expect(await titleTasks(scope.userId)).toHaveLength(0);
     await transaction(worker,tx => service.finishAudioTranscription(tx,mode === 'no-session' ? {userId:scope.userId,traceId:scope.traceId} : scope,
       {...enqueue.mock.calls[0]![2],text:mode === 'empty' ? null : '本次会议讨论新品上线安排'}));
-    if (mode === 'recorder') {
+    if (mode === 'recorder' || usesKey) {
       expect(await titleTasks(scope.userId)).toHaveLength(1); await run(scope.userId,runner().engine);
       expect((await root.query('SELECT title FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].title).toBe('新品上线安排');
       expect((await root.query('SELECT file_name FROM resources WHERE resource_id=$1',[resourceId])).rows[0].file_name).toBe(filename);
