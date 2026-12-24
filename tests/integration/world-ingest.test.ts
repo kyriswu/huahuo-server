@@ -12,7 +12,7 @@ import { ManticoreClient } from '../../src/integrations/search-index/manticore.j
 import { processWorldItem } from '../../src/modules/external-world/ingest.js';
 import { claim, requestRebuild, requestWithdrawal, worldChanges } from '../../src/modules/external-world/ledger.js';
 import { syncWorldSources } from '../../src/modules/external-world/discovery.js';
-import { authorizedWorldProvider } from '../../src/modules/external-world/provider.js';
+import { authorizedWorldProvider, WorldProviderError } from '../../src/modules/external-world/provider.js';
 import { readWorldArticle, readWorldCitation, readWorldFragment } from '../../src/modules/external-world/read.js';
 import { scheduleWorld, type WorldWake } from '../../src/modules/external-world/schedule.js';
 import { worldHandler } from '../../src/modules/external-world/runtime.js';
@@ -87,6 +87,93 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     return {work,id,run,offline,row,due,events};
   }
 
+  it('blocks a rewound build counter before inserting into the visible build',async()=>{
+    const a=await discover();
+    await a.run();
+    await a.offline();
+    const [head]=await reader.readArticles([2*a.id]);
+    const build=head!.active_build_id;
+    expect(build).toBeGreaterThan(0);
+    expect(await requestRebuild(worker,a.id)).toBe(true);
+    const insert=vi.spyOn(writer,'insertChunks');
+    try {
+      await root.query("UPDATE world_counters SET last_value=$1 WHERE counter_key='build'",[build-1]);
+      await expect(a.offline()).rejects.toThrow('WORLD_BUILD_REGRESSION');
+      expect(insert).not.toHaveBeenCalled();
+      expect(await reader.readArticles([2*a.id])).toEqual([head]);
+      expect(await a.row()).toMatchObject({next_action:'blocked',pending_plan:null,lease_token:null});
+      expect(await a.events()).toEqual(['article_collected','content_ready']);
+    } finally {
+      insert.mockRestore();
+      await root.query("UPDATE world_counters SET last_value=greatest(last_value,$1) WHERE counter_key='build'",[build]);
+    }
+  });
+
+  it('does not overwrite a directory changed during indexing even if the input hash is unchanged',async()=>{
+    const a=await discover();
+    await a.run();
+    const [head]=await reader.readArticles([2*a.id]);
+    const changed={...head!,published_ms:head!.published_ms+1};
+    const insert=writer.insertChunks.bind(writer);
+    const race=vi.spyOn(writer,'insertChunks').mockImplementationOnce(async (...args)=>{
+      await insert(...args);
+      await writer.replaceArticle(changed);
+    });
+    try {
+      await expect(a.offline()).rejects.toThrow('WORLD_STALE_HEAD');
+      expect(await reader.readArticles([2*a.id])).toEqual([changed]);
+      expect(await a.row()).toMatchObject({next_action:'blocked',last_error_code:'WORLD_STALE_HEAD',lease_token:null});
+    } finally { race.mockRestore(); }
+  });
+
+  it.each([
+    ['reconcile',{stage:'save'}],
+    ['index',{stage:'cleanup',previous:1,current:2}],
+    ['reconcile',{stage:'cleanup',previous:2,current:1}],
+    ['fetch',{remote_rounds:-1}],
+  ] as const)('isolates invalid persisted work %s %j but permits withdrawal',async(action,plan)=>{
+    const a=await discover();
+    await root.query('UPDATE world_ingest_items SET next_action=$2,pending_plan=$3 WHERE article_id=$1',[a.id,action,plan]);
+    await expect(a.run()).rejects.toThrow('WORLD_PLAN_INVALID');
+    expect(await a.row()).toMatchObject({next_action:'blocked',last_error_code:'WORLD_PLAN_INVALID',lease_token:null});
+    expect(await a.events()).toEqual([]);
+    expect(await requestWithdrawal(worker,a.id)).toBe(true);
+    await a.offline();
+    expect(await a.events()).toEqual(['withdrawn']);
+  });
+
+  it('preserves a remote metadata-only decision across a lost reply and an offline recovery',async()=>{
+    const a=await discover('');
+    const replace=writer.replaceArticle.bind(writer);
+    const lost=vi.spyOn(writer,'replaceArticle').mockImplementationOnce(async head=>{
+      await replace(head);
+      throw Error('LOST_ACK');
+    });
+    try {
+      await expect(processWorldItem(worker,writer,a.id,{...authorizedWorldProvider(feed(a.work)),remote:true}))
+        .rejects.toThrow('LOST_ACK');
+      await a.due();
+      await a.offline();
+      expect(lost).toHaveBeenCalledTimes(1);
+      expect(await a.row()).toMatchObject({next_action:'idle',pending_plan:null});
+      expect(await a.events()).toEqual(['article_collected']);
+    } finally { lost.mockRestore(); }
+  });
+
+  it('does not spend the provider failure budget on unrelated storage failures',async()=>{
+    const a=await discover();
+    await root.query("UPDATE world_ingest_items SET attempts=4,last_error_code='WORLD_IO_FAILED' WHERE article_id=$1",[a.id]);
+    const run=()=>processWorldItem(worker,writer,a.id,{remote:true,async detail(_item,_signal,lease){
+      await lease!.beginRemoteRound();
+      throw new WorldProviderError('WORLD_ASR_FAILED');
+    }});
+    for (let n=1;n<=5;n++) {
+      await a.due();
+      await expect(run()).rejects.toThrow('WORLD_ASR_FAILED');
+      expect(await a.row()).toMatchObject({next_action:n===5?'blocked':'fetch',pending_plan:{remote_rounds:n}});
+    }
+  });
+
   it('debits remote rounds once per lease, including crashes, without exhausting retries just waiting for CPU',async()=>{
     const a=await discover();
     const waiting=await claim(worker,a.id);
@@ -95,8 +182,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     for (let i=1;i<=5;i++) {
       await a.due();
       const lease=(await claim(worker,a.id))!;
-      await lease.beginRemoteRound();
-      await lease.beginRemoteRound();
+      await Promise.all([lease.beginRemoteRound(),lease.beginRemoteRound()]);
       expect((await a.row()).pending_plan).toEqual({remote_rounds:i});
       await root.query("UPDATE world_ingest_items SET lease_until=now()-interval '1 second' WHERE article_id=$1",[a.id]);
     }
@@ -109,6 +195,28 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     await expect(run()).rejects.toThrow('WORLD_REMOTE_ROUND_LIMIT');
     expect(requests).toBe(0);
     expect(await a.row()).toMatchObject({next_action:'blocked',last_error_code:'WORLD_REMOTE_ROUND_LIMIT'});
+  });
+
+  it('reconciles a lost withdrawal acknowledgement without reopening or inserting twice',async()=>{
+    const a=await discover();
+    await a.run();
+    expect(await requestWithdrawal(worker,a.id)).toBe(true);
+    const insert=writer.insertWithdrawal.bind(writer);
+    const lost=vi.spyOn(writer,'insertWithdrawal').mockImplementationOnce(async (...args)=>{
+      await insert(...args);
+      throw Error('LOST_ACK');
+    });
+    try {
+      await expect(a.offline()).rejects.toThrow('LOST_ACK');
+      expect(await readWorldArticle(reader,a.id)).toBeUndefined();
+      expect(await a.row()).toMatchObject({next_action:'revoke',lease_token:null});
+      expect(await a.events()).toEqual(['article_collected','content_ready']);
+      await a.due();
+      await a.offline();
+      expect(lost).toHaveBeenCalledTimes(1);
+      expect(await a.events()).toEqual(['article_collected','content_ready','withdrawn']);
+      expect(await readWorldArticle(reader,a.id)).toBeUndefined();
+    } finally { lost.mockRestore(); }
   });
 
   it('can withdraw another article while the only remote collection slot remains occupied',async()=>{
@@ -140,9 +248,12 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       await vi.waitFor(()=>expect(seen).toEqual([{articleId:String(candidate.id)}]),{timeout:5000});
       expect(await requestWithdrawal(worker,other.id)).toBe(true);
       await publish(other.id);
-      await vi.waitFor(async()=>expect(await readWorldArticle(reader,other.id)).toBeUndefined(),{timeout:5000});
+      // The marker becomes visible before the Worker can commit its PG event.
+      await vi.waitFor(async()=>{
+        expect(await readWorldArticle(reader,other.id)).toBeUndefined();
+        expect(await other.events()).toContain('withdrawn');
+      },{timeout:5000});
       expect(seen).toEqual([{articleId:String(candidate.id)},{articleId:String(other.id)}]);
-      expect(await other.events()).toContain('withdrawn');
     } finally {
       release();
       await workers.close();
@@ -327,7 +438,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     await root.query('UPDATE world_ingest_items SET lease_until=now() WHERE article_id=$1',[a.id]);
     expect(await a.run()).toBe('done');
     await expect(lease.renew()).rejects.toThrow('WORLD_LEASE_LOST');
-    await expect(lease.finish('idle',null)).rejects.toThrow('WORLD_LEASE_LOST');
+    await expect(lease.finish('idle',(await a.row()).input_hash)).rejects.toThrow('WORLD_LEASE_LOST');
     expect((await a.row()).next_action).toBe('index');
   });
 

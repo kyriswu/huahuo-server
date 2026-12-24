@@ -104,6 +104,9 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
       if (!ids.length || ids.length>64 || ids.some(id=>!id) || new Set(ids).size!==ids.length) {
         throw new WorldProviderError('WORLD_MEDIA_INVALID',true);
       }
+      // Cached videos bypass detail. Count their first download after admission,
+      // even if decoding fails before ASR. Later requests share this lease's debit.
+      if (cached) await beforeRequest();
       const parts:string[] = [];
       let length = 0;
       for (const [index,id] of ids.entries()) {

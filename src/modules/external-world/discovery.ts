@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { Type, type Static } from '@sinclair/typebox';
+import { Value } from '@sinclair/typebox/value';
 import type pg from 'pg';
 import { digest } from '../../lib/crypto.js';
 import type { Platform } from '../collection-config/plan.js';
@@ -17,27 +19,41 @@ interface Topic {
   now: Date;
 }
 
-interface Scan {
-  config_rev: string;
-  provider_rev?: string;
-  scan_id: string;
-  next_page: number;
-  pages_done: number;
-  requests: number;
-  cursor?: string;
-  seen_ids?: string[];
-  items_seen: number;
-  valid_count: number;
-  new_count: number;
-  invalid_items: number;
-  duplicate_items: number;
-  excess_items: number;
-  stagnant_pages: number;
-  attempts: number;
-  stop_reason?: 'quota'|'exhausted'|'no_progress'|'budget'|'source_changed'|'failed';
-  completed_at?: string;
-  interrupted_at?: string;
-  last_error_code?: string;
+// Only an open scan may issue a continuation. Its counters are untrusted JSONB
+// until decoded here, including after a restart or an upgrade.
+const count = Type.Integer({minimum:0, maximum:20_000}); // 200 pages × 100 raw hits
+const openScan = Type.Object({
+  config_rev:Type.String(), provider_rev:Type.Optional(Type.String()), scan_id:Type.String({minLength:1}),
+  claimed_minute:Type.Optional(Type.Integer({minimum:0})), // absent in older scans
+  next_page:count, pages_done:count, requests:Type.Integer({minimum:1,maximum:200}),
+  cursor:Type.Optional(Type.String()), seen_ids:Type.Array(Type.String({minLength:1,maxLength:128}),{maxItems:1000}),
+  items_seen:count, valid_count:count, new_count:count, invalid_items:count, duplicate_items:count,
+  excess_items:Type.Literal(0), stagnant_pages:Type.Integer({minimum:0,maximum:1}),
+  attempts:Type.Integer({minimum:0,maximum:2}), last_error_code:Type.Optional(Type.String()),
+}, {additionalProperties:false});
+type Scan = Static<typeof openScan>;
+
+function validCursor(cursor: unknown) {
+  return cursor === undefined || (typeof cursor === 'string' && cursor.length>0 && Buffer.byteLength(cursor)<=4096 &&
+    !/[\p{Cc}\p{Surrogate}]|:\/\//u.test(cursor));
+}
+
+export function resumeWorldScan(state: Record<string,unknown>, quota: number): Scan | 'new' | 'invalid' {
+  if (Object.keys(state).every(k=>k==='config_rev' || k==='claimed_minute')) return 'new';
+  // A terminal record cannot simultaneously carry a live continuation.
+  const {stop_reason,completed_at,interrupted_at} = state;
+  if (typeof stop_reason==='string' && !('seen_ids' in state || 'cursor' in state)) {
+    const ended = completed_at ?? interrupted_at;
+    const reasons = completed_at ? ['quota','exhausted','no_progress','budget'] : ['source_changed','budget','failed'];
+    return !(completed_at && interrupted_at) && typeof ended==='string' && Number.isFinite(Date.parse(ended)) &&
+      reasons.includes(stop_reason) ? 'new' : 'invalid';
+  }
+  if (!Value.Check(openScan,state) || !validCursor(state.cursor) ||
+      state.pages_done+1!==state.next_page || state.pages_done+state.attempts>state.requests ||
+      state.valid_count>=quota || state.new_count>state.valid_count || state.seen_ids.length!==state.valid_count ||
+      new Set(state.seen_ids).size!==state.valid_count ||
+      state.items_seen!==state.valid_count+state.invalid_items+state.duplicate_items) return 'invalid';
+  return state;
 }
 
 const maxPageSize = 50;
@@ -49,14 +65,16 @@ export function worldRequestLimit(quota: number) {
   return Math.min(200, Math.ceil(quota / 5) + 2);
 }
 
-function interrupt(scan: Scan, now: Date, reason: 'source_changed'|'budget'|'failed', code: string): Scan {
+function interrupt(scan: Scan, now: Date, reason: 'source_changed'|'budget'|'failed', code: string) {
   return {...scan, cursor:undefined, seen_ids:undefined, stop_reason:reason,
     interrupted_at:now.toISOString(), last_error_code:code};
 }
 
+const epochMinute = (date:Date) => Math.floor(date.getTime()/60_000);
+
 // daily_minutes is a Beijing wall clock schedule, independent of the container timezone.
 export function nextWorldRun(times: number[], now: Date, includeCurrent = false): Date {
-  const minute = Math.floor(now.getTime() / 60_000);
+  const minute = epochMinute(now);
   const local = (minute + 480) % 1440;
   const waits = times.map(t => (t - local + 1440) % 1440 || (includeCurrent ? 0 : 1440));
   return new Date((minute + Math.min(...waits)) * 60_000);
@@ -96,21 +114,28 @@ export async function mayFetchWorldDetail(pool: pg.Pool, articleId: number, toke
 export async function syncWorldSources(pool: pg.Pool, supported: readonly Platform[], limit = 100): Promise<string[]> {
   return transaction(pool, async tx => {
     await lockDictionary(tx);
-    const desired = (await topics(tx, supported)).map(t => ({
-      key:t.source_key, platform:t.platform, rev:revision(t), due:nextWorldRun(t.times, t.now, true),
-    }));
+    const active = await topics(tx, supported);
+    const desired = active.map(t => ({key:t.source_key, platform:t.platform, rev:revision(t)}));
     await tx.query(`UPDATE world_sources SET enabled=false, lease_token=NULL, lease_until=NULL
       WHERE enabled AND source_key LIKE '%:topic:%' AND NOT (source_key=ANY($1::text[]))`,
     [desired.map(t => t.key)]);
     if (!desired.length) return [];
+    // All topics share the singleton schedule and statement timestamp. Read the
+    // claimed minute from the conflict row, including a concurrent worker claim.
+    const {times,now} = active[0]!;
+    const slot = nextWorldRun(times,now,true);
     await tx.query(`
       INSERT INTO world_sources(source_key, platform, enabled, scan_state, next_run_at)
-      SELECT d.key, d.platform, true, jsonb_build_object('config_rev', d.rev), d.due
-        FROM jsonb_to_recordset($1::jsonb) AS d(key text, platform text, rev text, due timestamptz)
+      SELECT d.key, d.platform, true, jsonb_build_object('config_rev', d.rev), $2::timestamptz
+        FROM jsonb_to_recordset($1::jsonb) AS d(key text, platform text, rev text)
         LEFT JOIN world_sources s ON s.source_key=d.key
        WHERE s.enabled IS NOT TRUE OR s.scan_state->>'config_rev' IS DISTINCT FROM d.rev
-      ON CONFLICT (source_key) DO UPDATE SET enabled=true, scan_state=EXCLUDED.scan_state,
-        next_run_at=EXCLUDED.next_run_at, lease_token=NULL, lease_until=NULL`, [JSON.stringify(desired)]);
+      ON CONFLICT (source_key) DO UPDATE SET enabled=true, lease_token=NULL, lease_until=NULL,
+        scan_state=EXCLUDED.scan_state || jsonb_strip_nulls(jsonb_build_object(
+          'claimed_minute',world_sources.scan_state->'claimed_minute')),
+        next_run_at=CASE WHEN world_sources.scan_state->>'claimed_minute'=$3 THEN $4::timestamptz
+                         ELSE EXCLUDED.next_run_at END`,
+    [JSON.stringify(desired),slot,epochMinute(slot),nextWorldRun(times,slot)]);
     // Finish an open search session before starting the next batch of keywords.
     const result = await tx.query<{source_key: string}>(`
       SELECT source_key FROM world_sources WHERE enabled AND next_run_at<=now()
@@ -120,36 +145,47 @@ export async function syncWorldSources(pool: pg.Pool, supported: readonly Platfo
   });
 }
 
+function nextScan(state: Record<string,unknown>, due: Date, topic: Topic, provider: WorldProvider) {
+  const decoded = resumeWorldScan(state,topic.quota);
+  // A corrupt budget cannot be reset to zero. End this round without sending
+  // the cursor upstream and recover at the next scheduled time.
+  if (decoded==='invalid') return {config_rev:revision(topic),claimed_minute:epochMinute(topic.now),
+    interrupted_at:topic.now.toISOString(),stop_reason:'failed',last_error_code:'WORLD_SCAN_INVALID'};
+  const previous = decoded==='new' ? undefined : decoded;
+  const provider_rev = provider.searchRevision?.(topic.platform,topic.providers) ?? provider.revision;
+  const changed = previous && previous.provider_rev!==provider_rev;
+  if (changed && previous.pages_done>0) return interrupt(previous,topic.now,'source_changed','WORLD_SOURCE_CHANGED');
+  if (previous && previous.requests>=worldRequestLimit(topic.quota)) {
+    return interrupt(previous,topic.now,'budget','WORLD_REQUEST_LIMIT');
+  }
+  // A first-page retry may change providers. Keep its paid attempts and
+  // the original scheduled minute, independent of page and retry deadlines.
+  const claimed_minute = previous?.claimed_minute ?? epochMinute(due);
+  const requests = (previous?.requests ?? 0)+1;
+  if (previous && !changed) return {...previous,claimed_minute,requests};
+  return {
+    scan_id:randomUUID(), config_rev:revision(topic), provider_rev, claimed_minute, requests,
+    attempts:previous?.attempts ?? 0, next_page:1, pages_done:0, items_seen:0, seen_ids:[],
+    invalid_items:0, valid_count:0, new_count:0, duplicate_items:0, excess_items:0, stagnant_pages:0,
+  } satisfies Scan;
+}
+
 async function claim(pool: pg.Pool, key: string, provider: WorldProvider) {
   return transaction(pool, async tx => {
-    const row = (await tx.query<{scan_state: Scan; platform: Platform}>(`
-      SELECT scan_state, platform FROM world_sources
+    const row = (await tx.query<{scan_state: Record<string,unknown>; platform: Platform; next_run_at: Date}>(`
+      SELECT scan_state, platform, next_run_at FROM world_sources
        WHERE source_key=$1 AND enabled AND next_run_at<=now() AND (lease_until IS NULL OR lease_until<=now())
        FOR UPDATE SKIP LOCKED`, [key])).rows[0];
     if (!row) return;
     const [topic] = await topics(tx, provider.platforms, key);
     if (!topic || row.platform !== topic.platform || row.scan_state.config_rev !== revision(topic)) return;
-    const previous = row.scan_state;
-    const resume = previous.scan_id && !previous.completed_at && !previous.interrupted_at;
-    // Never resume an opaque cursor against a different provider or a new file.
-    const providerRev = provider.searchRevision?.(topic.platform,topic.providers) ?? provider.revision;
-    const changed = previous.provider_rev !== providerRev || !Array.isArray(previous.seen_ids);
-    if (resume && ((changed && previous.pages_done > 0) || previous.requests >= worldRequestLimit(topic.quota))) {
-      const stopped = changed ? interrupt(previous,topic.now,'source_changed','WORLD_SOURCE_CHANGED')
-        : interrupt(previous,topic.now,'budget','WORLD_REQUEST_LIMIT');
+    const scan = nextScan(row.scan_state,row.next_run_at,topic,provider);
+    if ('interrupted_at' in scan) {
       await tx.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL, scan_state=$2, next_run_at=$3
-        WHERE source_key=$1`, [key, JSON.stringify(stopped), nextWorldRun(topic.times,topic.now)]);
+        WHERE source_key=$1`, [key, JSON.stringify(scan), nextWorldRun(topic.times,topic.now)]);
       return;
     }
     const token = randomUUID();
-    const scan: Scan = resume && !changed ? {...previous, requests:previous.requests+1} : {
-      scan_id:randomUUID(), config_rev:revision(topic), next_page:1, pages_done:0, items_seen:0, invalid_items:0,
-      // A first-page retry may switch from an unavailable file or an older adapter.
-      // Preserve the round's budget even when no page has committed yet.
-      attempts:resume ? previous.attempts : 0,
-      provider_rev:providerRev, seen_ids:[], valid_count:0, new_count:0, duplicate_items:0,
-      excess_items:0, stagnant_pages:0, requests:resume ? (previous.requests ?? 0)+1 : 1,
-    };
     await tx.query(`UPDATE world_sources SET lease_token=$2, lease_until=clock_timestamp()+interval '60 seconds',
       scan_state=$3 WHERE source_key=$1`, [key, token, JSON.stringify(scan)]);
     return {topic, token, scan};
@@ -168,9 +204,9 @@ async function listPage(provider: WorldProvider, topic: Topic, scan: Scan, signa
   // Providers may return a fixed-size page regardless of the remaining quota.
   const raw = page.rawCount ?? page.items.length;
   const cursor = page.cursor;
-  if (!Number.isSafeInteger(raw) || raw < page.items.length || raw > 100 ||
-      (cursor !== undefined && (typeof cursor !== 'string' || !cursor || Buffer.byteLength(cursor)>4096 ||
-        /[\p{Cc}\p{Surrogate}]|:\/\//u.test(cursor)))) throw new WorldProviderError('WORLD_PAGE_INVALID');
+  if (!Number.isSafeInteger(raw) || raw < page.items.length || raw > 100 || !validCursor(cursor)) {
+    throw new WorldProviderError('WORLD_PAGE_INVALID');
+  }
   const accepted = new Set(scan.seen_ids);
   const items = new Map<string, string>();
   let invalid = raw - page.items.length, duplicates = 0;
@@ -253,14 +289,15 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Wo
     const stagnant = ids.length ? 0 : scan.stagnant_pages+1;
     const reason = valid >= topic.quota ? 'quota' : !page.hasMore ? 'exhausted' :
       stagnant >= 2 ? 'no_progress' : scan.requests >= worldRequestLimit(topic.quota) ? 'budget' : undefined;
-    const next: Scan = {
-      scan_id:scan.scan_id, config_rev:scan.config_rev, provider_rev:scan.provider_rev, next_page:scan.next_page+1,
+    const next = {
+      scan_id:scan.scan_id, config_rev:scan.config_rev, provider_rev:scan.provider_rev,
+      claimed_minute:scan.claimed_minute, next_page:scan.next_page+1,
       pages_done:scan.pages_done+1, requests:scan.requests, attempts:0, stagnant_pages:stagnant,
       items_seen:scan.items_seen+page.raw, invalid_items:scan.invalid_items+page.invalid,
       duplicate_items:scan.duplicate_items+page.duplicates, excess_items:scan.excess_items+excess,
       valid_count:valid, new_count:scan.new_count+ids.filter(id=>!existing.has(id)).length,
       ...(reason ? {completed_at:live.now.toISOString(), stop_reason:reason} :
-        {seen_ids:[...scan.seen_ids!,...ids], cursor:page.cursor}),
+        {seen_ids:[...scan.seen_ids,...ids], cursor:page.cursor}),
     };
     signal?.throwIfAborted();
     const committed = await tx.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL,

@@ -13,6 +13,7 @@ import { ManticoreWorldStore } from '../../src/integrations/search-index/world.j
 import { scheduleWorld, type WorldWake } from '../../src/modules/external-world/schedule.js';
 import { worldHandler } from '../../src/modules/external-world/runtime.js';
 import { readWorldArticle } from '../../src/modules/external-world/read.js';
+import { lockDictionary } from '../../src/modules/system-tags/service.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { authorizedWorldProvider, WorldProviderError, type WorldProvider } from '../../src/modules/external-world/provider.js';
 
@@ -215,6 +216,70 @@ describe('world discovery with real scheduler and worker roles and an authorized
     expect(await articles()).toHaveLength(2);
     expect((await source()).scan_state).toMatchObject({pages_done:1, items_seen:2, completed_at:expect.any(String)});
     expect(await sync()).not.toContain(key);
+  });
+
+  it('dispatches withdrawal before a dictionary lock timeout stops discovery', async () => {
+    await sync();
+    await due();
+    await page();
+    const id = (await articles())[0].article_id;
+    await root.query("UPDATE world_ingest_items SET revoked_at=now(),next_action='revoke' WHERE article_id=$1",[id]);
+    const blocked = new pg.Pool({connectionString:isolated('SCHEDULER'),lock_timeout:100});
+    const editor = await root.connect();
+    try {
+      await editor.query('BEGIN');
+      await lockDictionary(editor);
+      const jobs:WorldWake[] = [];
+      await expect(scheduleWorld(blocked,true,async (batch,collection)=>{
+        if (!collection) jobs.push(...batch);
+      },true)).rejects.toMatchObject({code:'55P03'});
+      expect(jobs).toContainEqual({articleId:id});
+    } finally {
+      await editor.query('ROLLBACK');
+      editor.release();
+      await blocked.end();
+    }
+  });
+
+  it('does not buy the current minute again after quota changes or pause and resume', async () => {
+    const {daily_minutes} = (await root.query('SELECT daily_minutes FROM collection_config WHERE singleton')).rows[0];
+    try {
+      await root.query(`UPDATE collection_config SET daily_minutes=
+        ARRAY[mod(floor(extract(epoch FROM now())/60)::int+480,1440)::smallint] WHERE singleton`);
+      await sync();
+      await due();
+      expect(await page()).toBe(2);
+      const {scan_state,next_run_at} = await source();
+      expect(scan_state.claimed_minute).toEqual(expect.any(Number));
+      await root.query('UPDATE collection_topics SET item_count=3 WHERE tag_id=$1',[tagId]);
+      expect(await sync()).not.toContain(key);
+      await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[category]);
+      await sync();
+      await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[category]);
+      expect(await sync()).not.toContain(key);
+      expect(await source()).toMatchObject({next_run_at,scan_state:{claimed_minute:scan_state.claimed_minute}});
+      expect(await page()).toBe(0);
+      await due();
+      expect(await page()).toBe(3);
+    } finally {
+      await root.query('UPDATE collection_config SET daily_minutes=$1 WHERE singleton',[daily_minutes]);
+    }
+  });
+
+  it('stops a damaged continuation without issuing a request and starts fresh next round', async () => {
+    await sync();
+    await due();
+    expect(await page(async () => ({items:[work(1)],hasMore:true,cursor:'next'}))).toBe(1);
+    await root.query("UPDATE world_sources SET scan_state=scan_state-'requests' WHERE source_key=$1",[key]);
+    let requests = 0;
+    expect(await page(async () => { requests++; return {items:[],hasMore:false}; })).toBe(0);
+    expect(requests).toBe(0);
+    expect(await source()).toMatchObject({lease_token:null,lease_until:null,
+      scan_state:{stop_reason:'failed',last_error_code:'WORLD_SCAN_INVALID'}});
+    expect(await sync()).not.toContain(key);
+    await due();
+    expect(await page()).toBe(2);
+    expect((await source()).scan_state).toMatchObject({requests:1,valid_count:2,stop_reason:'quota'});
   });
 
   it('pauses remote discovery at 100 ready fetches while continuing work and syncing disabled topics', async () => {

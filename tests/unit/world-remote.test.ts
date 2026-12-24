@@ -187,6 +187,14 @@ describe('external world remote provider with simulated vendors, cache, audio an
     expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s','transcriptions']);
   });
 
+  it('does not start a cached download after the remote round limit',async()=>{
+    const {list,read,steps,begin} = fixture(dy,search);
+    await list();
+    begin.mockRejectedValueOnce(new WorldProviderError('WORLD_REMOTE_ROUND_LIMIT',true));
+    await expect(read()).rejects.toThrow('WORLD_REMOTE_ROUND_LIMIT');
+    expect(steps).toEqual(['v4']);
+  });
+
   it('does not download a cached search video after the topic is paused',async()=>{
     const {list,read,steps,state,begin} = fixture(dy,search);
     await list();

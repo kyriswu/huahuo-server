@@ -138,7 +138,8 @@ export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch):C
         requireWork(item.platform==='bilibili' && bvid && /^BV[a-zA-Z0-9]+$/u.test(bvid) &&
           (!item.platformItemId.startsWith('BV') || item.platformItemId===bvid) &&
           decimalId(cid) && candidate.media.some(segment=>segment.id===cid));
-        return biliPlayback(object(await request(tikHubPaths.bilibiliPlay,{bv_id:bvid,cid},context)),bvid,cid);
+        const data = object(await request(tikHubPaths.bilibiliPlay,{bv_id:bvid,cid},context));
+        return biliPlayback(data,{bvid,cid,aid:decimalId(item.platformItemId) || undefined});
       });
     },
   };

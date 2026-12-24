@@ -80,8 +80,18 @@ export function noteCandidate(note:Row, detail:boolean):WorldCandidate | undefin
   if (!isVideo && (!detail || note.type!=='normal')) return;
   const urls = isVideo ? noteStreams(note) : [];
   if (isVideo && !detail && !urls.length) return;
+  const images = list(note.images_list ?? note.image_list);
+  const image = object(images[0]);
+  // Missing captions are valid on image-only notes. A malformed text field
+  // must not become a successful metadata-only lookup that will never retry.
+  const imageOnly = note.desc==null && images.some(entry=>{
+    const {url,original,url_default,file_id} = object(entry);
+    return [url,original,url_default,file_id].some(value=>string(value).trim());
+  });
+  if (!isVideo && typeof note.desc!=='string' && !imageOnly) {
+    throw new WorldProviderError('WORLD_PROVIDER_RESPONSE_INVALID');
+  }
   const body = string(note.desc), user = object(note.user);
-  const image = object(list(note.images_list ?? note.image_list)[0]);
   const material:WorldMaterial = {
     title:string(note.title), description:isVideo ? body : '', author:string(user.nickname ?? user.nick_name),
     coverUrl:cover(image.url ?? image.original ?? image.url_default),
@@ -115,18 +125,29 @@ export function noteDetail(value:unknown, id:string) {
   throw new WorldProviderError('WORLD_WORK_INVALID',true);
 }
 
+interface BiliWork { bvid:string; aid?:string }
+
+// Wrappers and individual streams can repeat identity and access flags.
+// Check them before discarding that context and passing URLs to the downloader.
+function checkBiliRow(row:Row, expected:BiliWork & {cid?:string}) {
+  requirePublic(row,object(row.rights));
+  requireWork((row.bvid==null || row.bvid===expected.bvid) &&
+    (expected.aid===undefined || row.aid==null || decimalId(row.aid)===expected.aid) &&
+    (expected.cid===undefined || row.cid==null || decimalId(row.cid)===expected.cid));
+}
+
 /** Resolve the archive itself, not the recommendations included alongside it. */
 export function biliManifest(data:Row, id:string) {
   const archive = object(data.arc ?? data.View ?? data.videoData ?? data);
   const bvid = string(archive.bvid);
-  const rights = object(archive.rights);
-  requirePublic(data,archive,rights,object(archive.ugc_season),object(data.ugc_season));
-  requireWork(/^BV[a-zA-Z0-9]+$/u.test(bvid) && (id.startsWith('BV') ? bvid===id : decimalId(archive.aid)===id));
+  const aid = archive.aid==null ? undefined : decimalId(archive.aid);
+  requireWork(aid!=='' && /^BV[a-zA-Z0-9]+$/u.test(bvid) && (id.startsWith('BV') ? bvid===id : aid===id));
+  checkBiliRow(data,{bvid,aid});
+  requirePublic(archive,object(archive.rights),object(archive.ugc_season),object(data.ugc_season));
   const pages = list(archive.pages ?? data.pages).map(object).map(row=>{
     const part = typeof row.page==='object' ? object(row.page) : row;
-    requirePublic(row,part,object(row.rights),object(part.rights));
-    requireWork((part.aid==null || decimalId(part.aid)===decimalId(archive.aid)) &&
-      (part.bvid==null || part.bvid===bvid));
+    if (row!==part) checkBiliRow(row,{bvid,aid,cid:decimalId(part.cid)});
+    checkBiliRow(part,{bvid,aid});
     return part;
   });
   requireWork(pages.length>0 && pages.length<=64);
@@ -140,9 +161,13 @@ export function biliManifest(data:Row, id:string) {
   return {material,bvid,cids:parsed.nodes.map(n=>n.id)};
 }
 
-export function biliPlayback(data:Row, bvid:string, cid:string) {
-  requirePublic(data);
-  const urls = alternatives(partSources(data,bvid,cid).sources);
+export function biliPlayback(data:Row, expected:BiliWork & {cid:string}) {
+  const dash = object(data.dash);
+  checkBiliRow(data,expected);
+  checkBiliRow(dash,expected);
+  for (const track of list(dash.audio)) checkBiliRow(object(track),expected);
+  for (const segment of list(data.durl)) checkBiliRow(object(segment),expected);
+  const urls = alternatives(partSources(data,expected.bvid,expected.cid).sources);
   if (!urls.length) throw new WorldProviderError('WORLD_PLAYBACK_UNAVAILABLE');
   return urls;
 }
