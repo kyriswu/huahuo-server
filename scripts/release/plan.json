@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-chat-message-search",
-  "baseRevision": "7c56e3dfb3f9c0c740338766a144edc9ed206578",
+  "id": "20261224-h5-terms-privacy",
+  "baseRevision": "b4c9a2682fefeffbb8353ff1ae7650b0284d6175",
   "services": [
-    "worker",
-    "api-server"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用会话登记和附件任务，新增独立 Manticore 索引，仅写入新消息。"
+      "reason": "仅更新测试 H5 的用户协议与隐私政策正文和页内链接。登录协议版本号、用户同意记录与数据库结构保持不变。"
     }
   },
   "configuration": {
@@ -19,12 +18,7 @@
     "changes": [],
     "reviewedFiles": []
   },
-  "dependencies": [
-    {
-      "name": "manticore-chat-messages",
-      "checkFile": "scripts/release/changes/20261224-chat-message-search/verify-external.mjs"
-    }
-  ],
+  "dependencies": [],
   "backfill": {
     "required": false,
     "reference": null
@@ -37,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "最新 App 使用 Agent 发送和读取聊天。退役旧消息、状态和 SSE 接口及 chat.reply 任务，新增消息搜索。",
-    "steps": "先核对测试索引、API 读写权限和旧任务已排空。更新 Worker 和 API 后发布 Agent，验证授权搜索、关键词高亮及四个旧接口返回 404。",
-    "recovery": "验收失败时暂停后续发布，核实各角色运行镜像，按测试发布流程恢复已验镜像或前向修复。保留现有索引。"
+    "impact": "只更新 /terms 和 /privacy，补充投诉举报、DeepSeek、声纹、个性化推荐及 AI 生成提示。保留网页日期、现有路由和登录协议版本，不改变其他服务。",
+    "steps": "只滚动测试环境 H5。验收首页和脚本后回读两份协议，把正文与审阅稿对比，检查投诉入口、跨页跳转及帮助和图谱入口。",
+    "recovery": "如回读不符，核对测试发布回执及 H5 镜像，按原流程回退本次两页变更或修复并复验。无需回滚数据和配置。"
   },
   "smoke": "health"
 }
