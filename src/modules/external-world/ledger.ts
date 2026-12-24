@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { currentApplicationMetrics, observeTaskMetrics } from '../../plugins/metrics.js';
 import type pg from 'pg';
 import { transaction } from '../identity/store.js';
-import type { Platform } from '../collection-config/plan.js';
+import { platforms, type Platform } from '../collection-config/plan.js';
+import { providerOptions } from '../collection-config/providers.js';
 import { maxRemoteRounds, type Action, type CleanupPlan, type IndexPlan, type SavePlan } from './ingest-plan.js';
 import { ensure, maxArticleId, validId } from './material.js';
 import { WorldProviderError } from './provider.js';
@@ -33,18 +34,27 @@ interface Item {
   pending_plan: unknown;
 }
 
-export async function claim(pool: pg.Pool, id: number) {
+export type ItemStage = 'maintenance' | 'detail' | 'audio';
+export const videoPlatforms = platforms.filter(p=>providerOptions(p).videoOnly);
+// Scheduling and claim must agree even when an old wake-up arrives after
+// handoff. Recovery first checks the stored blocks and needs audio only on a miss.
+export const needsAudio = `(i.asr_required OR (i.next_action='fetch' AND i.platform=ANY($4::text[])))`;
+
+export async function claim(pool: pg.Pool, id: number, stage?: ItemStage) {
   ensure(validId(id,maxArticleId));
-  const result = await pool.query<Item>(`UPDATE world_ingest_items SET
+  const result = await pool.query<Item>(`UPDATE world_ingest_items i SET
     pending_plan=NULLIF(pending_plan-'world_ack','{}'::jsonb),
     lease_token=$2, lease_until=clock_timestamp()+interval '90 seconds'
     WHERE article_id=$1 AND due_at<=now() AND next_action NOT IN ('idle','blocked')
       AND (lease_until IS NULL OR lease_until<=now())
+      AND ($3::text IS NULL OR $3=CASE
+        WHEN i.next_action IN ('index','repair','revoke') THEN 'maintenance'
+        WHEN ${needsAudio} THEN 'audio' ELSE 'detail' END)
       AND (next_action='revoke' OR revoked_at IS NULL)
       AND (next_action<>'fetch' OR EXISTS (SELECT 1 FROM world_sources s
-        WHERE s.enabled AND (s.source_key=world_ingest_items.source_key OR s.source_key=ANY(world_ingest_items.source_keys))))
-    RETURNING *, (SELECT c.platforms->world_ingest_items.platform->'providers'
-                    FROM collection_config c WHERE c.singleton) AS providers`,[id,randomUUID()]);
+        WHERE s.enabled AND (s.source_key=i.source_key OR s.source_key=ANY(i.source_keys))))
+    RETURNING *, (SELECT c.platforms->i.platform->'providers'
+                    FROM collection_config c WHERE c.singleton) AS providers`,[id,randomUUID(),stage,videoPlatforms]);
   const row = result.rows[0];
   return row && new Lease(pool, row);
 }
@@ -89,6 +99,16 @@ export class Lease {
     this.remoteRound = result.rows[0]!.round;
   }
 
+  // The mixed-feed worker may learn that a work is video only after a
+  // billable lookup. Release the lease but preserve its debit and any save plan.
+  async deferAudio() {
+    const result=await this.pool.query(`UPDATE world_ingest_items SET asr_required=true,
+      due_at=clock_timestamp(), lease_token=NULL,lease_until=NULL
+      WHERE article_id=$1 AND lease_token=$2 AND lease_until>clock_timestamp() AND revoked_at IS NULL`,
+    [this.id,this.item.lease_token]);
+    if (!result.rowCount) throw new Error('WORLD_LEASE_LOST');
+  }
+
   async renew() {
     const result = await this.pool.query(`UPDATE world_ingest_items
       SET lease_until=clock_timestamp()+interval '90 seconds'
@@ -123,7 +143,7 @@ export class Lease {
       const plan = await fn(tx);
       await tx.query(`UPDATE world_ingest_items SET pending_plan=$2::jsonb ||
         CASE WHEN pending_plan ? 'remote_rounds' THEN jsonb_build_object('remote_rounds',pending_plan->'remote_rounds')
-          ELSE '{}'::jsonb END,next_action=$3 WHERE article_id=$1`,
+          ELSE '{}'::jsonb END,next_action=$3,asr_required=false WHERE article_id=$1`,
         [this.id,plan,plan.stage]);
       return plan;
     });
@@ -165,7 +185,7 @@ export class Lease {
         }
       }
       await tx.query(`UPDATE world_ingest_items SET next_action=$2,input_hash=$3,pending_plan=$4,
-        attempts=0,last_error_code=NULL,lease_token=NULL,lease_until=NULL,
+        attempts=0,last_error_code=NULL,lease_token=NULL,lease_until=NULL,asr_required=false,
         due_at=clock_timestamp()+$5*interval '1 millisecond' WHERE article_id=$1`,[this.id,action,hash,plan,delayMs]);
       return missing;
     });

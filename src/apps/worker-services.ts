@@ -2,7 +2,7 @@ import { AssetTitleJobs } from '../modules/content-assets/title-jobs.js';
 import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { worldHandler } from '../modules/external-world/runtime.js';
 import type { WorldAckCapacity } from '../modules/external-world/capacity.js';
-import { UnrecoverableError } from 'bullmq';
+import { UnrecoverableError, type Job } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { AppConfig } from '../config/config.js';
@@ -37,7 +37,7 @@ import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../modules
 import { TaskEngine } from '../modules/tasks/engine.js';
 import type { ExternalTaskExecutor } from '../modules/tasks/execution.js';
 import { TaskWorkers, type TaskWorkerOptions } from '../modules/tasks/queue.js';
-import { worldCollectionQueue } from '../modules/tasks/task-policy.js';
+import { worldQueues } from '../modules/tasks/task-policy.js';
 import { VideoTranscriptionJobs } from '../modules/tasks/video-transcription-jobs.js';
 import { VoiceprintDispatch } from '../modules/voiceprint/dispatch.js';
 import { releaseFinishedVoiceprintSamples, type VoiceprintJobs } from '../modules/voiceprint/jobs.js';
@@ -90,8 +90,10 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
   const world = maintenance ? worldHandler(pool,config,{cache,ack:services.worldAck}) : undefined;
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
-    'maintenance:world.process': { run: async job => { if (world) await withApplicationMetrics(metrics,()=>world(job.data,false)); } },
-    [worldCollectionQueue+':world.process']: { run: async job => { if (world) await withApplicationMetrics(metrics,()=>world(job.data)); } },
+    'maintenance:world.process': { run: async job => { if (world) await withApplicationMetrics(metrics,()=>world(job.data)); } },
+    ...Object.fromEntries(worldQueues.map(queue=>[queue+':world.process',{
+      run:async (job:Job)=>{ if (world) await withApplicationMetrics(metrics,()=>world(job.data,queue)); },
+    }])),
     'maintenance:links.health': { run: () => providerStatus.checkOfficial() },
     'maintenance:chat.cleanup': { run: () => cleanDeletedChats(pool,config.agentBaseUrl) },
     [audioPreparationQueue + ':' + audioPreparationJob]: { delayOnDrain: true, async run(job) {
@@ -112,8 +114,13 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   };
   const voice = config.voiceprint;
   const cleaner = maintenance && audioStorage ? new TemporaryUploadCleaner(pool,audioStorage,uploads,config) : undefined;
+  const ack=services.worldAck;
   const options: TaskWorkerOptions = {
     metrics, logger, queueJobs,
+    audioConcurrency: ack ? async()=>{
+      const state=await ack.store.read();
+      return Math.max(1,Math.min(4,state.maxConcurrency ?? 1,ack.settings.submissionConcurrency ?? 4));
+    } : undefined,
     // The fixture delay is parsed only in test environments.
     beforeExecute: config.testTaskDelayMs ? async attempt => {
       if (attempt.task.kind === 'demo.digest') await new Promise(resolve => setTimeout(resolve,config.testTaskDelayMs));

@@ -26,6 +26,42 @@ beforeAll(() => migrate(config), 20000);
 afterAll(async () => { await Promise.all([owner, scheduler, worker, admin, api].map(pool => pool.end())); });
 
 describe('world ingestion tables and runtime grants', () => {
+  it('preserves legacy discovery and lease writes across audio handoff', async () => {
+    const tx=await worker.connect();
+    const id=randomUUID();
+    try {
+      await tx.query('BEGIN');
+      const discover=()=>tx.query(`INSERT INTO world_ingest_items(platform,platform_item_id,source_key,source_url)
+        VALUES ('xiaohongshu',$1,$1,'https://example.org/legacy')
+        ON CONFLICT (platform,platform_item_id) DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at
+        RETURNING article_id,asr_required,next_action`,[id]);
+      const first=(await discover()).rows[0];
+      expect(first).toMatchObject({asr_required:false,next_action:'fetch'});
+      await tx.query('UPDATE world_ingest_items SET asr_required=true WHERE article_id=$1',[first.article_id]);
+      expect((await discover()).rows).toEqual([{...first,asr_required:true}]);
+      const legacy=await tx.query(`UPDATE world_ingest_items SET lease_token=gen_random_uuid(),
+        lease_until=clock_timestamp()+interval '90 seconds'
+        WHERE article_id=$1 AND next_action='fetch' AND lease_until IS NULL RETURNING *`,[first.article_id]);
+      expect(legacy.rows[0]).toMatchObject({asr_required:true,attempts:0,next_action:'fetch'});
+    } finally {
+      await tx.query('ROLLBACK');
+      tx.release();
+    }
+  });
+
+  it('restricts shared cooldowns and audio handoff writes to workers', async () => {
+    await scheduler.query('SELECT platform,asr_required FROM world_ingest_items LIMIT 0');
+    await scheduler.query('SELECT route,retry_at FROM world_provider_backoff LIMIT 0');
+    await expect(scheduler.query('UPDATE world_ingest_items SET asr_required=true WHERE false')).rejects.toMatchObject(denied);
+    await expect(scheduler.query('DELETE FROM world_provider_backoff WHERE false')).rejects.toMatchObject(denied);
+    for (const role of [api,admin]) {
+      await expect(role.query('SELECT * FROM world_provider_backoff LIMIT 0')).rejects.toMatchObject(denied);
+    }
+    const route = randomUUID();
+    await worker.query('INSERT INTO world_provider_backoff VALUES ($1,1,now(),now())',[route]);
+    expect((await worker.query('DELETE FROM world_provider_backoff WHERE route=$1',[route])).rowCount).toBe(1);
+  });
+
   it('keeps configuration read-only for collection roles and exposes only the public event stream to API', async () => {
     for (const role of [scheduler, worker]) {
       await role.query('SELECT enabled, daily_minutes, platforms, updated_at FROM collection_config WHERE singleton');
@@ -131,7 +167,7 @@ it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingest
   expect(label('purpose')).toBe('integration');
   expect(label('run')).toBe(ownedRun);
   expect(label('owner')).toBe(await realpath(process.cwd()));
-  const sql=(await readFile('scripts/release/changes/20261222-external-world/verify-db.sql','utf8')).trim().replace(/;$/, '');
+  const sql=(await readFile('scripts/release/changes/20261224-world-pipeline/verify-db.sql','utf8')).trim().replace(/;$/, '');
   const checkAs=(role:string, name:string)=>`SET LOCAL ROLE ${role};
     SELECT '${name}',bool_and(ok) FROM (${sql}) checks; RESET ROLE;`;
   const input=`BEGIN;
@@ -148,6 +184,12 @@ it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingest
     GRANT UPDATE(pending_plan) ON public.world_ingest_items TO PUBLIC;
     ${checkAs('huahuo_normal','public column grant')}
     REVOKE UPDATE(pending_plan) ON public.world_ingest_items FROM PUBLIC;
+    GRANT SELECT(retry_at) ON public.world_provider_backoff TO PUBLIC;
+    ${checkAs('huahuo_normal','public cooldown grant')}
+    REVOKE SELECT(retry_at) ON public.world_provider_backoff FROM PUBLIC;
+    REVOKE UPDATE(asr_required) ON public.world_ingest_items FROM huahuo_worker;
+    ${checkAs('huahuo_normal','missing handoff update')}
+    GRANT UPDATE(asr_required) ON public.world_ingest_items TO huahuo_worker;
     REVOKE huahuo_scheduler FROM huahuo_normal;
     ${checkAs('huahuo_normal','missing source inserts')}
     GRANT huahuo_scheduler TO huahuo_normal;
@@ -161,6 +203,7 @@ it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingest
   expect(result.trim().split('\n')).toEqual([
     'shared login|t','migration verifier|t','platform admin as runtime|f','explicit admin read|f',
     'explicit admin read during migration|f','public column grant|f',
+    'public cooldown grant|f','missing handoff update|f',
     'missing source inserts|f','immutable source change|f','restored|t',
   ]);
 },20000);

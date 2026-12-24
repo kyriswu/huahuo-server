@@ -3,6 +3,7 @@ import { currentApplicationMetrics, observeTaskMetrics } from '../../plugins/met
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { ManticoreWorldStore } from '../../integrations/search-index/world.js';
+import { worldCollectionQueue, worldAudioQueue, worldSearchQueues, type WorldQueue } from '../tasks/task-policy.js';
 import type { WorldWake } from './schedule.js';
 import { platforms } from '../collection-config/plan.js';
 import { discoverWorldPage } from './discovery.js';
@@ -37,25 +38,33 @@ export function worldHandler(pool:pg.Pool,config:AppConfig,deps:RemoteDependenci
       return {platforms,revision:cached?.provider.revision,list:unavailable,detail:unavailable};
     }
   }
-  return async (data:WorldWake,allowRemote=true) => {
-    const remote = allowRemote ? vendor : undefined;
-    let result:'done'|'skipped'|'failed'='failed';
+  const providers = vendor ? {
+    audio:vendor, detail:{remote:true,detail:vendor.prepare}, maintenance:undefined,
+  } : undefined;
+  const local = path ? {
+    detail:async (input,signal)=>(await source()).detail(input,signal),
+  } satisfies Pick<WorldProvider,'detail'> : undefined;
+  return async (data:WorldWake,lane?:WorldQueue) => {
+    let result:'done'|'skipped'|'failed'='skipped';
     try {
       if ('sourceKey' in data) {
-        if ((remote || path) && typeof data.sourceKey==='string' && data.sourceKey.length<=160) {
-          await discoverWorldPage(pool,data.sourceKey,remote ?? await discoveryProvider());
-          result='done';
-        } else result='skipped';
+        if (typeof data.sourceKey!=='string' || data.sourceKey.length>160) return;
+        // Old world-collect search messages are safe to drop. PG still owns the page.
+        if (vendor && !platforms.some(p=>worldSearchQueues[p]===lane && data.sourceKey.startsWith(p+':topic:'))) return;
+        if (!vendor && !path) return;
+        await discoverWorldPage(pool,data.sourceKey,vendor ?? await discoveryProvider());
+        result='done';
       } else {
         ensure(typeof data.articleId==='string' && /^[1-9]\d{0,15}$/.test(data.articleId) &&
           validId(Number(data.articleId),maxArticleId));
         // Lazy detail access lets re-indexing, withdrawal and completed writes run without the file.
-        const provider = remote ?? (path ? {
-          detail:async (input,signal)=>(await source()).detail(input,signal),
-        } satisfies Pick<WorldProvider,'detail'> : undefined);
-        result=await processWorldItem(pool,store,Number(data.articleId),provider);
+        if (lane && lane!==worldAudioQueue && lane!==worldCollectionQueue) return;
+        const stage = lane===worldAudioQueue ? 'audio' : lane===worldCollectionQueue ? 'detail' : 'maintenance';
+        const provider = providers ? providers[stage] : local;
+        result=await processWorldItem(pool,store,Number(data.articleId),provider,providers ? stage : undefined);
       }
     } catch {
+      result='failed';
       // BullMQ retains error reasons. Only persist a stable code, never source content or file paths.
       throw new Error('WORLD_JOB_FAILED');
     } finally {

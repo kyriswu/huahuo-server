@@ -4,20 +4,23 @@ import type { Redis } from 'ioredis';
 import { assertQueueControlReady, ensurePeriodicJob, queueControlConnection } from './periodic.js';
 import type { AppConfig } from '../../config/config.js';
 import { queues, type QueueName } from './model.js';
-import { worldCollectionQueue } from './task-policy.js';
+import { worldQueues, type WorldQueue } from './task-policy.js';
 import type { Delivery, TaskPublisher } from './scheduler.js';
 
 // Scheduler publishes deliveries without loading Worker execution dependencies.
 export class QueuePublisher implements TaskPublisher {
   readonly connection: Redis;
   readonly queues: Map<QueueName, Queue>;
-  private readonly worldQueue?: Queue;
+  private readonly remote = new Map<WorldQueue, Queue>();
 
   constructor(config: AppConfig) {
     this.connection = queueControlConnection(config.redisQueueUrl);
     if (config.worldRemote) {
-      this.worldQueue = new Queue(worldCollectionQueue,{connection:this.connection,prefix:config.queuePrefix});
-      this.worldQueue.on('error',()=>undefined);
+      for (const name of worldQueues) {
+        const queue = new Queue(name,{connection:this.connection,prefix:config.queuePrefix});
+        queue.on('error',()=>undefined);
+        this.remote.set(name, queue);
+      }
     }
     this.queues = new Map(queues.map(name => {
       const queue = new Queue(name, { connection: this.connection, prefix: config.queuePrefix });
@@ -53,9 +56,9 @@ export class QueuePublisher implements TaskPublisher {
     });
   }
 
-  async wakeWorld(jobs:WorldWake[], collection=false) {
+  async wakeWorld(jobs:WorldWake[], lane?:WorldQueue) {
     assertQueueControlReady(this.connection);
-    const queue = collection ? this.worldQueue : this.queues.get('maintenance');
+    const queue = lane ? this.remote.get(lane) : this.queues.get('maintenance');
     if (!queue) throw new Error('WORLD_QUEUE_UNAVAILABLE');
     await queue.addBulk(jobs.map(data=>({
       name:'world.process',data,opts:{jobId:wakeId(data),removeOnComplete:true,removeOnFail:true},
@@ -72,7 +75,7 @@ export class QueuePublisher implements TaskPublisher {
 
   async close() {
     try {
-      await Promise.all([this.worldQueue?.close(),...[...this.queues.values()].map(queue => queue.close())]);
+      await Promise.all([...this.remote.values(),...this.queues.values()].map(queue => queue.close()));
     } finally {
       this.connection.disconnect();
     }
