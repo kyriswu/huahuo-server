@@ -1,16 +1,18 @@
 {
   "version": 1,
-  "id": "20261224-h5-terms-privacy",
-  "baseRevision": "751fe2b91e198f6cfa77c26551397b5b2686a53d",
+  "id": "20261224-world-collection-p0",
+  "baseRevision": "86dcff39e01bf3b5ee47f84271f9aa0fa9b1c72d",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261224-world-collection-p0/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅更新测试 H5 的用户协议与隐私政策正文和页内链接。登录协议版本号、用户同意记录与数据库结构保持不变。"
+      "reason": "沿用 collection_config.updated_at 标记关联主题变更，使用现有到期索引、作品记录和编号分配器。无需迁移或回填历史数据。"
     }
   },
   "configuration": {
@@ -31,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "只更新 /terms 和 /privacy，补充投诉举报、DeepSeek、声纹、个性化推荐及 AI 生成提示。保留网页日期、现有路由和登录协议版本，不改变其他服务。",
-    "steps": "只滚动测试环境 H5。验收首页和脚本后回读两份协议，把正文与审阅稿对比，检查投诉入口、跨页跳转及帮助和图谱入口。",
-    "recovery": "如回读不符，核对测试发布回执及 H5 镜像，按原流程回退本次两页变更或修复并复验。无需回滚数据和配置。"
+    "impact": "外部世界采集按配置变化和分钟同步来源，仅为已提交的新作品写入播放缓存，合并入口重复校验，首次写入原文块和检索片省去预读。任务 ID、缓存格式和检索接口保持兼容。",
+    "steps": "先核验到期索引与配置时间戳读写权限。依次滚动 Worker、Scheduler、Admin，逐个确认新实例就绪及旧实例退出。旧后台未标记的关联变更可由分钟同步修正，Worker 仍在请求前核验来源。保留 API、H5 和 Web。",
+    "recovery": "若发现采集异常，先核对各角色实际镜像与在途任务，暂停受影响的采集计划。通过 test 修复或回退本次代码，保留账本、缓存及已写入内容。"
   },
   "smoke": "health"
 }

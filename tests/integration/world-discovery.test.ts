@@ -72,7 +72,7 @@ beforeEach(async () => {
   await clearFixture();
   await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[category]);
   await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',$1)",[tagId]);
-  await root.query(`UPDATE collection_config SET enabled=true,
+  await root.query(`UPDATE collection_config SET enabled=true,updated_at=clock_timestamp(),
     platforms=jsonb_set(platforms,'{bilibili}','{"enabled":true,"default_count":2}') WHERE singleton`);
 });
 
@@ -218,6 +218,16 @@ describe('world discovery with real scheduler and worker roles and an authorized
     expect(await sync()).not.toContain(key);
   });
 
+  it('continues an open page on the next tick and refreshes on a new configuration',async()=>{
+    await pending();
+    await due();
+    expect(await page(async()=>({items:[work(1)],hasMore:true,cursor:'page2'}))).toBe(1);
+    expect(await pending()).toContainEqual({sourceKey:key});
+    await root.query('UPDATE collection_config SET enabled=false,updated_at=clock_timestamp() WHERE singleton');
+    expect(await pending()).not.toContainEqual({sourceKey:key});
+    expect((await source()).enabled).toBe(false);
+  });
+
   it('dispatches withdrawal before a dictionary lock timeout stops discovery', async () => {
     await sync();
     await due();
@@ -310,7 +320,9 @@ describe('world discovery with real scheduler and worker roles and an authorized
     await root.query("UPDATE world_ingest_items SET due_at=now()+interval '1 hour' WHERE platform_item_id=$1",[prefix+'1']);
     expect(await pending(true)).toContainEqual({sourceKey:key});
     await root.query('UPDATE world_ingest_items SET due_at=now() WHERE source_key=$1',[secondKey]);
-    await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[other]);
+    // Mirror the admin transaction which invalidates the configuration on tag changes.
+    await root.query(`WITH paused AS (UPDATE system_tags SET enabled=false WHERE id=$1)
+      UPDATE collection_config SET updated_at=clock_timestamp() WHERE singleton`,[other]);
     try {
       expect(ours(await pending(true))).toEqual([...priority,{sourceKey:key}]);
       expect((await root.query('SELECT enabled FROM world_sources WHERE source_key=$1',[secondKey])).rows[0].enabled).toBe(false);
@@ -407,7 +419,16 @@ describe('world discovery with real scheduler and worker roles and an authorized
     await root.query("UPDATE world_ingest_items SET revoked_at=now(),next_action='blocked' WHERE article_id=$1",[id]);
     const withdrawn = (await articles())[0];
     await due();
-    expect(await page(async () => ({items:[work(1),work(2),work(3)],hasMore:false}))).toBe(2);
+    const cached:string[]=[];
+    expect(await page(async () => ({
+      items:[work(1),work(2),work(3),work(3),work(4)],hasMore:false,
+      async cacheSelected(ids) {
+        // A separate connection must already see the commit before the cache write.
+        expect((await articles()).map(row=>row.platform_item_id)).toContain(work(3).platformItemId);
+        cached.push(...ids);
+      },
+    }))).toBe(2);
+    expect(cached).toEqual([work(3).platformItemId]);
     expect((await articles())[0]).toEqual(withdrawn);
     expect((await source()).scan_state).toMatchObject({valid_count:2,new_count:1,invalid_items:1,stop_reason:'quota'});
   });
@@ -453,7 +474,7 @@ describe('world discovery with real scheduler and worker roles and an authorized
     expect(await page(async () => {
       await root.query("UPDATE world_sources SET lease_until=now()-interval '1 minute' WHERE source_key=$1",[key]);
       expect(await page(async () => ({items:[work(4)],hasMore:false}))).toBe(1);
-      return {items:[work(5)],hasMore:false};
+      return {items:[work(5)],hasMore:false,cacheSelected:async()=>{throw Error('STALE_PAGE_CACHED');}};
     })).toBe(0);
     await due();
     expect(await page(async () => {

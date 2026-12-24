@@ -103,6 +103,15 @@ export class SystemTags {
         if (JSON.stringify(before) === JSON.stringify(after)) return {changed: false};
         await tx.query(`UPDATE system_tags SET name=$2, description=$3, sort_order=$4, enabled=$5, updated_at=now()
           WHERE id=$1`, [id, after.name, after.description, after.sortOrder, after.enabled]);
+        // Invalidate the collection projection in the same transaction. Changes
+        // to unrelated tags, descriptions and sort order do not affect discovery.
+        if (before.enabled!==after.enabled || before.name!==after.name) {
+          await tx.query(`UPDATE collection_config SET updated_at=clock_timestamp()
+            WHERE singleton AND EXISTS (
+              SELECT 1 FROM collection_topics t JOIN system_tags p ON p.id=t.tag_id
+              WHERE p.id=$1 OR (p.parent_id=$1 AND $2)
+            )`,[id,before.enabled!==after.enabled]);
+        }
       } else {
         if (tags.some(tag => tag.parentId === id)) throw new DomainError(409, 'SYSTEM_TAG_HAS_CHILDREN');
         if ((await tx.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM collection_topics WHERE tag_id=$1)

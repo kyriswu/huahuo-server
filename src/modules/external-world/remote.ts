@@ -64,9 +64,18 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
     async list(input,signal,providers) {
       const route = collectionRoute(registry,input.platform,providers);
       const page = await route.search(input,{signal});
-      await Promise.all(page.items.map(item=>item.candidate &&
-        playback.put({...item,platform:input.platform},route.cacheVersion,{candidate:item.candidate,from:route.searchVendor})));
-      return {...page,items:page.items.map(({sourceUrl,platformItemId})=>({sourceUrl,platformItemId}))};
+      return {...page,items:page.items.map(({sourceUrl,platformItemId})=>({sourceUrl,platformItemId})),
+        async cacheSelected(ids) {
+          const selected = new Set(ids);
+          const writes:Promise<void>[] = [];
+          for (const item of page.items) {
+            if (item.candidate && selected.delete(item.platformItemId)) {
+              writes.push(playback.put({...item,platform:input.platform},route.cacheVersion,
+                {candidate:item.candidate,from:route.searchVendor}));
+            }
+          }
+          await Promise.all(writes);
+        }};
     },
     async detail(item,signal,lease) {
       canonicalWorkUrl(item);
@@ -84,10 +93,13 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
       };
       const route = collectionRoute(registry,item.platform,lease.item.providers);
       const ctx = {signal,beforeRequest};
-      await guard();
+      signal.throwIfAborted();
       const cached = await playback.get(item,route.cacheVersion);
       const reserveAudio = async () => {
-        if (ack && funAsr.compute.provider!=='fixed') await admitWorldAudio(lease,ack);
+        if (ack && funAsr.compute.provider!=='fixed') {
+          await guard();
+          await admitWorldAudio(lease,ack);
+        }
       };
       // Reserve before paying for video details. Mixed feeds may return text.
       const videoOnly = cached || route.videoOnly;

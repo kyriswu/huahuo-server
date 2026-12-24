@@ -72,11 +72,34 @@ function fixture(item:WorldItem,...responses:unknown[]) {
   };
   const provider = createRemoteWorldProvider(config,{fetchImpl,audio,cache:cache as unknown as RemoteDependencies['cache']});
   return {steps,keys,state,cache,lease,provider,begin,
-    list:()=>provider.list(first,lease.signal),
+    list:async()=>{
+      const page=await provider.list(first,lease.signal);
+      await page.cacheSelected?.(page.items.map(hit=>hit.platformItemId));
+      return page;
+    },
     read:()=>provider.detail(item,lease.signal,lease)};
 }
 
 describe('external world remote provider with simulated vendors, cache, audio and ASR',()=>{
+  it('defers playback writes until selection and writes at most once per selected ID',async()=>{
+    const hits=search.data.business_data;
+    const {provider,lease,cache}=fixture(dy,{...search,data:{...search.data,business_data:[...hits,...hits]}});
+    const page=await provider.list(first,lease.signal);
+    expect(cache.set).not.toHaveBeenCalled();
+    await page.cacheSelected!(['unrelated']);
+    expect(cache.set).not.toHaveBeenCalled();
+    await page.cacheSelected!([aweme]);
+    expect(cache.set).toHaveBeenCalledTimes(1);
+  });
+
+  it('can still fetch details after a playback cache write fails',async()=>{
+    const {list,cache,steps,read}=fixture(dy,search,detail,{text:'转写'});
+    cache.set.mockRejectedValueOnce(new Error('redis down'));
+    await list();
+    await read();
+    expect(steps).toEqual(['v4','v2','/detail.mp4','transcriptions']);
+  });
+
   it('defaults to JustOneAPI and requests independent playback only for the missing part',async()=>{
     const {read,steps,lease} = fixture(bili,{code:0,data:alternative},{text:'握拍'},stream(222),{text:'击球'});
     lease.item.providers=undefined;

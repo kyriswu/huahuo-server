@@ -3,7 +3,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 import type pg from 'pg';
 import { digest } from '../../lib/crypto.js';
-import type { Platform } from '../collection-config/plan.js';
+import { platforms, type Platform } from '../collection-config/plan.js';
 import { transaction } from '../identity/store.js';
 import { lockDictionary } from '../system-tags/service.js';
 import { canonicalWorkUrl, WorldProviderError, type WorldProvider } from './provider.js';
@@ -110,8 +110,34 @@ export async function mayFetchWorldDetail(pool: pg.Pool, articleId: number, toke
   return result.rows[0]?.allowed === true;
 }
 
+// next_run_at already encodes the next scheduled minute or a page/retry deadline.
+// Prefer continuations without reloading the dictionary for each worker wake-up.
+const dueSources = `SELECT source_key FROM world_sources
+  WHERE enabled AND next_run_at<=now() AND (lease_until IS NULL OR lease_until<=now())
+    AND source_key LIKE '%:topic:%'
+  ORDER BY (scan_state ? 'cursor') DESC, next_run_at, source_key LIMIT $1`;
+
+const projected = new WeakMap<pg.Pool,string>();
+
+export async function scheduledWorldSources(pool:pg.Pool, limit:number) {
+  // This is a refresh hint, never an authorization. Workers verify live topics.
+  // Use the DB clock so all scheduled minutes follow the same time source.
+  const {rows} = await pool.query<{stamp:string; keys:string[]}>(`
+    SELECT date_trunc('minute',statement_timestamp())::text || '/' || updated_at::text AS stamp,
+           ARRAY(${dueSources}) AS keys
+      FROM collection_config WHERE singleton`,[limit]);
+  const probe = rows[0];
+  if (probe && projected.get(pool)===probe.stamp) return probe.keys;
+  const keys = await syncWorldSources(pool,platforms,limit);
+  // Only remember a successful commit. A concurrent config change will be
+  // detected on the next tick even if it happened during this transaction.
+  if (probe) projected.set(pool,probe.stamp);
+  return keys;
+}
+
 /** Scheduler projection. Retain inactive rows because ingest records refer to their first source. */
 export async function syncWorldSources(pool: pg.Pool, supported: readonly Platform[], limit = 100): Promise<string[]> {
+  projected.delete(pool);
   return transaction(pool, async tx => {
     await lockDictionary(tx);
     const active = await topics(tx, supported);
@@ -136,11 +162,7 @@ export async function syncWorldSources(pool: pg.Pool, supported: readonly Platfo
         next_run_at=CASE WHEN world_sources.scan_state->>'claimed_minute'=$3 THEN $4::timestamptz
                          ELSE EXCLUDED.next_run_at END`,
     [JSON.stringify(desired),slot,epochMinute(slot),nextWorldRun(times,slot)]);
-    // Finish an open search session before starting the next batch of keywords.
-    const result = await tx.query<{source_key: string}>(`
-      SELECT source_key FROM world_sources WHERE enabled AND next_run_at<=now()
-        AND (lease_until IS NULL OR lease_until<=now()) AND source_key=ANY($1::text[])
-        ORDER BY (scan_state ? 'cursor') DESC, next_run_at, source_key LIMIT $2`, [desired.map(t => t.key), limit]);
+    const result = await tx.query<{source_key: string}>(dueSources,[limit]);
     return result.rows.map(row => row.source_key);
   });
 }
@@ -220,7 +242,7 @@ async function listPage(provider: WorldProvider, topic: Topic, scan: Scan, signa
       invalid++;
     }
   }
-  return {items, invalid, raw, duplicates, cursor, hasMore:page.hasMore};
+  return {items, invalid, raw, duplicates, cursor, hasMore:page.hasMore, cacheSelected:page.cacheSelected};
 }
 
 /** Worker. One network request outside both transactions. The queue never owns the cursor. */
@@ -251,15 +273,15 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Wo
     throw new WorldProviderError(code);
   }
 
-  return transaction(pool, async tx => {
+  const added = await transaction(pool, async tx => {
     // Configuration changes use this same lock. A disabled ancestor invalidates an in-flight page.
     await lockDictionary(tx);
     const [live] = await topics(tx, provider.platforms, key);
-    if (!live || revision(live) !== scan.config_rev) return 0;
+    if (!live || revision(live) !== scan.config_rev) return;
     const locked = await tx.query(`SELECT 1 FROM world_sources WHERE source_key=$1 AND enabled
       AND lease_token=$2 AND lease_until>clock_timestamp() AND scan_state=$3 FOR UPDATE`,
     [key, token, JSON.stringify(scan)]);
-    if (!locked.rowCount) return 0;
+    if (!locked.rowCount) return;
     // All discovery writes share the dictionary lock. Lock existing works
     // before applying the quota so a withdrawn item never consumes a slot.
     const known = page.items.size ? (await tx.query<{platform_item_id:string; revoked_at:Date|null}>(`
@@ -274,6 +296,7 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Wo
     const excess = Math.max(0, page.items.size - remaining);
     if (excess) for (const id of [...page.items.keys()].slice(remaining)) page.items.delete(id);
     const ids = [...page.items.keys()];
+    const newIds = ids.filter(id=>!existing.has(id));
     if (page.items.size) {
       await tx.query(`
         INSERT INTO world_ingest_items(platform,platform_item_id,source_key,source_keys,source_url,last_seen_at)
@@ -295,7 +318,7 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Wo
       pages_done:scan.pages_done+1, requests:scan.requests, attempts:0, stagnant_pages:stagnant,
       items_seen:scan.items_seen+page.raw, invalid_items:scan.invalid_items+page.invalid,
       duplicate_items:scan.duplicate_items+page.duplicates, excess_items:scan.excess_items+excess,
-      valid_count:valid, new_count:scan.new_count+ids.filter(id=>!existing.has(id)).length,
+      valid_count:valid, new_count:scan.new_count+newIds.length,
       ...(reason ? {completed_at:live.now.toISOString(), stop_reason:reason} :
         {seen_ids:[...scan.seen_ids,...ids], cursor:page.cursor}),
     };
@@ -304,6 +327,10 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Wo
       scan_state=$3, next_run_at=$4 WHERE source_key=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`,
     [key, token, JSON.stringify(next), reason ? nextWorldRun(live.times, live.now) : live.now]);
     if (!committed.rowCount) throw new WorldProviderError('WORLD_SOURCE_LEASE_LOST');
-    return page.items.size;
+    return newIds;
   });
+  if (!added) return 0;
+  // Release the dictionary lock before Redis I/O. A cache miss falls back to detail.
+  if (added.length) await page.cacheSelected?.(added);
+  return page.items.size;
 }

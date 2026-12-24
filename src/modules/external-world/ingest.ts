@@ -20,7 +20,11 @@ async function current(store:WorldStore, lease:Lease) {
 async function detail(lease:Lease, provider?:DetailProvider) {
   if (!provider) throw new WorldProviderError('WORLD_SOURCE_UNAVAILABLE');
   const {platform,platform_item_id,source_url} = lease.item;
-  if (!await mayFetchWorldDetail(lease.pool,lease.id,lease.item.lease_token)) throw new WorldProviderError('WORLD_SOURCE_PAUSED');
+  // File reads need one check here. The remote adapter checks at the actual
+  // request boundary, after cache lookup and any wait for an audio slot.
+  if (!provider.remote && !await mayFetchWorldDetail(lease.pool,lease.id,lease.item.lease_token)) {
+    throw new WorldProviderError('WORLD_SOURCE_PAUSED');
+  }
   // Video extraction and transcription have their own deadlines. Lease renewal covers both.
   const signal = provider.remote ? lease.signal : AbortSignal.any([lease.signal,AbortSignal.timeout(15_000)]);
   const material = await provider.detail({platform,platformItemId:platform_item_id,sourceUrl:source_url},signal,lease);
@@ -87,14 +91,16 @@ async function save(lease:Lease, store:WorldStore, plan:SavePlan, provider?:Deta
   const range = sourceIds(parts);
   ensure(range.length===plan.hashes.length);
   if (range.length) {
-    let rows = await store.readBlocks(range,lease.signal);
-    const existing = new Map(rows.map(block=>[block.id,block]));
-    for (const [i,id] of range.entries()) {
-      const block = existing.get(id);
-      if (block) ensure(block.article_id===lease.id && block.block_hash===plan.hashes[i]);
+    // Only resumed ranges can be partially written. Fresh IDs use INSERT, never REPLACE.
+    let rows = fresh ? [] : await store.readBlocks(range,lease.signal);
+    const existing = rows.length ? new Map(rows.map(block=>[block.id,block])) : undefined;
+    if (existing) {
+      for (const [i,id] of range.entries()) {
+        const block = existing.get(id);
+        if (block) ensure(block.article_id===lease.id && block.block_hash===plan.hashes[i]);
+      }
     }
-    if (existing.size!==range.length) {
-      // Retrying an interrupted write may need the provider. Never join different inputs.
+    if (rows.length!==range.length) {
       if (!fresh) {
         const material = await detail(lease,provider);
         const recovered = splitMaterial(lease.id,material,range[0]);
@@ -102,7 +108,7 @@ async function save(lease:Lease, store:WorldStore, plan:SavePlan, provider?:Deta
         fresh = recovered.flatMap(s=>s.blocks);
       }
       ensure(fresh.length===range.length && fresh.every((b,i)=>b.id===range[i] && b.block_hash===plan.hashes[i]));
-      await store.insertBlocks(fresh.filter(b=>!existing.has(b.id)),lease.signal);
+      await store.insertBlocks(existing ? fresh.filter(b=>!existing.has(b.id)) : fresh,lease.signal);
       rows = await store.readBlocks(range,lease.signal);
     }
     // Ordered reads can verify a complete retry directly, without another round trip.
@@ -156,13 +162,16 @@ async function index(lease:Lease,store:WorldStore,previous?:IndexPlan) {
     (head.active_build_id===plan.previous || head.active_build_id===plan.build),'WORLD_STALE_BUILD');
   chunks.forEach((c,i)=>{ c.id=plan.first+i; c.build_id=plan.build; });
   const range = ids(plan.first,plan.count);
-  const rows = await store.readChunks(range,lease.signal);
-  const saved = new Map(rows.map(row=>[row.id,row]));
-  const missing = chunks.filter(c=>{
-    const existing = saved.get(c.id);
-    if (existing) ensure(canonical(existing)===canonical(attributes(c)));
-    return !existing;
-  });
+  let missing = chunks;
+  if (previous) {
+    const rows = await store.readChunks(range,lease.signal);
+    const saved = new Map(rows.map(row=>[row.id,row]));
+    missing = chunks.filter(c=>{
+      const existing = saved.get(c.id);
+      if (existing) ensure(canonical(existing)===canonical(attributes(c)));
+      return !existing;
+    });
+  }
   if (missing.length) {
     await store.insertChunks(missing,lease.signal);
     const verified = await store.readChunks(range,lease.signal);

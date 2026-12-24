@@ -283,7 +283,9 @@ describe('external world configuration', () => {
     expect((await change(leaf,revision,null)).statusCode).toBe(200);
     const newRevision = (await tagState()).revision;
     expect((await change(topic,newRevision,null)).json().error.code).toBe('SYSTEM_TAG_IN_USE');
+    expect(await configRow()).toEqual(stored);
     await change(parent,newRevision,{enabled:false});
+    expect((await configRow()).updated_at.getTime()).toBeGreaterThan(stored.updated_at.getTime());
     const paused = await settings();
     expect(paused.topics.find(t=>t.id===topic.id)?.available).toBe(false);
     paused.plan.platforms[0]!.enabled = false;
