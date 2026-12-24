@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261224-diagnostics-node-cpu-history",
-  "baseRevision": "13d8cbb15b020023537bb9c5e3b0374f41c9c611",
+  "baseRevision": "0b8439e88b544c98c0ae701846f3167486b7498c",
   "services": [
     "admin"
   ],

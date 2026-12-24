@@ -851,7 +851,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    });
   } finally {await s.close();}
  },30_000);
- it('keeps a distinct secondary viewpoint and uses the evidence at the matching slot',async()=>{
+ it('keeps deep review within the shared pool and uses evidence at the matching slot',async()=>{
   const s=await setup('async','success',false,false,{ASSET_GRAPH_ENABLED:'true'});
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
   try {
@@ -870,8 +870,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const candidateSource={title:'Source title',terms:['first']};
    const matches=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[secondary]],candidateSource,[]);
    expect(matches.direct.map(match=>match.asset_id)).toEqual(groups.slice(0,3).map(group=>group.assetId));
-   expect(matches.deep).toHaveLength(3);
-   expect(matches.deep[1]).toMatchObject({asset_id:secondary.assetId,source:'secondary evidence',excerpt:'second'});
+   expect(matches.deep.map(match=>match.asset_id)).toEqual(groups.slice(1,3).map(group=>group.assetId));
+   expect(matches.deep[0]).toMatchObject({asset_id:groups[1]!.assetId,source:'primary first evidence',excerpt:'second'});
    expect(await findGraphCandidates(s.workerPool,randomUUID(),source,items,[groups,[]],candidateSource,[])).toEqual({direct:[],deep:[]});
    const stale=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[[{...groups[0]!,version:randomUUID()}]],candidateSource,[]);
    expect(stale).toEqual({direct:[],deep:[]});
