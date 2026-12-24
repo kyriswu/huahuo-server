@@ -35,7 +35,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "天籁回退时记录错误码，结案时写入转写日志，Admin 详情可查。保留任务最终状态和原有客户端接口。",
-    "steps": "先迁移并核验字段、权限与索引，再更新 Worker、Scheduler、API 和 Admin，核对服务健康和转写日志读取。",
+    "steps": "核验迁移字段、权限和索引，更新 Worker、Scheduler、API 和 Admin，确认服务与转写详情。",
     "recovery": "保留新增可空列和已写入日志，沿用现有流程回退应用版本。"
   },
   "smoke": "health"
