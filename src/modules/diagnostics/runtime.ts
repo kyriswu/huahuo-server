@@ -148,13 +148,14 @@ export class RuntimeDiagnostics {
     if (args.topic === 'logs' || args.topic === 'events') return scope + '\n' + await this.aggregate(args, window, signal);
     const queries = metricQueries(args);
     if (!queries.length) return '没有给出可查的监控指标名。';
+    const step = Math.max(args.topic === 'nodes' ? 15 : 30, Math.ceil((window.end - window.start) / 60_000));
     const nodeUsage = args.topic === 'nodes' && Date.now() - window.end < 120_000
       ? this.cluster.nodeUsage?.().catch(() => undefined) : undefined;
     const findings = await Promise.all(queries.map(async ([title, expression]) => {
       try {
         const url = new URL('/api/v1/query_range', testPrometheus);
         url.search = new URLSearchParams({ query: expression, start: String(window.start / 1000), end: String(window.end / 1000),
-          step: String(Math.max(30, Math.ceil((window.end - window.start) / 60_000))), timeout: '5s', limit: '20' }).toString();
+          step: String(step), timeout: '5s', limit: '20' }).toString();
         const values = await this.query(url, 'matrix', signal);
         const rows = values.flatMap(timeseries).sort((a, b) => b.peak - a.peak).slice(0, 4).map(item => item.summary);
         return title + '：' + (rows.length ? '\n' + rows.join('\n') : '该窗口无样本');

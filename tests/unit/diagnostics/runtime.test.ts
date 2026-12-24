@@ -68,12 +68,14 @@ describe('read-only runtime investigation', () => {
       Response.json({ status: 'success', data: { resultType: 'matrix', result: [] } }));
     const runtime = new RuntimeDiagnostics(test, { ...cluster, nodeUsage }, fetcher);
     expect(await runtime.inspect({ topic: 'nodes' }, signal)).toContain('test-node · 0.8 核 CPU');
-    const history = await runtime.inspect({ topic: 'nodes', at: new Date(Date.now() - 3_600_000).toISOString() }, signal);
+    fetcher.mockClear();
+    const history = await runtime.inspect({ topic: 'nodes', minutes: 6, at: new Date(Date.now() - 3_600_000).toISOString() }, signal);
     expect(history).toContain('该窗口无样本');
     expect(history).not.toContain('当前资源样本');
     expect(nodeUsage).toHaveBeenCalledTimes(1);
-    const historyQueries = fetcher.mock.calls.slice(4).map(([request]) => new URL(String(request)).searchParams.get('query'));
-    expect(historyQueries).toContain(
+    const historyQueries = fetcher.mock.calls.map(([request]) => new URL(String(request)).searchParams);
+    expect(historyQueries.find(params => params.get('query')?.startsWith('node_load1'))?.get('step')).toBe('15');
+    expect(historyQueries.map(params => params.get('query'))).toContain(
       '100 * (1 - sum by (host,instance) (rate(node_cpu_seconds_total{job="node_exporter",env="test",mode="idle"}[5m])) / ' +
       'sum by (host,instance) (rate(node_cpu_seconds_total{job="node_exporter",env="test"}[5m])))',
     );
