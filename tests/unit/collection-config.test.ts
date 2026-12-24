@@ -4,9 +4,9 @@ import { defaultProviders, validProviders } from '../../src/modules/collection-c
 
 function fixture(): Settings {
   return {revision:'test', topics:[
-    {id:'a',path:['科技','智能','机器人'],available:true},
-    {id:'b',path:['科技','智能','智能体'],available:true},
-    {id:'c',path:['科技','智能','停用项'],available:false},
+    {id:'a',path:['科技','机器人'],available:true},
+    {id:'b',path:['科技','智能体'],available:true},
+    {id:'c',path:['科技','停用项'],available:false},
   ], plan:{enabled:true,times:['06:00','18:00'],platforms:platforms.map((platform,i) => ({
     platform,enabled:i===0,defaultCount:20,providers:defaultProviders(platform),
     topics:[{tagId:'a',count:null},{tagId:'b',count:50},{tagId:'c',count:15}],

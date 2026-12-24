@@ -306,7 +306,9 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     assetGraphReviewProvider: graphReviewProvider === 'deepseek' ? 'deepseek' : 'jev',
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
-    jev: role === 'api-server' || role === 'worker' ? loadJevConfig(env) : undefined,
+    jev: role === 'api-server' || role === 'worker' ? loadJevConfig(env, {
+      allowMissingModel: role==='worker' && worldEnabled && workerQueues.includes('maintenance'),
+    }) : undefined,
     speech: loadSpeechConfig(role, env),
     telemetry: loadTelemetryConfig(env, packageVersion),
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,

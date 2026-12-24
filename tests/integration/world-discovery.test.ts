@@ -13,6 +13,7 @@ import { ManticoreWorldStore } from '../../src/integrations/search-index/world.j
 import { scheduleWorld, type WorldWake } from '../../src/modules/external-world/schedule.js';
 import { worldHandler } from '../../src/modules/external-world/runtime.js';
 import { readWorldArticle } from '../../src/modules/external-world/read.js';
+import { lockDictionary } from '../../src/modules/system-tags/service.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { authorizedWorldProvider, WorldProviderError, type WorldProvider } from '../../src/modules/external-world/provider.js';
 
@@ -28,7 +29,7 @@ const database = isolated('MIGRATION');
 const root = new pg.Pool({connectionString:database});
 const scheduler = new pg.Pool({connectionString:isolated('SCHEDULER')});
 const worker = new pg.Pool({connectionString:isolated('WORKER')});
-const category = randomUUID(), parent = randomUUID(), tagId = randomUUID();
+const category = randomUUID(), leaf = randomUUID(), tagId = randomUUID();
 const key = 'bilibili:topic:' + tagId;
 const other = randomUUID(), secondKey = 'bilibili:topic:' + other;
 const prefix = 'BV' + tagId.slice(0,8);
@@ -64,12 +65,12 @@ beforeAll(async () => {
     ($1,NULL,$1::uuid::text,'root_'||$1::uuid::text),
     ($2,$1,'技术','parent_'||$2::uuid::text),
     ($3,$2,'发球机','leaf_'||$3::uuid::text),
-    ($4,$2,'机器人','leaf_'||$4::uuid::text)`, [category,parent,tagId,other]);
+    ($4,$1,'机器人','topic_'||$4::uuid::text)`, [category,tagId,leaf,other]);
 }, 20000);
 
 beforeEach(async () => {
   await clearFixture();
-  await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[parent]);
+  await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[category]);
   await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',$1)",[tagId]);
   await root.query(`UPDATE collection_config SET enabled=true,
     platforms=jsonb_set(platforms,'{bilibili}','{"enabled":true,"default_count":2}') WHERE singleton`);
@@ -80,13 +81,35 @@ afterAll(async () => {
     if (original) await root.query('UPDATE collection_config SET enabled=$1, platforms=$2 WHERE singleton',
       [original.enabled, original.platforms]);
     await clearFixture();
-    await root.query('DELETE FROM system_tags WHERE id=ANY($1::uuid[])',[[tagId,parent,category,other]]);
+    await root.query('DELETE FROM system_tags WHERE id=ANY($1::uuid[])',[[tagId,leaf,category,other]]);
   } finally {
     await Promise.all([root.end(), scheduler.end(), worker.end()]);
   }
 });
 
 describe('world discovery with real scheduler and worker roles and an authorized fixture', () => {
+  it('retires an old leaf cursor and sends only the selected second-level keyword', async () => {
+    const oldKey = 'bilibili:topic:' + leaf;
+    try {
+      await root.query(`INSERT INTO world_sources(source_key,platform,enabled,scan_state)
+        VALUES ($1,'bilibili',true,'{"cursor":"old-page"}')`,[oldKey]);
+      await sync();
+      await due();
+      expect((await root.query('SELECT enabled FROM world_sources WHERE source_key=$1',[oldKey])).rows[0].enabled).toBe(false);
+      const requests: Parameters<WorldProvider['list']>[0][] = [];
+      const adapter: WorldProvider = {...provider, list: async input => {
+        requests.push(input);
+        return {items:[],hasMore:false};
+      }};
+      await discoverWorldPage(worker,oldKey,adapter);
+      await discoverWorldPage(worker,key,adapter);
+      expect(requests).toMatchObject([{keyword:'技术',tagId,page:1,limit:2}]);
+      expect(requests[0]?.cursor).toBeUndefined();
+    } finally {
+      await root.query('DELETE FROM world_sources WHERE source_key=$1',[oldKey]);
+    }
+  });
+
   it('routes the next page and work using persisted policy without carrying a cursor or duplicating an AV',async()=>{
     const config = loadTestConfig('worker',{...process.env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
       REDIS_KEY_PREFIX:'routing-'+tagId,WORLD_ENABLED:'true',WORLD_REMOTE_ENABLED:'true',
@@ -186,13 +209,77 @@ describe('world discovery with real scheduler and worker roles and an authorized
     await due();
     expect(await sync()).toContain(key);
     expect(await page(async (input,signal) => {
-      expect(input).toMatchObject({tagId,path:[category,'技术','发球机'],page:1,offset:0,limit:2});
+      expect(input).toMatchObject({tagId,keyword:'技术',page:1,offset:0,limit:2});
       expect(await page()).toBe(0); // the other worker cannot take the live lease
       return provider.list(input,signal);
     })).toBe(2);
     expect(await articles()).toHaveLength(2);
     expect((await source()).scan_state).toMatchObject({pages_done:1, items_seen:2, completed_at:expect.any(String)});
     expect(await sync()).not.toContain(key);
+  });
+
+  it('dispatches withdrawal before a dictionary lock timeout stops discovery', async () => {
+    await sync();
+    await due();
+    await page();
+    const id = (await articles())[0].article_id;
+    await root.query("UPDATE world_ingest_items SET revoked_at=now(),next_action='revoke' WHERE article_id=$1",[id]);
+    const blocked = new pg.Pool({connectionString:isolated('SCHEDULER'),lock_timeout:100});
+    const editor = await root.connect();
+    try {
+      await editor.query('BEGIN');
+      await lockDictionary(editor);
+      const jobs:WorldWake[] = [];
+      await expect(scheduleWorld(blocked,true,async (batch,collection)=>{
+        if (!collection) jobs.push(...batch);
+      },true)).rejects.toMatchObject({code:'55P03'});
+      expect(jobs).toContainEqual({articleId:id});
+    } finally {
+      await editor.query('ROLLBACK');
+      editor.release();
+      await blocked.end();
+    }
+  });
+
+  it('does not buy the current minute again after quota changes or pause and resume', async () => {
+    const {daily_minutes} = (await root.query('SELECT daily_minutes FROM collection_config WHERE singleton')).rows[0];
+    try {
+      await root.query(`UPDATE collection_config SET daily_minutes=
+        ARRAY[mod(floor(extract(epoch FROM now())/60)::int+480,1440)::smallint] WHERE singleton`);
+      await sync();
+      await due();
+      expect(await page()).toBe(2);
+      const {scan_state,next_run_at} = await source();
+      expect(scan_state.claimed_minute).toEqual(expect.any(Number));
+      await root.query('UPDATE collection_topics SET item_count=3 WHERE tag_id=$1',[tagId]);
+      expect(await sync()).not.toContain(key);
+      await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[category]);
+      await sync();
+      await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[category]);
+      expect(await sync()).not.toContain(key);
+      expect(await source()).toMatchObject({next_run_at,scan_state:{claimed_minute:scan_state.claimed_minute}});
+      expect(await page()).toBe(0);
+      await due();
+      expect(await page()).toBe(3);
+    } finally {
+      await root.query('UPDATE collection_config SET daily_minutes=$1 WHERE singleton',[daily_minutes]);
+    }
+  });
+
+  it('stops a damaged continuation without issuing a request and starts fresh next round', async () => {
+    await sync();
+    await due();
+    expect(await page(async () => ({items:[work(1)],hasMore:true,cursor:'next'}))).toBe(1);
+    await root.query("UPDATE world_sources SET scan_state=scan_state-'requests' WHERE source_key=$1",[key]);
+    let requests = 0;
+    expect(await page(async () => { requests++; return {items:[],hasMore:false}; })).toBe(0);
+    expect(requests).toBe(0);
+    expect(await source()).toMatchObject({lease_token:null,lease_until:null,
+      scan_state:{stop_reason:'failed',last_error_code:'WORLD_SCAN_INVALID'}});
+    expect(await sync()).not.toContain(key);
+    await due();
+    expect(await page()).toBe(2);
+    expect((await source()).scan_state).toMatchObject({requests:1,valid_count:2,stop_reason:'quota'});
   });
 
   it('pauses remote discovery at 100 ready fetches while continuing work and syncing disabled topics', async () => {
@@ -370,7 +457,7 @@ describe('world discovery with real scheduler and worker roles and an authorized
     })).toBe(0);
     await due();
     expect(await page(async () => {
-      await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[parent]);
+      await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[category]);
       return {items:[work(6)],hasMore:false};
     })).toBe(0);
     expect(await sync()).not.toContain(key);
@@ -409,7 +496,10 @@ describe('world discovery with real scheduler and worker roles and an authorized
     const id = Number((await articles())[0]!.article_id);
     const allowed = () => mayFetchWorldDetail(worker,id);
     expect(await allowed()).toBe(true);
-    for (const tag of [category,parent,tagId]) {
+    await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[leaf]);
+    expect(await allowed()).toBe(true);
+    await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[leaf]);
+    for (const tag of [category,tagId]) {
       await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[tag]);
       expect(await allowed()).toBe(false);
       await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[tag]);

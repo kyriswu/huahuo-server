@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { nextWorldRun, worldRequestLimit } from '../../src/modules/external-world/discovery.js';
+import { nextWorldRun, resumeWorldScan, worldRequestLimit } from '../../src/modules/external-world/discovery.js';
 import {
   authorizedWorldProvider, canonicalWorkUrl, loadWorldProvider, type WorldItem,
 } from '../../src/modules/external-world/provider.js';
@@ -18,7 +18,7 @@ const row = {
   subtitle:' 原字幕 🖐\r\n  行尾 \t', transcript:'不应使用',
 };
 const signal = new AbortController().signal;
-const first = {platform:item.platform, tagId, path:['a','b','c'], page:1, offset:0, limit:1};
+const first = {platform:item.platform, tagId, keyword:'b', page:1, offset:0, limit:1};
 
 describe('external world source controls', () => {
   it('bounds paid searches but leaves room for the full 1,000-work quota', () => {
@@ -32,6 +32,24 @@ describe('external world source controls', () => {
     expect(nextWorldRun([1080,360], now, true).toISOString()).toBe('2026-12-20T10:00:00.000Z');
     expect(nextWorldRun([1080,360], now).toISOString()).toBe('2026-12-20T22:00:00.000Z');
     expect(nextWorldRun([0,1080], now).toISOString()).toBe('2026-12-20T16:00:00.000Z');
+  });
+
+  it('resumes older valid scans but never infers a budget from a damaged continuation', () => {
+    const projection = {config_rev:'rev'};
+    const open = {...projection, scan_id:randomUUID(), next_page:2, pages_done:1, requests:2, attempts:1,
+      cursor:'page-2', seen_ids:['one','two'], valid_count:2, new_count:1, items_seen:4, duplicate_items:1,
+      invalid_items:1, excess_items:0, stagnant_pages:0};
+    expect(resumeWorldScan(projection,3)).toBe('new');
+    expect(resumeWorldScan(open,3)).toEqual(open);
+    expect(resumeWorldScan({...open,claimed_minute:3333},3)).toEqual({...open,claimed_minute:3333});
+    const terminal = {completed_at:'2026-12-20T10:00:00.000Z',stop_reason:'quota'};
+    expect(resumeWorldScan({...projection,...terminal},3)).toBe('new');
+    expect(resumeWorldScan({...projection,...terminal,stop_reason:'unknown'},3)).toBe('invalid');
+    for (const corrupt of [
+      terminal,{requests:null},{requests:undefined},{requests:1},{requests:1.5},{attempts:-1},{next_page:1},
+      {seen_ids:['one','one']},{seen_ids:[]},{items_seen:1},{new_count:3},{cursor:'https://example.org/token'},
+    ]) expect(resumeWorldScan({...open,...corrupt},3)).toBe('invalid');
+    expect(resumeWorldScan(open,2)).toBe('invalid');
   });
 
   it('accepts only direct platform links whose original id matches exactly', () => {

@@ -1,3 +1,7 @@
+## P11 按二级主题采集
+
+JustOneAPI 和 TikHub 仅接收二级名称作为关键词。供应商、语音转写和 Jev 使用受控响应验证，未发起付费请求。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
 ## 腾讯云 STS / 实时 ASR（2026-12-23）
 
 已实现官方 Node SDK 适配、最小实时识别权限及失效/限流控制，默认关闭。本地与 CI 使用 STS 替身及隔离真实 PostgreSQL/Redis。用户提供测试配置后，真实腾讯云 STS 返回完整临时凭证，有效期 1800 秒；没有发送音频，不能据此声称 ASR 真机识别已通过。[配置与验证](acceptance/tencent-realtime-speech.md)
