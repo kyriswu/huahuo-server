@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { endpointWeight, focusGradient, localTitles, titleLimit, selectionGuide } from '../src/graph/sphere-detail.js';
+import { overviewArcs, endpointWeight, focusGradient, localTitles, titleLimit, selectionGuide } from '../src/graph/sphere-detail.js';
 
 function point(id, x, y, degree = 3, z = 1) {
   return { id, x, y, degree, view:[0,0,z] };
@@ -79,4 +79,47 @@ it('从全景两个标题平滑增加到八个，最新资产可见时优先，�
   expect(localTitles(shifted,390,500,first,opacity,null,1.03,5)).toEqual(first);
   expect(localTitles(field,390,500,[],opacity,null,.6,5)).toEqual([]);
   expect(localTitles(field,390,500,[],opacity,null,1,8)).not.toContain(8);
+});
+
+function star(id,px,py,hub=false) {
+  return {...point(id,195+160*px,300+160*py),px,py,hub,grain:.5};
+}
+
+it('prefers a visible bright endpoint and does not invent an overview connection', () => {
+  const stars = [star(0,0,0), star(1,0,.24), star(2,.32,0,true), star(3,-.23,0)];
+  const topology = {ends:[0,1, 0,2, 0,3],priorities:[1,1,1]};
+  const choose = edges => overviewArcs(edges,stars,topology,()=>1,null,390,600);
+  expect(choose([0,1,2])).toEqual([1]);
+  expect(choose([])).toEqual([]);
+  stars[2].view[2] = -.2;
+  expect(choose([0,1])).toEqual([0]);
+  stars[1].x = 392;
+  expect(choose([0,1])).toEqual([]);
+});
+
+it('keeps a dense globe sparse even with many separated, eligible edges', () => {
+  const stars = [], ends = [], priorities = [];
+  for (const y of [-.6,-.2,.2,.6]) for (const x of [-.45,0,.45]) {
+    const i = stars.length;
+    stars.push(star(i,x-.1,y),star(i+1,x+.1,y));
+    ends.push(i,i+1);
+    priorities.push(1);
+  }
+  while (stars.length<3000) stars.push(star(stars.length,0,0));
+  const edges = priorities.map((_,i)=>i);
+  const lines = overviewArcs(edges,stars,{ends,priorities},()=>1,23,390,600);
+  expect(lines).toHaveLength(7);
+  expect(lines[0]).toBe(11);
+  expect(new Set(lines.flatMap(e=>ends.slice(2*e,2*e+2))).size).toBe(14);
+});
+
+it('uses one slightly longer visible link only when there are no short links', () => {
+  const stars = [star(0,0,0), star(1,.49,0), star(2,0,.42), star(3,-.59,0)];
+  while (stars.length<100) stars.push(star(stars.length,0,0));
+  const topology = {ends:[0,1, 0,2, 0,3],priorities:[1,1,1]};
+  const choose = edges => overviewArcs(edges,stars,topology,()=>1,null,390,600);
+  expect(choose([0,1,2])).toEqual([1]);
+  expect(choose([2])).toEqual([]);
+  stars[1].px = .22;
+  expect(choose([0,1,2])).toEqual([0]);
 });

@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-diagnostics-runtime-context",
-  "baseRevision": "ffc80c7a3b43fc5e97c20783524ec1bd03e9694a",
+  "id": "20261224-graph-quiet-links",
+  "baseRevision": "f336e24c5ab2925b32bb933736fe79dffe3b375e",
   "services": [
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "诊断使用现有测试监控、Loki 与 K8s 只读数据源。"
+      "reason": "仅更新知识图谱 H5 的 3D 绘制，数据和关联生成不变。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 的排障助手按时间读取服务和下游指标、队列、Loki 汇总及测试 ACK 节点状态。现有 Admin 节点查看角色增加 Metrics API 节点用量列表的只读权限。API、Worker、Scheduler、H5 和 Web 提供现有观测数据。",
-    "steps": "复核前次测试发布回执。先更新 Harness 诊断组件，核对测试 Admin 的节点用量只读授权，再滚动 Admin。验收无附件的队列、下游和节点排查，以及 Loki 的 K8s 告警原因。",
-    "recovery": "通过现有发布流程恢复测试 Admin 镜像。由环境维护方移除本期追加的节点用量列表权限。"
+    "impact": "微弧光随球面和节点变化。全景优先展示亮点的少量真实关联，翻一翻只显示当前资产的关联。2D、接口、App 桥接与查询契约不变。",
+    "steps": "核对测试环境成功回执及 CI 后只滚动 H5，检查公网入口与图谱构建，验收全景、翻一翻、退出和 2D 切换。",
+    "recovery": "若 H5 验收失败，沿既有流程恢复上个成功的 H5 版本或前向修复。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }

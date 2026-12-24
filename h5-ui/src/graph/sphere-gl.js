@@ -15,7 +15,7 @@ function program(gl,vertex,fragment) {
   return p;
 }
 
-// 两段不对称弧光暗示曲率，光源固定在视野左上，细纹随球面旋转。
+// 掠射光来自左上方。受光的点、局部密度和材质都使用球面坐标。
 const discVertex = `#version 300 es
 uniform vec2 viewport;
 uniform float centerY;
@@ -33,11 +33,13 @@ precision highp float;
 in vec2 p;
 in vec2 screen;
 uniform vec2 viewport;
+uniform float radius;
 uniform float density;
 uniform float focus;
 uniform float arcStrength;
 uniform float arcMix;
 uniform float material;
+uniform float arcPointBlend;
 uniform mat3 inverseView;
 uniform highp sampler3D field;
 out vec4 color;
@@ -69,41 +71,6 @@ vec3 deepSky() {
   return light;
 }
 
-float pixelGrain(vec2 v) {
-  vec3 a=fract(v.xyx*vec3(.11369,.13787,.10971));
-  a+=dot(a,a.yzx+19.19);
-  return fract((a.x+a.y)*a.z);
-}
-float cloudGrain(vec3 q) {
-  vec3 a=32.*q-.5;
-  vec3 d=fract(a);
-  return texture(field,(floor(a)+d*d*(3.-2.*d)+.5)/32.).r;
-}
-vec3 arcLight(float r,float h) {
-  vec2 u=p/max(r,.001);
-  float facing=dot(u,vec2(-.667,-.745));
-  float side=pow(max(0.,facing),6.);
-  float reverse=pow(max(0.,-facing),9.);
-  float glint=pow(max(0.,facing),23.);
-  float z=sqrt(max(0.,1.-dot(p,p)));
-  vec3 q=inverseView*vec3(p,z);
-  vec3 gold=vec3(1.,.66,.39), pearl=vec3(1.,.84,.68);
-  float c=.80*p.x-.60*p.y;
-  float dust=pixelGrain(gl_FragCoord.xy);
-  float haze=cloudGrain(q*.082+.25);
-  float flecks=texture(field,q*2.19*3.91+.17).r;
-  float edge=exp(-abs(h)*9.)*.22+exp(-abs(h)*23.)*.26+exp(-abs(h)*82.)*.12;
-  float key=pow(max(0.,dot(u,vec2(-.58,-.815))),9.);
-  float ratio=side*.22+.75*key+.20*reverse;
-  float band=h-.042+.017*sin(c*4.)+.013*(haze-.5);
-  float spark=pow(dust,10.)*(.68+3.21*pow(flecks,3.));
-  float light=exp(-abs(band)*40.)*(.42+spark+.29*haze)+exp(-abs(band)*13.)*(.055+spark*.61);
-  float fine=exp(-abs(band+.014)*128.)*.16*glint;
-  vec3 arc=(gold*.46+pearl*.54)*(ratio*(.18*edge+light)+fine);
-  float inside=smoothstep(-.003,.009,h);
-  return arc*arcStrength+vec3(.008,.010,.018)*(.2+.75*haze)*(.58+.34*z)*inside;
-}
-
 // 只在稀疏图上采样连续的地表纹理。与资产共用球坐标，光源固定在屏幕左上方。
 vec3 terrain(vec3 q, float depth) {
   vec3 v = q*.105+.4;
@@ -126,30 +93,45 @@ vec3 terrain(vec3 q, float depth) {
   float cool = (.5+.5*depth)*(3.+9.*shade)+(horizon*22.+14.*haze)*(1.-light);
   return max(vec3(0.),gold*vec3(1.,.66+.12*backlight,.43+.18*backlight)+cool*vec3(.58,.75,1.)-3.)/255.;
 }
-vec3 body(vec3 atmosphere, float key) {
+vec3 body() {
   const float k = ${lensCurve};
   float z = (sqrt((1.-k)*(1.-k)+4.*k*max(0.,1.-dot(p,p)))-(1.-k))/(2.*k);
   vec3 n = vec3(p*sqrt((1.+z)/(1.+k*z)),z);
   vec3 q = inverseView*n;
   float local = texture(field,.5+q*(.5-2./${fieldSize}.0)).g;
+  // 掠射处只让有起伏的纹理和局部点群接光，空隙处透出底色。
+  float incidence = dot(n.xy,vec2(-.64,-.768));
+  float grazing = (1.-smoothstep(.04,.57,z))*smoothstep(0.,.15,z);
+  float incident = pow(max(0.,incidence),6.) + .24*pow(max(0.,-incidence),8.);
+  vec3 arc = vec3(0.);
+  if (arcMix > 0. && grazing*incident > .001) {
+    float relief = texture(field,.5+q*.28).r;
+    float grain = texture(field,.5+q*1.45).r;
+    // 轮廓处球面压缩，抑制小于一个像素的高频细纹。
+    float detail = smoothstep(.4,1.1,radius*density*z/(3.*${fieldSize}.0));
+    float fleck = mix(.5,texture(field,.5+q*3.).r,detail);
+    float surface = smoothstep(.24,.86,.47*relief+.37*grain+.16*fleck);
+    float glint = smoothstep(.52,.88,.66*fleck+.34*grain);
+    float reflected = (.012+.08*material+.035*arcPointBlend+.34*local)*(.12+surface+1.8*glint*glint);
+    arc = vec3(1.,.78,.59)*arcStrength*incident*grazing*reflected*(1.-.48*focus);
+  }
+  if (arcMix == 1.) return arc;
   // 近景保留暗部层次，使用真实节点密度。
   float facing = max(0.,dot(n,vec3(-.61,-.67,.43)));
+  float key = max(0.,dot(p,vec2(-.61,-.792))/max(.001,length(p)));
   vec3 diffuse = vec3(.29,.34,.52)*(.018+.018*z) +
     vec3(1.,.73,.54)*(.015+.082*local)*(.23+.52*facing+.34*key*key);
-  vec3 sky = atmosphere + diffuse;
-  if (material > 0.) sky = mix(sky, terrain(q,z), material);
-  return sky;
+  if (material > 0.) diffuse = mix(diffuse, terrain(q,z), material);
+  return mix(.48*diffuse*smoothstep(.0,.18,z),arc,arcMix);
 }
 void main(){
-  float r = length(p);
-  float h = 1.0-r;
-  vec3 tint = arcMix > 0. && h > -.34 ? arcLight(r,h)*arcMix*(1.-.48*focus) : vec3(0.);
-  // 放大后让弧光逐步消退，仅留下低对比度的近景纹理，不重新点亮完整边缘。
-  if (arcMix < 1. && h > 0.) {
-    float light = max(0.,dot(p,vec2(-.61,-.792))/max(.001,r));
-    tint += body(vec3(0.),light)*(1.-arcMix)*.48*smoothstep(.0,.02,h);
+  float h = 1.-length(p);
+  vec3 tint;
+  if (h > 0.) {
+    tint = body();
+  } else {
+    tint = deepSky()*smoothstep(.0,.08,-h)*(.72+.28*(1.-arcMix))*(1.-.48*focus);
   }
-  if (h < 0.) tint += deepSky()*smoothstep(.0,.08,-h)*(.72+.28*(1.-arcMix))*(1.-.48*focus);
   color = vec4(tint*mix(1.,.66,focus),1.);
 }`;
 
@@ -165,6 +147,7 @@ uniform float density;
 uniform float spread;
 uniform float arcMix;
 uniform float arcPointBlend;
+uniform float arcStrength;
 uniform float sparse;
 uniform float dense;
 uniform float excess;
@@ -291,8 +274,16 @@ void main(){
     diffuseGlow=mix(diffuseGlow,mix(.52*glowEnergy,.23,interest),blend);
     extent=mix(extent,core+max(3.,2.3*core+28.*flare*flare+7.*glowEnergy),blend);
   }
-  // 密集图的点群已足以定义外形，抑制近边缘亮点的横向散射。
-  scatter*=1.-.83*openView;
+  // 让每个真实节点随转动进入或离开受光区。散射沿切线方向延展，亮芯留在节点上。
+  float incidence = dot(p,vec2(-.64,-.768));
+  float side = pow(max(0.,incidence),5.) + .27*pow(max(0.,-incidence),7.);
+  float grazing = smoothstep(-.29,.11,z)*(1.-smoothstep(.22,.58,z));
+  float rimLight = side*grazing*arcStrength*(1.-.43*dense)*(1.-.87*excess);
+  power *= 1.+openView*rimLight*(.53+.32*grain);
+  warmth = mix(warmth,.66,openView*rimLight);
+  scatter = mix(.59*scatter,p*rimLight*(.39+.52*exposure),openView);
+  extent = max(extent, core+(9.+18.*arcPointBlend)*sqrt(openView*rimLight));
+
   gl_Position = vec4((p*radius+vec2(0.,centerY-viewport.y*.5))*vec2(2.,-2.)/viewport,0.,1.);
   gl_PointSize = 2. * density * extent;
 }`;
@@ -331,7 +322,7 @@ void main(){
   float strength = length(scatter);
   if(strength>.025){
     float across = abs(dot(uv,scatter)/strength);
-    glow += strength*.28*exp(-across*1.95-d*.16);
+    glow += strength*(.29*exp(-across*.84-d*.14)+.085*exp(-d*.22));
   }
   vec3 halo = mix(vec3(1.,.74,.48),vec3(1.,.52,.19),warmth);
   vec3 radiance = (lit*point+(1.-lit)*glow*halo)*power;
@@ -362,9 +353,9 @@ export function createSky(gl) {
   function uniforms(program, names) {
     return Object.fromEntries(names.map(name => [name, gl.getUniformLocation(program, name)]));
   }
-  const shared = ['viewport','centerY','radius','focus','density','arcMix'];
-  const discInputs = uniforms(disc, [...shared,'inverseView','arcStrength','material']);
-  const starInputs = uniforms(stars, [...shared,'spread','sparse','largePoint','dense','excess','zoom','arcPointBlend']);
+  const shared = ['viewport','centerY','radius','focus','density','arcMix','arcStrength','arcPointBlend'];
+  const discInputs = uniforms(disc, [...shared,'inverseView','material']);
+  const starInputs = uniforms(stars, [...shared,'spread','sparse','largePoint','dense','excess','zoom']);
 
   function draw(packed, length, { width, height, centerY, radius, zoom, density, focus, count, style, dense, rotation }) {
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -376,13 +367,14 @@ export function createSky(gl) {
       gl.uniform1f(inputs.centerY,centerY);
       gl.uniform1f(inputs.radius,radius);
       gl.uniform1f(inputs.focus,focus);
+      gl.uniform1f(inputs.arcStrength,style.arcStrength*(p===disc ? .10 : .32));
+      gl.uniform1f(inputs.arcPointBlend,style.arcPointBlend);
       gl.uniform1f(inputs.arcMix,Math.max(0,1-.46*Math.max(0,zoom-1)));
     }
     use(disc, discInputs);
     gl.uniform1f(discInputs.density,density);
     // 行序旋转矩阵按列上传得到其逆，光源固定，纹理随节点旋转。
     gl.uniformMatrix3fv(discInputs.inverseView,false,rotation);
-    gl.uniform1f(discInputs.arcStrength,style.arcStrength);
     gl.uniform1f(discInputs.material,style.material);
     gl.drawArrays(gl.TRIANGLES,0,3);
     use(stars, starInputs);
@@ -393,7 +385,6 @@ export function createSky(gl) {
     gl.uniform1f(starInputs.dense,dense);
     gl.uniform1f(starInputs.excess,crowding(count,zoom,10000,50000));
     gl.uniform1f(starInputs.zoom,zoom);
-    gl.uniform1f(starInputs.arcPointBlend,style.arcPointBlend);
     if (!length) return;
     gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW,0,length*8);
     gl.drawArrays(gl.POINTS,0,length);
