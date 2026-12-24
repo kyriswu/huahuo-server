@@ -1,0 +1,205 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { migrate } from '../../src/db/migrate.js';
+import { poolFor } from '../../src/plugins/dependencies.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
+import { ContentAssetService, type AudioTranscriptionQueue } from '../../src/modules/content-assets/service.js';
+import { AssetTitleJobs, titleOutcomeUnknown } from '../../src/modules/content-assets/title-jobs.js';
+import { enqueueAssetTitle } from '../../src/modules/content-assets/title-generation.js';
+import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
+import { transaction } from '../../src/modules/identity/store.js';
+import { titleGenerationKind } from '../../src/modules/tasks/model.js';
+import { createTestTaskEngine } from '../support/task-engine.js';
+import { loadTestConfig } from '../sms-fixture.js';
+import { mockOssUploadConfig } from '../support/oss-upload.js';
+import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
+
+const url = process.env.TEST_DATABASE_MIGRATION_URL;
+if (!url || !/^huahuo_test_/u.test(new URL(url).pathname.slice(1))) throw new Error('ISOLATED_TEST_DB_REQUIRED');
+const migration = loadTestConfig('migrate',{DATABASE_URL:url});
+const config = loadTestConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',
+  DATABASE_URL:process.env.TEST_DATABASE_API_URL,APP_TOKEN_SECRET:'asset-title-test-secret-'.repeat(3),APP_PUBLIC_BASE_URL:'https://titles.test'});
+const root = poolFor(migration), pool = poolFor(config);
+const worker = poolFor({...config,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});
+const assets = new ContentAssetService(pool,config.appTokenSecret!);
+beforeAll(() => migrate(migration));
+afterAll(async () => { await Promise.all([root.end(),pool.end(),worker.end()]); });
+
+async function fixture() {
+  const userId = await insertFixtureUser(root), sessionId = randomUUID();
+  const bearer = await insertFixtureSession(root,userId,sessionId);
+  return {bearer,scope:{userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()}};
+}
+async function titleTasks(userId: string) {
+  return (await root.query<{id:string;state:string;error_code:string|null}>(
+    'SELECT id,state,error_code FROM tasks WHERE user_id=$1 AND kind=$2 ORDER BY created_at,id',[userId,titleGenerationKind])).rows;
+}
+function runner(request: typeof fetch = vi.fn(async () => Response.json({text:'新品上线安排'}))) {
+  const jobs = new AssetTitleJobs(worker,new AiTemplateAgentClient('https://model.invalid',request));
+  return {jobs,request,engine:createTestTaskEngine(worker,60_000,{title:jobs})};
+}
+async function run(userId: string, engine: ReturnType<typeof runner>['engine'], index = 0) {
+  const task = (await titleTasks(userId))[index]!;
+  const attempt = await engine.claim(task.id,randomUUID());
+  expect(attempt).not.toBeNull();
+  await engine.execute(attempt!);
+  return attempt!;
+}
+
+
+async function imageAsset(scope: Awaited<ReturnType<typeof fixture>>['scope'], title = '图片笔记') {
+  const resourceId = randomUUID(), imageConfig = mockOssUploadConfig(config);
+  const service = new ContentAssetService(pool,config.appTokenSecret!,imageConfig);
+  await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,'photo.png','image/png',100,$3,'v1','aliyun-oss',$4,'ready')`,
+    [resourceId,scope.userId,randomUUID(),imageConfig.storageAliyunOss!.bucket]);
+  const asset = await service.createContentAsset(scope,{sourceKind:'home_upload',assetKind:'image',title,
+    parts:{raw:`![图片](asset://${resourceId})`}},randomUUID());
+  const finish = () => transaction(worker,tx => service.saveImageInterpretation(tx,scope,
+    {assetId:asset.contentAssetId,rawRevision:asset.parts.raw!.partRevisionId,resourceIds:[resourceId]},['白板上的新品上线安排与分工。']));
+  return {asset,service,finish};
+}
+async function create(scope: Awaited<ReturnType<typeof fixture>>['scope']) {
+  const {asset,service,finish} = await imageAsset(scope);
+  await finish();
+  return service.getContentAsset(scope,asset.contentAssetId);
+}
+
+describe('default titles for interpreted pictures and recorder transcripts', () => {
+  it('does not add asset columns or permit missing titles', async () => {
+    expect((await root.query(`SELECT column_name FROM information_schema.columns WHERE table_name='content_assets'
+      AND column_name IN ('title_generation_context','title_generation_revision')`)).rows).toEqual([]);
+    const {scope} = await fixture(), asset = await create(scope);
+    await expect(root.query("UPDATE content_assets SET title='' WHERE content_asset_id=$1",[asset.contentAssetId])).rejects.toMatchObject({code:'23514'});
+  });
+  it('waits for interpretation, deduplicates and publishes only metadata', async () => {
+    const {scope} = await fixture(), {asset,service,finish} = await imageAsset(scope);
+    expect(await titleTasks(scope.userId)).toHaveLength(0);
+    await finish(); await finish();
+    const ready = await service.getContentAsset(scope,asset.contentAssetId);
+    expect(ready.title).toBe('图片笔记');
+    expect(await titleTasks(scope.userId)).toHaveLength(1);
+    const {engine,request} = runner(); await run(scope.userId,engine);
+    const saved = await service.getContentAsset(scope,asset.contentAssetId);
+    expect(saved.title).toBe('新品上线安排');
+    expect(saved.parts.raw!.partRevisionId).toBe(ready.parts.raw!.partRevisionId);
+    expect(saved.etag).not.toBe(ready.etag);
+    expect(request).toHaveBeenCalledTimes(1);
+    const other = await fixture();
+    await expect(service.getContentAsset(other.scope,asset.contentAssetId)).rejects.toMatchObject({statusCode:404});
+  });
+  it('completes without publishing a title when the Agent returns NO_TITLE', async () => {
+    const {scope} = await fixture(), {asset,service,finish} = await imageAsset(scope);
+    await finish();
+    const ready = await service.getContentAsset(scope,asset.contentAssetId);
+    const request = vi.fn<typeof fetch>(async () => Response.json({text:'  NO_TITLE\n'}));
+    await run(scope.userId,runner(request).engine);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(request.mock.calls[0]![1]?.body)).prompt).toContain('NO_TITLE');
+    expect(await titleTasks(scope.userId)).toEqual([
+      expect.objectContaining({state:'succeeded',error_code:null}),
+    ]);
+    const saved = await service.getContentAsset(scope,asset.contentAssetId);
+    expect(saved.title).toBe(ready.title);
+    expect(saved.etag).toBe(ready.etag);
+  });
+  it.each(['before-interpretation','queued','queued-rename-back','running','rename-back','delete','restore','edit-body'] as const)('protects %s changes', async action => {
+    const {scope} = await fixture(), {asset,service,finish} = await imageAsset(scope);
+    if (action === 'before-interpretation') {
+      await service.updateContentAsset(scope,asset.contentAssetId,{title:'我的照片'},asset.etag,randomUUID());
+      await finish(); expect(await titleTasks(scope.userId)).toHaveLength(0); return;
+    }
+    await finish();
+    const ready = await service.getContentAsset(scope,asset.contentAssetId);
+    const edit = async () => {
+      if (action === 'delete' || action === 'restore') {
+        await service.deleteContentAsset(scope,asset.contentAssetId,ready.etag,randomUUID());
+        if (action === 'restore') {
+          const deleted = await service.getContentAsset(scope,asset.contentAssetId);
+          await service.deleteContentAsset(scope,asset.contentAssetId,deleted.etag,randomUUID(),true);
+        }
+      } else {
+        const changed = await service.updateContentAsset(scope,asset.contentAssetId,
+          action === 'edit-body' ? {parts:{raw:'用户修改后的内容'}} : {title:'我的照片'},ready.etag,randomUUID());
+        if (action === 'rename-back' || action === 'queued-rename-back') await service.updateContentAsset(scope,asset.contentAssetId,{title:'图片笔记'},changed.etag,randomUUID());
+      }
+    };
+    if (action === 'queued' || action === 'queued-rename-back') await edit();
+    const request = vi.fn(async () => {if (action !== 'queued' && action !== 'queued-rename-back') await edit(); return Response.json({text:'不能覆盖的标题'});});
+    await run(scope.userId,runner(request).engine);
+    const saved = (await root.query('SELECT title FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0];
+    expect(saved.title).not.toBe('不能覆盖的标题');
+    if (action === 'queued' || action === 'queued-rename-back') expect(request).not.toHaveBeenCalled();
+  });
+  it('keeps a custom image title and does not title other asset kinds', async () => {
+    const {scope} = await fixture(), image = await imageAsset(scope,'旅行见闻'); await image.finish();
+    for (const assetKind of ['creative','file','link'] as const)
+      await assets.createContentAsset(scope,{title:'图片笔记',assetKind,sourceKind:'home_upload',parts:{raw:'完整正文'}},randomUUID());
+    expect(await titleTasks(scope.userId)).toHaveLength(0);
+  });
+  it.each(['recorder','custom','ordinary','empty','no-session'] as const)('handles %s transcription', async mode => {
+    const {scope} = await fixture(), resourceId = randomUUID(), filename = '20261223_103000.m4a';
+    await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
+      VALUES($1,$2,$3,'audio/mp4',100,$4,'v1','local','ready')`,[resourceId,scope.userId,filename,randomUUID()]);
+    const enqueue = vi.fn<AudioTranscriptionQueue['enqueue']>().mockResolvedValue(undefined);
+    const service = new ContentAssetService(pool,config.appTokenSecret!,undefined,undefined,undefined,{enqueue});
+    const title = mode === 'custom' ? '用户会议名称' : filename;
+    const asset = await service.createContentAsset(scope,{title,sourceKind:'home_upload',assetKind:'audio',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]},randomUUID());
+    // The archive endpoint is covered by storage.test; seed its persisted source here.
+    if (mode !== 'ordinary') await root.query("UPDATE content_assets SET source_kind='recorder_card' WHERE content_asset_id=$1",[asset.contentAssetId]);
+    expect(await titleTasks(scope.userId)).toHaveLength(0);
+    await transaction(worker,tx => service.finishAudioTranscription(tx,mode === 'no-session' ? {userId:scope.userId,traceId:scope.traceId} : scope,
+      {...enqueue.mock.calls[0]![2],text:mode === 'empty' ? null : '本次会议讨论新品上线安排'}));
+    if (mode === 'recorder') {
+      expect(await titleTasks(scope.userId)).toHaveLength(1); await run(scope.userId,runner().engine);
+      expect((await root.query('SELECT title FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].title).toBe('新品上线安排');
+      expect((await root.query('SELECT file_name FROM resources WHERE resource_id=$1',[resourceId])).rows[0].file_name).toBe(filename);
+    } else expect(await titleTasks(scope.userId)).toHaveLength(0);
+  });
+  it('deduplicates callback scheduling', async () => {
+    const {scope} = await fixture(), asset = await create(scope);
+    await transaction(worker,async tx => {
+      await tx.query('SELECT 1 FROM content_assets WHERE content_asset_id=$1 FOR UPDATE',[asset.contentAssetId]);
+      await enqueueAssetTitle(tx,scope,asset.contentAssetId);
+    });
+    expect(await titleTasks(scope.userId)).toHaveLength(1);
+  });
+  it('retries an explicitly rejected request but rejects invalid titles without modifying the asset', async () => {
+    const {scope} = await fixture(), asset = await create(scope);
+    const model = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('',{status:429}))
+      .mockResolvedValueOnce(Response.json({text:'第一行\n第二行'}));
+    const {engine} = runner(model), task = (await titleTasks(scope.userId))[0]!;
+    const first = (await engine.claim(task.id,randomUUID()))!;
+    await expect(engine.execute(first)).rejects.toMatchObject({code:'ASSET_TITLE_PROVIDER_REJECTED',retryable:true});
+    await engine.fail(first,'ASSET_TITLE_PROVIDER_REJECTED',true);
+    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[task.id]);
+    const second = (await engine.claim(task.id,randomUUID()))!;
+    await expect(engine.execute(second)).rejects.toMatchObject({code:'ASSET_TITLE_RESPONSE_INVALID'});
+    await engine.fail(second,'ASSET_TITLE_RESPONSE_INVALID',false);
+    expect((await titleTasks(scope.userId))[0]).toMatchObject({state:'failed',error_code:'ASSET_TITLE_RESPONSE_INVALID'});
+    expect((await assets.getContentAsset(scope,asset.contentAssetId)).title).toBe('图片笔记');
+    expect(model).toHaveBeenCalledTimes(2);
+  });
+
+  it('terminates an uncertain provider call without duplicate dispatch or blocking content', async () => {
+    const {scope} = await fixture(), asset = await create(scope);
+    const model = vi.fn(async () => { throw new Error('connection lost'); });
+    const {engine} = runner(model), task = (await titleTasks(scope.userId))[0]!;
+    const attempt = (await engine.claim(task.id,randomUUID()))!;
+    await expect(engine.execute(attempt)).rejects.toMatchObject({code:titleOutcomeUnknown});
+    await engine.fail(attempt,titleOutcomeUnknown,false);
+    expect((await titleTasks(scope.userId))[0]).toMatchObject({state:'failed',error_code:titleOutcomeUnknown});
+    expect((await assets.getContentAsset(scope,asset.contentAssetId)).contentStatus).toBe('ready');
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a crashed dispatch without another AI call', async () => {
+    const {scope} = await fixture(); await create(scope);
+    const {engine} = runner(), task = (await titleTasks(scope.userId))[0]!;
+    await engine.claim(task.id,randomUUID());
+    await root.query("UPDATE tasks SET external_state='unknown',lease_until=now()-interval '1 minute' WHERE id=$1",[task.id]);
+    const scheduler = createTaskScheduler(worker,{publish:async () => {}});
+    await scheduler.recover();
+    expect((await titleTasks(scope.userId))[0]).toMatchObject({state:'failed',error_code:titleOutcomeUnknown});
+  });
+});

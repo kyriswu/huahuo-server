@@ -1,3 +1,7 @@
+## 图片与录音卡默认标题
+
+只读核对 App 535fcb2：图片上传发送“图片笔记”，录音卡归档发送原文件名。后端在各自内容处理完成后生成标题，App 沿用现有非空请求，无需省略标题。本次未修改 App。[源码依据](acceptance/content-asset-titles.md#app-与调用图证据)
+
 ## 聊天回复沉淀
 
 本地 App 缺少聊天实现，已只读核对远端 `13333cd3`。保存按钮需要传递 HuoX 的 `chatSource`，历史按钮读取 `assetSave`。[App 调用与源码](acceptance/chat-history-management.md#app-接入)

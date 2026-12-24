@@ -1,3 +1,4 @@
+import { recoverTitleDispatch } from '../modules/content-assets/title-jobs.js';
 import type pg from 'pg';
 import { finalizeBusinessFailureTx } from '../modules/tasks/business-finalization.js';
 import { failInsightAttempt } from '../modules/content-assets/insight-jobs.js';
@@ -6,7 +7,7 @@ import { funAsrContinuationSql, funAsrRecoverySql, resumesFunAsr } from '../modu
 import { expiredParserIntentSql, hasBoundParserWork, parserContinuationSql, parserRequestId, usesParserCallbacks } from '../modules/ingestion/parser-task-continuation.js';
 import { hasNodeStartup, nodeStartContinuationSql, resumesNodeStart } from '../modules/processing-nodes/task-continuation.js';
 import { releasedLeaseSql, type SchedulerDeliveryPolicy, type WorkerDeliveryPolicy } from '../modules/tasks/delivery-policy.js';
-import { funAsrTaskKind, insightKind, isFunAsrTask } from '../modules/tasks/model.js';
+import { funAsrTaskKind, insightKind, isFunAsrTask, titleGenerationKind } from '../modules/tasks/model.js';
 import { TaskScheduler, type TaskPublisher } from '../modules/tasks/scheduler.js';
 import { enrollmentKind } from '../modules/voiceprint/model.js';
 import { expiredVoiceprint, voiceprintBacklog } from '../modules/voiceprint/task-dispatch.js';
@@ -32,6 +33,10 @@ const schedulerDeliveryPolicy: SchedulerDeliveryPolicy = {
   continuations: { waiting, cancelled: `(${funAsrContinuationSql} OR (${expiredParserIntentSql})) AND ${releasedLeaseSql}` },
   recoverable: funAsrRecoverySql,
   async recover(tx, task) {
+    if (task.kind === titleGenerationKind && task.external_state !== 'none') {
+      await recoverTitleDispatch(tx,task);
+      return 'handled';
+    }
     if (task.kind === insightKind && task.state === 'running') {
       await failInsightAttempt(tx, task, 'TASK_LEASE_LOST', true, true);
       return 'handled';

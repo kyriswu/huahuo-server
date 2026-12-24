@@ -17,6 +17,10 @@
 - 通用上传完成后交付可供业务认领的 `resourceId`。资产可引用录音、PDF 或其他原文件。 [上传与资源](runbooks/user-storage-layout.md)
 - `/api/v1/rag/ingestions` 和 `/api/v1/text-ingestions` 当前分别保存独立的文件解析记录和文本导入记录，用于各自的状态与检索。形成可管理的资产时，由业务调用资产写入入口。 [文件入库](runbooks/rag-url-ingestion.md) · [文本入库](runbooks/text-ingestion.md)
 
+## 图片与录音卡默认标题
+
+图片解读完成后，标题仍为“图片笔记”的资产可异步生成标题；录音卡转写完成后，标题仍等于原文件名的资产可按转写命名。自定义标题保留，生成失败保留原标题，原文件名不变。排队或生成期间资产版本变化会使旧结果失效。其他入口不参与，创建仍使用原有非空标题规则。当前未部署。[验收记录](acceptance/content-asset-titles.md)
+
 ## 统一资产详情
 
 列表返回 `assetKind`、`contentStatus` 和短预览。打开资产时，`GET /api/v1/content-assets/{contentAssetId}` 在一次响应里返回最新 `contentStatus` 和 `content`。素材处理中返回 `200` 和 `content: null`，完成后重新读取同一路径即可取得内容。处理失败也沿用详情的 `200` 响应和 `failed` 状态。

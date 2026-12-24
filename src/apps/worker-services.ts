@@ -1,3 +1,4 @@
+import { AssetTitleJobs } from '../modules/content-assets/title-jobs.js';
 import { worldHandler } from '../modules/external-world/runtime.js';
 import type { WorldAckCapacity } from '../modules/external-world/capacity.js';
 import { UnrecoverableError } from 'bullmq';
@@ -84,7 +85,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const textIngestion = new TextIngestionJobs(pool,config,{},storage);
   const binding = (services.bind ?? bindWorkerTasks)(pool,{
     storage:new StorageJobs(pool,storage,config),rag,contentAssetIndex:new ContentAssetIndexJobs(pool,config),
-    textIngestion,node,asr,outline,links,video,fileExtraction,voiceprints:voiceprints?.jobs,
+    textIngestion,node,asr,outline,title:new AssetTitleJobs(pool,agent,config),links,video,fileExtraction,voiceprints:voiceprints?.jobs,
     positioning:new PositioningJobs(pool,agent),chat,chatAttachments,
   });
   const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,
