@@ -24,7 +24,7 @@ export interface WorldMaterial {
 export type Row = Record<string, unknown>;
 export type Card = Omit<WorldItem, 'platform'>;
 export interface SearchInput {
-  platform:Platform; tagId:string; path:string[]; page:number; offset:number; limit:number; cursor?:string;
+  platform:Platform; tagId:string; keyword:string; page:number; offset:number; limit:number; cursor?:string;
 }
 export interface SearchResult {
   items:Card[]; hasMore:boolean; cursor?:string; rawCount?:number;

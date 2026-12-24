@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTikHubAdapter } from '../../src/integrations/collection/tikhub.js';
 import { WorldProviderError } from '../../src/integrations/collection/types.js';
 
-const first = {tagId:'example',path:['运动','球类','网球'],page:1,offset:0,limit:2};
+const first = {tagId:'example',keyword:'球类',page:1,offset:0,limit:2};
 const dy = {...first,platform:'douyin'} as const;
 const xhs = {...first,platform:'xiaohongshu'} as const;
 const id = '7372484719365098803';
@@ -43,7 +43,7 @@ describe('TikHub collection adapter using synthetic vendor responses',()=>{
     expect(init().method).toBe('POST');
     expect(new Headers(init().headers).get('authorization')).toBe('Bearer fixture');
     expect(new Headers(init().headers).get('content-type')).toBe('application/json');
-    const params = {keyword:'网球',sort_type:'2',publish_time:'0',filter_duration:'0',content_type:'1'};
+    const params = {keyword:'球类',sort_type:'2',publish_time:'0',filter_duration:'0',content_type:'1'};
     expect(JSON.parse(String(init().body))).toEqual({...params,cursor:0,search_id:'',backtrace:''});
     expect(JSON.parse(page.cursor!)).toEqual(next);
     const last = await adapter.search!({...dy,page:2,cursor:page.cursor},context);
@@ -74,7 +74,7 @@ describe('TikHub collection adapter using synthetic vendor responses',()=>{
     const start = await adapter.search!(xhs,context);
     expect(start.items).toEqual([{platformItemId:noteId,sourceUrl:'https://www.xiaohongshu.com/explore/'+noteId}]);
     expect(url().pathname).toBe('/api/v1/xiaohongshu/app_v2/search_notes');
-    const params = {keyword:'网球',sort_type:'time_descending'};
+    const params = {keyword:'球类',sort_type:'time_descending'};
     expect(Object.fromEntries(url().searchParams)).toEqual({...params,page:'1'});
     const second = await adapter.search!({...xhs,page:2,cursor:start.cursor},context);
     expect(second.cursor).toBe(start.cursor);

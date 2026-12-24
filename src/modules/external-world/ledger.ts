@@ -3,16 +3,20 @@ import { currentApplicationMetrics, observeTaskMetrics } from '../../plugins/met
 import type pg from 'pg';
 import { transaction } from '../identity/store.js';
 import type { Platform } from '../collection-config/plan.js';
-import type { WorldArticle } from '../../integrations/search-index/world.js';
+import { maxRemoteRounds, type Action, type CleanupPlan, type IndexPlan, type SavePlan } from './ingest-plan.js';
 import { ensure, maxArticleId, validId } from './material.js';
 import { WorldProviderError } from './provider.js';
 
-export type SavePlan = {stage:'save'; head: WorldArticle; expected: string | null; hashes: string[]; switching?:boolean};
-export type IndexPlan = {stage:'index'; input:string; spec:string; previous:number; build:number; first:number; count:number; switching?:boolean};
-export type CleanupPlan = {stage:'cleanup'; previous:number; current:number};
-export type Plan = SavePlan | IndexPlan | CleanupPlan;
-type Action = 'fetch'|'save'|'index'|'idle'|'reconcile'|'repair'|'blocked'|'revoke';
 type Event = 'article_collected'|'content_ready'|'withdrawn';
+// A retry, a publication and a withdrawal have different legal receipts.
+// In particular, only a completed rebuild can schedule retirement.
+type Completion =
+  | [action:'idle',hash:string]
+  | [action:'idle',hash:string,events:['article_collected']]
+  | [action:'fetch',hash:string,events:['article_collected'],delayMs:number]
+  | [action:'index'|'idle',hash:string,events:['article_collected','content_ready']]
+  | [action:'blocked',hash:string|null,events:['withdrawn']]
+  | [action:'reconcile',hash:string,events:[],delayMs:number,plan:CleanupPlan];
 interface Item {
   article_id:string;
   platform:Platform;
@@ -26,7 +30,7 @@ interface Item {
   attempts:number;
   input_hash:string|null;
   revoked_at:Date|null;
-  pending_plan: Plan|{remote_rounds:number;stage?:never}|null;
+  pending_plan: unknown;
 }
 
 export async function claim(pool: pg.Pool, id: number) {
@@ -57,25 +61,32 @@ export async function reserve(tx: pg.PoolClient, key:'block'|'chunk'|'change'|'b
 export class Lease {
   readonly id: number;
   private readonly controller = new AbortController();
-  private remoteStarted = false;
+  private remoteStart?:Promise<void>;
+  private remoteRound = 0;
   readonly signal = this.controller.signal;
   constructor(readonly pool:pg.Pool, readonly item:Item) { this.id = Number(item.article_id); }
 
   // Debit before any paid work. Independent of failure backoff: an expired lease
   // or a crash after a successful HTTP request also uses one acquisition round.
-  async beginRemoteRound() {
-    if (this.remoteStarted) return;
+  get remoteBudgetSpent() { return this.remoteRound===maxRemoteRounds; }
+
+  beginRemoteRound() {
+    return this.remoteStart ??= this.debitRound();
+  }
+
+  private async debitRound() {
     this.signal.throwIfAborted();
-    const result = await this.pool.query(`UPDATE world_ingest_items SET
+    const result = await this.pool.query<{round:number}>(`UPDATE world_ingest_items SET
         pending_plan=jsonb_set(coalesce(pending_plan,'{}'::jsonb),'{remote_rounds}',
           to_jsonb(coalesce((pending_plan->>'remote_rounds')::integer,0)+1))
       WHERE article_id=$1 AND lease_token=$2 AND lease_until>clock_timestamp() AND revoked_at IS NULL
-        AND coalesce((pending_plan->>'remote_rounds')::integer,0)<5`,[this.id,this.item.lease_token]);
+        AND coalesce((pending_plan->>'remote_rounds')::integer,0)<$3
+      RETURNING (pending_plan->>'remote_rounds')::integer AS round`,[this.id,this.item.lease_token,maxRemoteRounds]);
     if (!result.rowCount) {
       await this.renew();
       throw new WorldProviderError('WORLD_REMOTE_ROUND_LIMIT',true);
     }
-    this.remoteStarted = true;
+    this.remoteRound = result.rows[0]!.round;
   }
 
   async renew() {
@@ -138,7 +149,8 @@ export class Lease {
     } finally { client.off('error',lost); client.release(discard); }
   }
 
-  async finish(action:Action, hash:string|null, events:Event[]=[], delayMs=0, plan:Plan|null=null) {
+  async finish(...completion:Completion) {
+    const [action,hash,events=[],delayMs=0,plan=null]=completion;
     const added = await transaction(this.pool, async tx => {
       await this.check(tx);
       let missing:Event[]=[];
@@ -193,7 +205,7 @@ export async function requestRebuild(pool:pg.Pool, articleId:number) {
   return result.rowCount === 1;
 }
 
-export async function worldChanges(pool:pg.Pool, after:string, limit=100) {
+export async function worldChanges(pool:pg.Pool | pg.PoolClient, after:string, limit=100) {
   ensure(/^(0|[1-9]\d{0,15})$/.test(after) && Number.isSafeInteger(Number(after)) && validId(limit,500));
   const changes = await pool.query<{cursor_id:string; article_id:string; event_kind:Event; input_hash:string|null}>(
     'SELECT cursor_id,article_id,event_kind,input_hash FROM world_changes WHERE cursor_id>$1 ORDER BY cursor_id LIMIT $2',

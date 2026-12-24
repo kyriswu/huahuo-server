@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { splitText } from '../../src/lib/document-processing/chunker.js';
 import { digest } from '../../src/lib/crypto.js';
 import type { WorldArticle } from '../../src/integrations/search-index/world.js';
-import { buildChunks, indexSpec, manifest, restore, splitMaterial, worldTerms } from '../../src/modules/external-world/material.js';
+import { buildChunks, indexSpec, inputHash, manifest, restore, splitMaterial, WorldConflict, worldTerms } from '../../src/modules/external-world/material.js';
 import type { WorldMaterial } from '../../src/modules/external-world/provider.js';
 import { planFileContent } from '../../src/modules/file-documents/content.js';
 
@@ -18,6 +18,16 @@ const header:WorldArticle = {
 };
 
 describe('world immutable material and derived index',()=>{
+  it.each([{parts_json:'['},{parts_json:'[null]'},{topics_json:'{'}])('classifies corrupt metadata %j as a permanent conflict',bad=>{
+    const parts=splitMaterial(17,material('原文')).map(s=>s.info);
+    expect(()=>manifest({...header,parts_json:JSON.stringify(parts),...bad})).toThrow(WorldConflict);
+  });
+
+  it('rejects an unsafe block range even with a matching input hash',()=>{
+    const parts=splitMaterial(17,material('甲'.repeat(4097)),Number.MAX_SAFE_INTEGER).map(s=>s.info);
+    expect(()=>manifest({...header,parts_json:JSON.stringify(parts),input_hash:inputHash(header,parts)})).toThrow(WorldConflict);
+  });
+
   it.each([
     {
       name: 'Unicode overlap and a fragment spanning two source blocks',

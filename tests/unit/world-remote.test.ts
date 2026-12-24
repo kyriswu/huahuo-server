@@ -13,7 +13,7 @@ const aid = '117822780939669', bvid = 'BV1L7SFzvEvh';
 const bili:WorldItem = {platform:'bilibili',platformItemId:aid,sourceUrl:'https://www.bilibili.com/video/av'+aid};
 const aweme = '7591234567890123456';
 const dy:WorldItem = {platform:'douyin',platformItemId:aweme,sourceUrl:'https://www.douyin.com/video/'+aweme};
-const first = {platform:dy.platform,page:1,offset:0,limit:1,path:['体育','球类','网球'],tagId:'local'};
+const first = {platform:dy.platform,page:1,offset:0,limit:1,keyword:'球类',tagId:'local'};
 const tik = <T>(data:T)=>({code:200,data:{code:0,data}});
 const manifest = tik({
   arc:{aid,bvid,title:'网球',owner:{name:'教练'},pubdate:1790000000,rights:{pay:0},state:0,videos:2},
@@ -185,6 +185,14 @@ describe('external world remote provider with simulated vendors, cache, audio an
     });
     await expect(read()).rejects.toMatchObject({code:'WORLD_SOURCE_PAUSED'});
     expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s','transcriptions']);
+  });
+
+  it('does not start a cached download after the remote round limit',async()=>{
+    const {list,read,steps,begin} = fixture(dy,search);
+    await list();
+    begin.mockRejectedValueOnce(new WorldProviderError('WORLD_REMOTE_ROUND_LIMIT',true));
+    await expect(read()).rejects.toThrow('WORLD_REMOTE_ROUND_LIMIT');
+    expect(steps).toEqual(['v4']);
   });
 
   it('does not download a cached search video after the topic is paused',async()=>{

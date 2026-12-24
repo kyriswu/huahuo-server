@@ -27,7 +27,7 @@ async function snapshot(tx: pg.PoolClient): Promise<Settings> {
     children.set(tag.parentId, list);
   }
   const topics = (children.get(null) ?? []).flatMap(root => (children.get(root.id) ?? [])
-    .flatMap(parent => (children.get(parent.id) ?? []).map(({id, path, available}) => ({id, path, available}))));
+    .map(({id, path, available}) => ({id, path, available})));
   const config = (await tx.query<ConfigRow>(
     'SELECT enabled, daily_minutes, platforms FROM collection_config WHERE singleton')).rows[0];
   if (!config) throw new DomainError(503, 'COLLECTION_CONFIG_UNAVAILABLE');

@@ -17,15 +17,13 @@ export function TopicSelection({platform, topics, editable, update}: Props) {
   const compact = !Grid.useBreakpoint().sm;
   const [query, search] = useState('');
   const [category, setCategory] = useState<string>();
-  const [parent, setParent] = useState<string>();
   const [filter, setFilter] = useState('all');
   const [batch, setBatch] = useState<Batch>();
   const [amount, setAmount] = useState<number | null>(null);
   const selected = new Map(platform.topics.map(t => [t.tagId, t.count]));
   const needle = query.trim().toLowerCase();
   const categories = [...new Set(topics.map(t => t.path[0]!))];
-  const parents = [...new Set(topics.filter(t => !category || t.path[0] === category).map(t => t.path[1]!))];
-  const filtered = topics.filter(t => (!category || t.path[0] === category) && (!parent || t.path[1] === parent)
+  const filtered = topics.filter(t => (!category || t.path[0] === category)
     && t.path.some(name => name.toLowerCase().includes(needle))
     && (filter === 'all' || (filter === 'selected' && selected.has(t.id)) ||
       (filter === 'custom' && selected.get(t.id) != null) || (filter === 'paused' && !t.available && selected.has(t.id))));
@@ -61,8 +59,8 @@ export function TopicSelection({platform, topics, editable, update}: Props) {
     width: 48, align: 'center', render: (_,t) => <Checkbox aria-label={'选择' + t.path.join('/')}
       disabled={!editable || (!t.available && !selected.has(t.id))} checked={selected.has(t.id)}
       onChange={event => apply([t.id], event.target.checked ? 'add' : 'remove')} />},
-    {title: '三级主题', render: (_, t) => <div className="collection-topic">
-      <strong>{t.path[2]}</strong><small>{t.path[0]} / {t.path[1]}</small>
+    {title: '二级主题', render: (_, t) => <div className="collection-topic">
+      <strong>{t.path[1]}</strong><small>{t.path[0]}</small>
       {compact && source(t)}
     </div>},
     {title: '每轮数量', width: compact ? 110 : 130, render: (_, t) => {
@@ -76,12 +74,10 @@ export function TopicSelection({platform, topics, editable, update}: Props) {
   ];
   return <>
     <div className="collection-filters">
-      <Input allowClear prefix={<Icon name="search" />} placeholder="搜索三级主题或上级标签" aria-label="搜索主题"
+      <Input allowClear prefix={<Icon name="search" />} placeholder="搜索二级主题或上级标签" aria-label="搜索主题"
         value={query} onChange={e => search(e.target.value)} />
       <Select allowClear placeholder="全部一级" aria-label="一级分类" value={category}
-        onChange={value => {setCategory(value); setParent(undefined);}} options={categories.map(value => ({value,label:value}))} />
-      <Select allowClear showSearch placeholder="全部二级" aria-label="二级分类" value={parent}
-        onChange={setParent} options={parents.map(value => ({value,label:value}))} />
+        onChange={setCategory} options={categories.map(value => ({value,label:value}))} />
       <Select aria-label="主题范围" value={filter} onChange={setFilter} options={[
         {value:'all',label:'全部主题'}, {value:'selected',label:'已选择'}, {value:'custom',label:'自定义数量'}, {value:'paused',label:'已选且停用'},
       ]} />
@@ -96,10 +92,10 @@ export function TopicSelection({platform, topics, editable, update}: Props) {
       </Space>}
     </div>
     <Table rowKey="id" size="small" columns={columns} dataSource={filtered}
-      key={JSON.stringify([needle,category,parent,filter])}
+      key={JSON.stringify([needle,category,filter])}
       pagination={{defaultPageSize: 20, hideOnSinglePage:true, showSizeChanger:false, showLessItems:true}}
       locale={{emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description={topics.length ? '没有符合条件的主题' : '请先在系统标签中添加三级主题'} />}} />
+        description={topics.length ? '没有符合条件的主题' : '请先在系统标签中添加二级主题'} />}} />
     {batch && <Modal open title={bulkLabel} onCancel={() => setBatch(undefined)} cancelText="取消" okText="确认"
       onOk={confirm} okButtonProps={{disabled: batch === 'set' && amount === null}}>
       <p className="collection-confirm">本次操作影响当前平台筛选结果中已选的 {batchCount} 个主题，包含其他分页。

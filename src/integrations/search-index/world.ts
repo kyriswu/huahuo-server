@@ -37,6 +37,7 @@ const chunkInput = Type.Object({
   ...chunk.properties, title_terms: text, topic_terms: text, heading_terms: text, body_terms: text,
 }, { additionalProperties: false });
 
+export { article as worldArticleSchema };
 export type WorldArticle = Static<typeof article>;
 export type WorldBlock = Static<typeof block>;
 export type WorldChunk = Static<typeof chunk>;

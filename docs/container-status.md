@@ -1,3 +1,7 @@
+## P11 按二级主题采集
+
+隔离副本完成 PG 0080 到 0081 升级、Redis 和 Manticore 验证。无新增容器或环境变量。已回收本轮临时容器，未操作共享环境。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
 ## 腾讯云实时 ASR 凭证配置（2026-12-23）
 
 沿用现有运行角色，只给 API 注入四项 `TENCENT_ASR_*` 配置，默认关闭，无新容器或迁移。临时测试 PostgreSQL/Redis 已清理；测试版本 `b582fd84` 已成功发布，仅 API 镜像更新，其他四个服务保持原镜像，五个 Deployment 均 1/1 就绪，公网健康通过。[验收记录](acceptance/tencent-realtime-speech.md)

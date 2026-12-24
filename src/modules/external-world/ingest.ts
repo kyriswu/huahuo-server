@@ -1,8 +1,9 @@
 import type pg from 'pg';
 import type { WorldArticle, WorldBlock, WorldChunk, WorldStore } from '../../integrations/search-index/world.js';
 import { canonical } from '../../lib/crypto.js';
-import { claim, reserve, type IndexPlan, type Lease, type SavePlan } from './ledger.js';
-import { buildChunks, ensure, ids, indexSpec, inputHash, manifest, splitMaterial, WorldConflict } from './material.js';
+import { claim, reserve, type Lease } from './ledger.js';
+import { operation, type IndexPlan, type SavePlan } from './ingest-plan.js';
+import { buildChunks, ensure, ids, indexSpec, inputHash, manifest, restoreSources, sourceIds, splitMaterial, WorldConflict } from './material.js';
 import { type WorldProvider, WorldProviderError } from './provider.js';
 import { mayFetchWorldDetail } from './discovery.js';
 import { directory, readSources } from './read.js';
@@ -11,7 +12,7 @@ type DetailProvider = Pick<WorldProvider,'detail'|'remote'>;
 
 async function current(store:WorldStore, lease:Lease) {
   const {head,withdrawn} = await directory(store,lease.id,lease.signal);
-  ensure(!withdrawn && (!head || (head.platform===lease.item.platform &&
+  ensure(!withdrawn && (!head || (head.platform===lease.item.platform && head.source_url===lease.item.source_url &&
     head.platform_item_id===lease.item.platform_item_id && head.access_mode==='public')), 'WORLD_DIRECTORY_CONFLICT');
   return head;
 }
@@ -27,11 +28,12 @@ async function detail(lease:Lease, provider?:DetailProvider) {
   return material;
 }
 
-async function publish(lease:Lease, store:WorldStore, next:WorldArticle, expected:string|null, build:number) {
+async function publish(lease:Lease, store:WorldStore, next:WorldArticle, matchesBase:(head?:WorldArticle)=>boolean) {
+  const intended=canonical(next);
   await lease.serialized(async client => {
     const head = await current(store,lease);
-    if (canonical(head ?? null)===canonical(next)) return;
-    ensure((head?.input_hash ?? null)===expected && (head?.active_build_id ?? 0)===build,'WORLD_STALE_HEAD');
+    if (canonical(head ?? null)===intended) return;
+    ensure(matchesBase(head),'WORLD_STALE_HEAD');
     // Never issue another REPLACE while an earlier request might still arrive.
     // On lost ACK the next attempt can confirm the exact intended head above.
     const marked = await client.query(`UPDATE world_ingest_items SET
@@ -41,7 +43,7 @@ async function publish(lease:Lease, store:WorldStore, next:WorldArticle, expecte
       [lease.id,lease.item.lease_token]);
     if (!marked.rowCount) throw new Error('WORLD_HEAD_UNCONFIRMED');
     await store.replaceArticle(next,lease.signal);
-    if (canonical(await current(store,lease) ?? null)!==canonical(next)) throw new Error('WORLD_HEAD_UNCONFIRMED');
+    if (canonical(await current(store,lease) ?? null)!==intended) throw new Error('WORLD_HEAD_UNCONFIRMED');
   });
 }
 
@@ -70,20 +72,23 @@ async function fetchAndSave(lease:Lease, store:WorldStore, provider?:DetailProvi
       last_seen_ms:item.last_seen_at.getTime(), collected_ms:head?.collected_ms ?? Date.now(),
       material_state:parts.length ? 'complete':'metadata_only', parts_json:JSON.stringify(parts),
       input_hash:inputHash(fields,parts), active_build_id:0, index_spec:'', access_mode:'public',withdrawn_ms:0 };
-    return {stage:'save',head:next,expected:head?.input_hash ?? null,hashes:blocks.map(b=>b.block_hash)};
+    return {stage:'save',head:next,expected:head?.input_hash ?? null,hashes:blocks.map(b=>b.block_hash),
+      metadataFinal:!!provider?.remote};
   });
   await save(lease,store,plan,provider,blocks);
 }
 
 async function save(lease:Lease, store:WorldStore, plan:SavePlan, provider?:DetailProvider, fresh?:WorldBlock[]) {
   const head = plan.head;
-  ensure(head.article_id===lease.id && head.platform_item_id===lease.item.platform_item_id &&
-    head.platform===lease.item.platform && head.access_mode==='public' && !head.active_build_id);
+  ensure(head.article_id===lease.id && head.id===2*lease.id && head.record_kind==='head' && head.withdrawn_ms===0 &&
+    head.platform_item_id===lease.item.platform_item_id && head.source_url===lease.item.source_url &&
+    head.platform===lease.item.platform && head.access_mode==='public' && !head.active_build_id && !head.index_spec);
   const parts = manifest(head);
-  const range = parts.flatMap(part=>ids(part.first_block_id,part.block_count));
+  const range = sourceIds(parts);
   ensure(range.length===plan.hashes.length);
   if (range.length) {
-    const existing = new Map((await store.readBlocks(range,lease.signal)).map(block=>[block.id,block]));
+    let rows = await store.readBlocks(range,lease.signal);
+    const existing = new Map(rows.map(block=>[block.id,block]));
     for (const [i,id] of range.entries()) {
       const block = existing.get(id);
       if (block) ensure(block.article_id===lease.id && block.block_hash===plan.hashes[i]);
@@ -98,11 +103,15 @@ async function save(lease:Lease, store:WorldStore, plan:SavePlan, provider?:Deta
       }
       ensure(fresh.length===range.length && fresh.every((b,i)=>b.id===range[i] && b.block_hash===plan.hashes[i]));
       await store.insertBlocks(fresh.filter(b=>!existing.has(b.id)),lease.signal);
+      rows = await store.readBlocks(range,lease.signal);
     }
-    await readSources(store,head,lease.signal);
+    // Ordered reads can verify a complete retry directly, without another round trip.
+    restoreSources(lease.id,parts,rows);
   }
-  await publish(lease,store,head,plan.expected,0);
-  await confirm(lease,head,provider?.remote);
+  await publish(lease,store,head,prior=>!prior ? plan.expected===null :
+    prior.material_state==='metadata_only' && !prior.active_build_id && prior.input_hash===plan.expected);
+  // A failover worker may have no provider. Old plans can still carry the debit.
+  await confirm(lease,head,plan.metadataFinal ?? (!!plan.remote_rounds || !!provider?.remote));
 }
 
 function confirm(lease:Lease,head:WorldArticle,remote=false) {
@@ -120,13 +129,9 @@ function attributes(row:WorldChunk):WorldChunk {
     platform:row.platform,published_ms:row.published_ms,start_utf16:row.start_utf16,end_utf16:row.end_utf16};
 }
 
-async function index(lease:Lease,store:WorldStore) {
+async function index(lease:Lease,store:WorldStore,previous?:IndexPlan) {
   const head = await current(store,lease);
   ensure(head && head.input_hash===lease.item.input_hash && head.material_state==='complete');
-  const pending = lease.item.pending_plan;
-  let previous = pending?.stage==='index' ? pending : undefined;
-  ensure(!pending || previous);
-  const sources = await readSources(store,head,lease.signal);
   if (previous) {
     ensure(previous.input===head.input_hash);
     if (previous.build===head.active_build_id) {
@@ -139,25 +144,34 @@ async function index(lease:Lease,store:WorldStore) {
     }
     if (previous.spec!==indexSpec) previous=undefined;
   }
-  const chunks = buildChunks(head,sources,1,1);
-  const plan = previous ?? await lease.prepare<IndexPlan>(async tx => ({
-    stage:'index' as const, input:head.input_hash, previous:head.active_build_id, spec:indexSpec,
-    build:await reserve(tx,'build',1), first:await reserve(tx,'chunk',chunks.length), count:chunks.length,
-  }));
+  const chunks = buildChunks(head,await readSources(store,head,lease.signal),1,1);
+  const plan = previous ?? await lease.prepare<IndexPlan>(async tx => {
+    const build=await reserve(tx,'build',1);
+    // A restored PG counter must never append rows to the already visible build.
+    ensure(build>head.active_build_id,'WORLD_BUILD_REGRESSION');
+    return {stage:'index',input:head.input_hash,previous:head.active_build_id,spec:indexSpec,
+      build,first:await reserve(tx,'chunk',chunks.length),count:chunks.length};
+  });
   ensure(plan.spec===indexSpec && plan.input===head.input_hash && plan.count===chunks.length &&
     (head.active_build_id===plan.previous || head.active_build_id===plan.build),'WORLD_STALE_BUILD');
   chunks.forEach((c,i)=>{ c.id=plan.first+i; c.build_id=plan.build; });
   const range = ids(plan.first,plan.count);
-  const saved = new Map((await store.readChunks(range,lease.signal)).map(row=>[row.id,row]));
+  const rows = await store.readChunks(range,lease.signal);
+  const saved = new Map(rows.map(row=>[row.id,row]));
   const missing = chunks.filter(c=>{
     const existing = saved.get(c.id);
     if (existing) ensure(canonical(existing)===canonical(attributes(c)));
     return !existing;
   });
-  if (missing.length) await store.insertChunks(missing,lease.signal);
-  const verified = await store.readChunks(range,lease.signal);
-  ensure(verified.length===chunks.length && verified.every((row,i)=>canonical(row)===canonical(attributes(chunks[i]!))));
-  await publish(lease,store,{...head,active_build_id:plan.build,index_spec:plan.spec},plan.input,plan.previous);
+  if (missing.length) {
+    await store.insertChunks(missing,lease.signal);
+    const verified = await store.readChunks(range,lease.signal);
+    ensure(verified.length===chunks.length && verified.every((row,i)=>canonical(row)===canonical(attributes(chunks[i]!))));
+  }
+  // input_hash excludes publication time and attribution. Replacing the head
+  // from a stale snapshot would silently overwrite those fields.
+  await publish(lease,store,{...head,active_build_id:plan.build,index_spec:plan.spec},
+    prior=>canonical(prior ?? null)===canonical(head));
   return indexed(lease,plan);
 }
 
@@ -169,28 +183,31 @@ function indexed(lease:Lease,plan:IndexPlan) {
 }
 
 async function execute(lease:Lease,store:WorldStore,provider?:DetailProvider) {
-  const {next_action:action,pending_plan:plan,revoked_at:revoked,input_hash:hash} = lease.item;
-  if (action==='revoke') {
-    ensure(revoked);
+  const plan=operation(lease.item);
+  const hash=lease.item.input_hash;
+  if (plan.stage==='revoke') {
     await lease.serialized(async ()=>{
       if (!(await directory(store,lease.id,lease.signal)).withdrawn) {
-        await store.insertWithdrawal(lease.id,revoked.getTime(),lease.signal);
+        await store.insertWithdrawal(lease.id,plan.at.getTime(),lease.signal);
         ensure((await directory(store,lease.id,lease.signal)).withdrawn);
       }
     });
     return lease.finish('blocked',hash,['withdrawn']);
   }
-  if (plan?.stage==='cleanup') {
+  if (plan.stage==='cleanup') {
+    ensure(hash);
     await lease.serialized(async ()=>{
-      ensure((await current(store,lease))?.active_build_id===plan.current && plan.previous!==plan.current);
+      const head=await current(store,lease);
+      ensure(head?.active_build_id===plan.current && head.input_hash===hash);
       await store.removeBuild(lease.id,plan.previous,lease.signal);
     });
     return lease.finish('idle',hash);
   }
-  if (plan?.stage==='save') return save(lease,store,plan,provider);
-  if (plan?.stage==='index' || action==='index' || action==='repair') return index(lease,store);
-  ensure(action==='fetch' && (!plan || ('remote_rounds' in plan && Object.keys(plan).length===1)));
-  await fetchAndSave(lease,store,provider);
+  switch (plan.stage) {
+    case 'save': return save(lease,store,plan,provider);
+    case 'index': return index(lease,store,plan.resume);
+    case 'fetch': return fetchAndSave(lease,store,provider);
+  }
 }
 
 export async function processWorldItem(pool:pg.Pool,store:WorldStore,articleId:number,provider?:DetailProvider) {
@@ -203,7 +220,7 @@ export async function processWorldItem(pool:pg.Pool,store:WorldStore,articleId:n
     const code = error instanceof Error && error.message==='WORLD_HEAD_UNCONFIRMED' ? error.message :
       error instanceof WorldConflict ? error.message :
       error instanceof WorldProviderError ? error.code : 'WORLD_IO_FAILED';
-    const exhausted = provider?.remote && lease.item.attempts>=4 && error instanceof WorldProviderError &&
+    const exhausted = lease.remoteBudgetSpent && error instanceof WorldProviderError &&
       !['WORLD_ASR_WAITING','WORLD_SOURCE_PAUSED','WORLD_SOURCE_UNAVAILABLE','WORLD_PROVIDER_NOT_CONFIGURED'].includes(code);
     await lease.fail(code,error instanceof WorldConflict || (error instanceof WorldProviderError && (error.blocked || !!exhausted)),
       error instanceof WorldProviderError ? error.retryAfterMs : undefined);

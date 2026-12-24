@@ -4,7 +4,7 @@ import { WorldProviderError } from '../../src/integrations/collection/types.js';
 
 const aid = '117822780939669', bvid = 'BV1L7SFzvEvh';
 const bili = {platform:'bilibili', platformItemId:aid, sourceUrl:'https://www.bilibili.com/video/av'+aid} as const;
-const input = {platform:bili.platform, path:['体育','球类','网球'], tagId:'topic', page:1, offset:0, limit:2};
+const input = {platform:bili.platform, keyword:'球类', tagId:'topic', page:1, offset:0, limit:2};
 const videoData = {aid:Number(aid), bvid, title:'网球', state:0, rights:{pay:0}, videos:2,
   pages:[{page:2,cid:222},{page:1,cid:111}]};
 const audio = 'https://cdn.bilivideo.com/audio.m4s?sign=temporary';
@@ -31,7 +31,7 @@ describe('JustOneAPI collection adapter with simulated responses', () => {
     expect(await adapter.search!(input, context)).toEqual({items:[{platformItemId:aid,sourceUrl:bili.sourceUrl}],
       rawCount:5, hasMore:true});
     expect(url().pathname).toBe('/api/bilibili/search-video/v2');
-    expect(Object.fromEntries(url().searchParams)).toEqual({keyword:'网球', order:'pubdate', page:'1', token:'fixture'});
+    expect(Object.fromEntries(url().searchParams)).toEqual({keyword:'球类', order:'pubdate', page:'1', token:'fixture'});
     expect((await adapter.search!({...input,page:2}, context)).hasMore).toBe(false);
     expect(url(1).searchParams.get('page')).toBe('2');
   });

@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import type { WorldArticle, WorldStore } from '../../src/integrations/search-index/world.js';
 import { digest } from '../../src/lib/crypto.js';
 import { inputHash, splitMaterial, WorldConflict } from '../../src/modules/external-world/material.js';
-import { readWorldCitation, readWorldFragment } from '../../src/modules/external-world/read.js';
+import { readWorldArticle, readWorldCitation, readWorldFragment } from '../../src/modules/external-world/read.js';
 
 // The first block ends with a surrogate pair. The citation spans both original blocks.
 const raw = '甲'.repeat(4095) + '😀落点\r\n';
@@ -84,4 +84,59 @@ it('honors a withdrawal before reading blocks and repeats the visibility check a
   store.readArticles.mockResolvedValueOnce([head]);
   expect(await readWorldCitation(store,citation)).toBeUndefined();
   expect(store.readBlocks).toHaveBeenCalledOnce();
+});
+
+it('rejects impossible quotes from the manifest before fetching any blocks', async () => {
+  const {store} = fixture();
+  for (const change of [{part:'transcript'},{end:raw.length+1}]) {
+    await expect(readWorldCitation(store,{...citation,...change})).rejects.toThrow('WORLD_CITATION_MISMATCH');
+  }
+  expect(store.readBlocks).not.toHaveBeenCalled();
+});
+
+it('checks the entire cited part, skipping other parts and ignoring index rotation', async () => {
+  const {store,head,source} = fixture();
+  const parts = [{...source.info,part:'body' as const,first_block_id:499},source.info];
+  head.parts_json = JSON.stringify(parts);
+  head.input_hash = inputHash(head,parts);
+  store.readArticles.mockResolvedValueOnce([head]).mockResolvedValue([{...head,active_build_id:8}]);
+  const quote = {...citation,start:0,end:1,hash:digest('甲')};
+  expect(await readWorldCitation(store,quote)).toEqual({...quote,text:'甲'});
+  expect(store.readBlocks).toHaveBeenCalledOnce();
+  expect(store.readBlocks).toHaveBeenCalledWith([501,502],undefined);
+  // A self-consistent but altered second block must still violate the part digest.
+  const last = source.blocks[1]!;
+  const raw_text = last.raw_text.replace('落','错');
+  store.readBlocks.mockResolvedValue([source.blocks[0]!,{...last,raw_text,block_hash:digest(raw_text)}]);
+  await expect(readWorldCitation(store,quote)).rejects.toThrow('WORLD_INTEGRITY_MISMATCH');
+});
+
+it.each([{platform:'douyin'},{published_ms:42}])('skips a mismatched single hit %j before reading blocks',async patch=>{
+  const {store,hit} = fixture();
+  store.readChunks.mockResolvedValue([{...hit,...patch}]);
+  expect(await readWorldFragment(store,hit.id)).toBeUndefined();
+  expect(store.readBlocks).not.toHaveBeenCalled();
+});
+
+it.each(['article','citation','fragment'])('rechecks source identity before returning %s data',async mode=>{
+  const {store,head,hit} = fixture();
+  store.readArticles.mockResolvedValueOnce([head]).mockResolvedValue([{...head,platform_item_id:'BV-Other'}]);
+  const answer = mode==='article' ? readWorldArticle(store,17) :
+    mode==='citation' ? readWorldCitation(store,citation) : readWorldFragment(store,hit.id);
+  expect(await answer).toBeUndefined();
+});
+
+it('preserves source citations spanning more than one search window',async ()=>{
+  const {store} = fixture();
+  const full = {...citation,start:0,end:raw.length,hash:digest(raw)};
+  expect(await readWorldCitation(store,full)).toEqual({...full,text:raw});
+});
+
+it('checks withdrawal before classifying missing source blocks as corruption', async () => {
+  const {store,head,marker,hit} = fixture();
+  store.readArticles.mockResolvedValueOnce([head]).mockResolvedValue([head,marker]);
+  store.readBlocks.mockResolvedValue([]);
+  expect(await readWorldFragment(store,hit.id)).toBeUndefined();
+  store.readArticles.mockResolvedValueOnce([head]);
+  expect(await readWorldCitation(store,citation)).toBeUndefined();
 });

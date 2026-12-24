@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, check, index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 export const schemaMigrations = pgTable('schema_migrations', {
   version: integer().primaryKey(), checksum: text().notNull(),
   appliedAt: timestamp('applied_at', { withTimezone: true }).notNull().defaultNow(),
@@ -81,4 +81,59 @@ export const worldChanges = pgTable('world_changes', {
   check('world_changes_cursor_id_check', sql`${t.cursorId} BETWEEN 1 AND 9007199254740991`),
   check('world_changes_article_id_check', sql`${t.articleId} BETWEEN 1 AND ${articleMax}`),
   check('world_changes_event_kind_check', sql`${t.eventKind} IN ${events}`),
+]);
+
+export const newsTaggingCursor = pgTable('news_tagging_cursor', {
+  singleton: boolean().primaryKey().default(true),
+  cursorId: bigint('cursor_id', {mode:'number'}).notNull().default(0),
+  eligibleFrom: instant('eligible_from'),
+}, t => [check('news_tagging_cursor_singleton_check',sql`${t.singleton}`),
+  check('news_tagging_cursor_cursor_id_check',sql`${t.cursorId} >= 0`)]);
+
+export const newsTaggingBatches = pgTable('news_tagging_batches', {
+  collectionDate: date('collection_date').primaryKey(),
+  batchId: text('batch_id').notNull().unique(),
+  newArticleIds: bigint('new_article_ids',{mode:'number'}).array().notNull(),
+  receivedAt: instant('received_at').notNull().default(sql`statement_timestamp()`),
+  expandedAt: instant('expanded_at'),
+}, t => [
+  index('news_tagging_batches_pending').on(t.collectionDate).where(sql`${t.expandedAt} IS NULL`),
+  check('news_tagging_batches_batch_id_check',sql`btrim(${t.batchId}) <> ''`),
+  check('news_tagging_batches_new_article_ids_check',sql`cardinality(${t.newArticleIds}) = 0 OR
+    (array_ndims(${t.newArticleIds}) = 1 AND array_position(${t.newArticleIds}, NULL) IS NULL
+      AND 0 < ALL(${t.newArticleIds}) AND ${articleMax} >= ALL(${t.newArticleIds}))`),
+]);
+
+const tagStates = ['pending','running','tagged','unmatched','insufficient','failed','withdrawn'] as const;
+export const newsTaggingJobs = pgTable('news_tagging_jobs', {
+  articleId: bigint('article_id',{mode:'number'}).primaryKey(),
+  collectionDate: date('collection_date'),
+  inputHash: text('input_hash').notNull(),
+  state: text('state',{enum:tagStates}).notNull().default('pending'),
+  dueAt: instant('due_at').notNull().defaultNow(),
+  leaseToken: uuid('lease_token'),
+  attempts: integer().notNull().default(0),
+  classifier: text(),
+  scores: jsonb().notNull().default([]),
+  updatedAt: instant('updated_at').notNull().defaultNow(),
+}, t => [
+  index('news_tagging_due').on(t.dueAt,t.articleId).where(sql`${t.state} IN ('pending','running')`),
+  index('news_tagging_by_day').on(t.collectionDate,t.state),
+  check('news_tagging_jobs_article_id_check',sql`${t.articleId} BETWEEN 1 AND ${articleMax}`),
+  check('news_tagging_jobs_input_hash_check',sql`${t.inputHash} ~ '^[0-9a-f]{64}$'`),
+  check('news_tagging_jobs_state_check',sql`${t.state} IN ${tagStates}`),
+  check('news_tagging_jobs_attempts_check',sql`${t.attempts} >= 0`),
+  check('news_tagging_jobs_scores_check',sql`jsonb_typeof(${t.scores})='array'`),
+  check('news_tagging_jobs_check',sql`(${t.state}='running') = (${t.leaseToken} IS NOT NULL)`),
+]);
+
+export const newsArticleTags = pgTable('news_article_tags', {
+  articleId: bigint('article_id',{mode:'number'}).notNull(),
+  tagId: uuid('tag_id').notNull(),
+  score: doublePrecision().notNull(),
+}, t => [
+  primaryKey({columns:[t.articleId,t.tagId]}),
+  index('news_tags_by_tag').on(t.tagId,t.articleId),
+  check('news_article_tags_article_id_check',sql`${t.articleId} BETWEEN 1 AND ${articleMax}`),
+  check('news_article_tags_score_check',sql`${t.score} BETWEEN 0 AND 1`),
 ]);
