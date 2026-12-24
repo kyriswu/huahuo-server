@@ -88,15 +88,15 @@ export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
     try { return readDecision(await this.send('step',payload,signal)); }
     catch (error) {
       signal.throwIfAborted();
-      if (payload.webTools) {
-        const { webTools, ...withoutWeb } = payload;
-        void webTools;
-        try { return readDecision(await this.send('step',withoutWeb,signal)); }
+      if (payload.webTools || payload.runtimeTools) {
+        const { webTools, runtimeTools, ...compatible } = payload;
+        void webTools; void runtimeTools;
+        try { return readDecision(await this.send('step',compatible,signal)); }
         catch { signal.throwIfAborted(); }
       }
       if (!payload.codeGraph && !payload.visualAnswer) throw error;
-      const { codeGraph, visualAnswer, webTools, ...legacy } = payload;
-      void codeGraph; void visualAnswer; void webTools;
+      const { codeGraph, visualAnswer, webTools, runtimeTools, ...legacy } = payload;
+      void codeGraph; void visualAnswer; void webTools; void runtimeTools;
       return readDecision(await this.send('step',legacy,signal));
     }
   }
