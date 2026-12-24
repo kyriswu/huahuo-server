@@ -29,6 +29,7 @@ import { voiceprintConnection, voiceprintMilvusClient } from '../../src/integrat
 import { prepareVoiceprints, voiceprintTarget } from '../../src/integrations/voiceprint/schema.js';
 import { DomainError } from '../../src/lib/domain-error.js';
 import { FunAsrStore } from '../../src/modules/funasr/store.js';
+import { asr } from 'tencentcloud-sdk-nodejs-asr';
 import { AcsFunAsrPool, gpuWaitingQuery } from '../../src/modules/funasr/gpu-pool.js';
 import { FunAsrNodePoolStore } from '../../src/modules/funasr/node-pool-store.js';
 import { afterCommit } from '../../src/modules/identity/store.js';
@@ -361,6 +362,7 @@ interface WorkflowOptions {
   agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
   voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute; gpuCallbacks?: boolean;
   maxComputePods?: number; acsCpu?: boolean; taskCredits?: number; assetIndexing?: boolean;
+  tianlai?: boolean;
 }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
@@ -431,6 +433,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   cleanup.push(() => api.close());
   const callbackOrigin = await api.listen({ port: 0, host: '127.0.0.1' });
   const workerEnv = (replica: number, origin = callbackOrigin) => ({
+    ...(options.tianlai && { TENCENT_TIANLAI_ENABLED: 'true', TENCENT_TIANLAI_SECRET_ID: 'fixture',
+      TENCENT_TIANLAI_SECRET_KEY: 'fixture', TENCENT_TIANLAI_HOTWORDS: '花火|5' }),
     ...env, DATABASE_URL: database!.url('WORKER'), REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
     FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: options.gpuCompute && !options.gpuCallbacks ? 'http://127.0.0.1:1' : origin,
     ...(options.gpuCompute && { FUNASR_ACK_CALLBACK_ORIGIN: origin }),
@@ -1298,6 +1302,66 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       processing_ms:'830',delivery:'callback',upload_attempts:1}]);
     await scenario.waitForIdleRelease();
   }, 20_000);
+
+  it.each(['success', 'failed', 'uncertain'])('routes assets to Tianlai and settles once (%s)', async mode => {
+    const provider = await fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0');
+    const start = vi.fn(async () => {});
+    const gpu: FunAsrCompute = {
+      start,
+      async status() { return { state: 'ready', baseUrl: provider.base, slots: 1, bestEffort: true }; },
+      async release() { return 'released'; },
+    };
+    const submit = vi.spyOn(asr.v20190614.Client.prototype, 'CreateRecTask').mockResolvedValue({ Data: { TaskId: 42 }, RequestId: 'test' });
+    const poll = vi.spyOn(asr.v20190614.Client.prototype, 'DescribeTaskStatus');
+    cleanup.push(async () => { submit.mockRestore(); poll.mockRestore(); });
+    if (mode === 'uncertain') submit.mockRejectedValue(new Error('unknown response'));
+    poll.mockResolvedValueOnce({ Data: { Status: 1 }, RequestId: 'test' }).mockResolvedValue({
+      Data: mode === 'failed' ? { Status: 3 } : { Status: 2, AudioDuration: 15,
+        Result: '说话人编号和时间戳', ResultDetail: [
+          { FinalSentence: '花火。', StartMs: 0, EndMs: 5300, SpeakerId: 0 },
+          { FinalSentence: '收到。', StartMs: 5000, EndMs: 11000, SpeakerId: 1 },
+        ] }, RequestId: 'test',
+    });
+    const scenario = await startWorkflow(provider, undefined, { gpuCompute: gpu, gpuCallbacks: true, maxComputePods: 1, tianlai: true });
+    // Ordinary uploads may not have a duration. Their source bytes are still available.
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(submit).toHaveBeenCalledOnce();
+    }, { timeout: 12_000 });
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ EngineModelType: '16k_zh_en_meeting',
+      SpeakerDiarization: 1, HotwordList: '花火|5', Data: audio.toString('base64') }));
+    if (mode !== 'uncertain') {
+      await scenario.restartWorker();
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue();
+        expect(poll).toHaveBeenCalledWith({ TaskId: 42 });
+      }, { timeout: 10_000 });
+      await scenario.makeDue();
+    }
+    if (mode === 'success') {
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue();
+        expect(await scenario.state()).toBe('succeeded');
+      }, { timeout: 10_000 });
+      expect(start).not.toHaveBeenCalled();
+      const detail = await scenario.api.inject({ url: scenario.assetPath, headers: scenario.headers });
+      expect(detail.json().data.content.transcription.segments).toMatchObject([
+        { speakerNumber: 1, startMs: 0, endMs: 5300, text: '花火。' },
+        { speakerNumber: 2, startMs: 5000, endMs: 11000, text: '收到。' },
+      ]);
+      expect((await root.query('SELECT compute_provider,delivery FROM asr_transcription_logs WHERE task_id=$1',
+        [scenario.taskId])).rows).toEqual([{ compute_provider: 'tianlai', delivery: 'poll' }]);
+    } else {
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue();
+        expect(provider.accepted).toHaveLength(1);
+      }, { timeout: 12_000 });
+      expect(await provider.deliver(provider.accepted[0]!)).toBe(204);
+      await scenario.finish();
+    }
+    expect(submit).toHaveBeenCalledOnce();
+    expect((await root.query('SELECT id FROM task_results WHERE task_id=$1', [scenario.taskId])).rows).toHaveLength(1);
+  }, 45_000);
 
   it('filters the read-only ASR logs and counts deliveries on a reused Pod', async () => {
     const provider = await fakeCpuFunAsr(fakeAckNodePool(1),'cuda:0');

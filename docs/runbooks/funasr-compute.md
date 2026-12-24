@@ -201,6 +201,16 @@ T4 的合批比较使用 ECI 真机，A10 和 L20 使用 ACS。单卡 GPU 推理
 
 未匹配实测配置时，CPU 按 8 倍速估算，GPU 对 600 秒以内的音频按 15 倍速、超过 600 秒按 10 倍速估算。实例剩余寿命判断始终沿用保守估算与 60 秒交付余量。单任务实际执行期限由 Worker 的 `FUNASR_TASK_TIMEOUT_MS` 配置。
 
+### 腾讯天籁兜底
+
+仅 ACS 池的 Worker 读取 `TENCENT_TIANLAI_ENABLED`，默认关闭。开启时配置 `TENCENT_TIANLAI_SECRET_ID`、`TENCENT_TIANLAI_SECRET_KEY`，授予录音文件提交和结果查询权限。可选 `TENCENT_TIANLAI_HOTWORDS` 按 `花火|5,语音识别|5` 格式传入，最多 128 个词。Worker 使用标准 HTTPS 代理环境。实时语音临时凭据仍由 API 单独签发。
+
+每次派发先填满已就绪实例的空闲槽位。剩余任务按队列顺序预计完成时间，从任务创建起算，录音 2 分钟以内目标 1 分钟，2 至 30 分钟目标 5 分钟，超过 30 分钟目标 9 分钟，未知时长按 5 分钟。已有实例预计能按时完成时留在原队列。超出目标的首次音频资产转写，按 A10 BestEffort 每小时 3.192 元、启动 89 秒、双槽处理和配置的空闲时长，和天籁每音频小时 0.8 元比较。预计新开 GPU 能按时完成且更省时沿用原扩容逻辑，其余由天籁兜底。费用和耗时为调度估算，实际机型、抢占、计费区间和任务到达间隔会影响结果。
+
+天籁使用 `16k_zh_en_meeting`，单声道、自动说话人分离，直接上传不超过 5,000,000 字节的支持格式，按句保存正文、发言人和毫秒时间戳。服务端沿用现有声纹和转写入库。Worker 持久化任务号后轮询，超时、拒绝或缺少必要字段时回退原算力池，同一提交只调用一次天籁。明确选择 ACK CPU 的任务沿用其指定策略。回退后以最终处理引擎记录日志，前次发起计入上传次数。
+
+停用时关闭 Worker 开关，先确认天籁在途任务已经结束或回退，再回退旧镜像。价格和传输限制见 [腾讯云录音文件 API](https://cloud.tencent.com/document/product/1093/37823)、[腾讯云计费](https://cloud.tencent.com/document/product/1093/35686)、[ACS 计费](https://help.aliyun.com/zh/cs/product-overview/product-billing-rules)。
+
 ### ACS GPU 优先，ACK CPU 接管
 
 GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK `ns-applications` 命名空间中的 `funasr-cpu` Deployment。排空旧转写后更新镜像。CPU 初始使用 `CPU_WORKERS=1`、`CPU_THREADS=4`，通过 `/readyz` 验证模型、设备和接单容量。沿用 FunASR 专用 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。

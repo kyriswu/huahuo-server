@@ -32,6 +32,7 @@ const shortId = (value: string | null) => {
 const taskStatus = (state: AsrLog['state']) => <Pill tone={states[state].tone}>{states[state].label}</Pill>;
 
 function compute(provider: string | null, device: string | null, qos: string | null) {
+  if (provider === 'tianlai') return '腾讯天籁';
   const name = provider === 'ack-cpu' ? 'ACK' : provider === 'acs' ? 'ACS' : provider === 'fixed' ? '固定实例' : '';
   return [name,device === 'cuda:0' ? 'GPU' : device === 'cpu' ? 'CPU' : provider === 'acs' ? '算力未知' : '',
     qos === 'best-effort' ? 'BestEffort' : qos === 'default' ? 'Default' : ''].filter(Boolean).join(' ') || '—';
