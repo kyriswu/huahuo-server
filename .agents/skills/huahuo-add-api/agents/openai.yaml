@@ -1,4 +1,0 @@
-interface:
-  display_name: "花火 · 后台管理小改动"
-  short_description: "调整单个后台接口和对应页面，也可新增管理接口，需要建表或改表时立即停止"
-  default_prompt: "请用 $huahuo-add-api 在后台用户列表里显示注册至今的天数，用已有的注册时间计算。"
