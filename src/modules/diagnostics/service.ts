@@ -155,6 +155,13 @@ export class DiagnosticService {
       throw new DomainError(404, 'CLIENT_LOG_NOT_FOUND');
   }
 
+  async traceEvidence(trace: string, { from, to }: Pick<LogSummary, 'from' | 'to'>, signal: AbortSignal, userId?: string) {
+    const scoped = userId ? await this.monitor.byUserTrace(userId, trace, from, to, signal) : undefined;
+    if (scoped?.state === 'matched' || scoped?.state === 'unavailable') return scoped;
+    const failure = await this.monitor.byHttpFailure?.(trace, from, to, signal);
+    return failure && failure.state !== 'unscoped' ? failure : scoped ?? { state: 'unscoped' as const, evidence: [] };
+  }
+
   async turn(scope: AdminScope, input: DiagnosticTurn, signal: AbortSignal): Promise<DiagnosticResult> {
     const { summary, registered } = await this.material(scope, input, signal);
     const history = (input.history ?? []).map(pair => ({
@@ -232,7 +239,7 @@ export class DiagnosticService {
         }
         const log = task ? await this.monitor.related({ taskId: task.taskId, traceId: task.traceId, resourceId: null,
           at: task.at, updatedAt: task.updatedAt }, signal) :
-          await this.monitor.byUserTrace(registered.userId, direct[0]!.trace, summary.from, summary.to, signal);
+          await this.traceEvidence(direct[0]!.trace, summary, signal, registered.userId);
         sources.loki = log.state; evidence.push(...log.evidence);
         for (const item of log.evidence.slice(0, 4)) facts.push('Loki ' + item.at + ' ' + redact(item.summary).slice(0, 1000));
       } catch (error) {
@@ -240,6 +247,11 @@ export class DiagnosticService {
         if (error instanceof DomainError && error.code === 'DIAGNOSTICS_DATABASE_NOT_READ_ONLY') throw error;
         facts.push('本次未能完成服务端追踪核对。');
       }
+    }
+    if (!registered && direct[0]) {
+      const log = await this.traceEvidence(direct[0].trace, summary, signal);
+      sources.loki = log.state; evidence.push(...log.evidence);
+      for (const item of log.evidence) facts.push('Loki ' + item.at + ' ' + item.summary);
     }
     const answer = await this.composer.chat({ ...query, facts: [...facts, ...localFacts].slice(0, 56) }, signal);
     if (registered) await this.recheckLog(registered, signal);

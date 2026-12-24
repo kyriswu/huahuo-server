@@ -28,7 +28,8 @@ export async function readEvidence(summary: LogSummary, keywords: string[][], ca
       if (trace && candidateTraces.has(trace)) traces.add(trace);
       const lower = message.toLowerCase();
       const content = time.toLowerCase() + ' ' + lower;
-      const scores = groups.map(group => group.reduce((longest, term) => content.includes(term) ? Math.max(longest, term.length) : longest, 0));
+      const scores = groups.map(group => group.reduce((longest, term) => content.includes(term) || trace.toLowerCase() === term
+        ? Math.max(longest, term.length) : longest, 0));
       const score = scores.reduce((a, b) => a + b, 0);
       if (trace && !direct.some(x => x.trace === trace) && (direct.length < 6 || score > direct[direct.length - 1]!.score)) {
         direct.push({ trace, loc, score }); direct.sort((a,b) => b.score - a.score);

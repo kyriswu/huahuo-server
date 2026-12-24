@@ -12,6 +12,8 @@ const maxLines = 250_000;
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const tracePattern = /^[A-Za-z0-9._:-]{6,96}$/;
+// Nginx request IDs and the Server's generated UUIDs are safe exact-match keys.
+export const httpTracePattern = /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/;
 export interface LogIdentity { userId: string; logDate: string }
 export interface LogSummary {
   from: number; to: number; parts: number; count: number; dropped: boolean;
@@ -133,7 +135,11 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
       let time = localTime(row.timestampMs, current.offset);
       if (safeInteger(row.lastTimestampMs) && row.lastTimestampMs >= row.timestampMs && row.lastTimestampMs < current.to)
         time += ' 至 ' + localTime(row.lastTimestampMs, current.offset);
-      const trace = expected && typeof row.traceId === 'string' && tracePattern.test(row.traceId) ? row.traceId : '';
+      let trace = '';
+      if (typeof row.traceId === 'string') {
+        const httpFailure = safeInteger(row.httpStatus) && row.httpStatus >= 400 && row.httpStatus <= 599;
+        if (expected ? tracePattern.test(row.traceId) : httpFailure && httpTracePattern.test(row.traceId)) trace = row.traceId;
+      }
       append([location, time, fields(row, appFields), count, trace]);
     }
     const abort = () => stream.destroy(new Error('DIAGNOSTICS_CANCELLED'));

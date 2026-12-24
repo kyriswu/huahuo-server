@@ -9,6 +9,8 @@ import { DiagnosticService } from '../../../src/modules/diagnostics/service.js';
 import { registerDiagnosticRoutes } from '../../../src/modules/diagnostics/routes.js';
 import type { BusinessReader, Candidate, RegisteredLog } from '../../../src/modules/diagnostics/database.js';
 import { LokiReader } from '../../../src/modules/diagnostics/loki.js';
+import { InvestigationTools } from '../../../src/modules/diagnostics/agent-tools.js';
+import type { CodeIndex } from '../../../src/modules/diagnostics/code-index.js';
 import type { DiagnosticComposer, ChatInput } from '../../../src/modules/diagnostics/remote.js';
 import { firstUser, secondUser, testDate, zip, logText } from '../../support/diagnostic-archive.js';
 
@@ -146,6 +148,51 @@ describe('diagnostic authorization and isolation', () => {
     expect(JSON.stringify(result)).not.toContain('private body');
     const [url]=fetcher.mock.calls[0] as unknown as [URL,RequestInit];
     expect(url.searchParams.get('query')).toContain('userId="'+firstUser+'"');
+  });
+
+  it('matches an uploaded App 401 to its gateway log before an account is available', async () => {
+    const now = Date.now(), trace = '0e2cee2a310947169ee681957c23575e';
+    const date = new Date(now).toISOString().slice(0, 10);
+    const log = [
+      { schemaVersion: 1, userId: firstUser, date, utcOffsetMinutes: 0 },
+      { timestampMs: now, message: '实时连接失败', errorCode: 'UNAUTHORIZED', httpStatus: 401, traceId: trace },
+    ].map(row => JSON.stringify(row)).join('\n');
+    const labels = { env: 'test', service: 'huahuo-server', role: 'api-server' };
+    const row = { ...labels, traceId: trace, event: 'http.server.completed', statusCode: 401,
+      route: '/internal/v1/gateway/auth', msg: 'private backend content' };
+    const at = String(BigInt(now) * 1_000_000n);
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ status: 'success', data: {
+      resultType: 'streams', result: [
+        { stream: labels, values: [row, { ...row, statusCode: 204 }, { ...row, traceId: resourceId },
+          { ...row, event: 'private.record' }].map(item => [at, JSON.stringify(item)]) },
+        { stream: { ...labels, env: 'prod' }, values: [[at, JSON.stringify({ ...row, env: 'prod' })]] },
+      ],
+    } }));
+    const tasksByTrace = vi.fn<BusinessReader['tasksByTrace']>(async () => []);
+    const service = new DiagnosticService(settings, appConfig, {
+      registeredCopies: async () => [], registeredLog: async () => undefined, tasksByTrace,
+      candidates: async () => ({ items: [], truncated: false }),
+    }, { read: async () => { throw Error('unexpected object read'); } },
+    { search: async () => [], chat: async () => 'fixture' }, new LokiReader(settings, fetcher));
+    const tools = new InvestigationTools(service, {} as CodeIndex, {
+      image: async () => { throw Error('unexpected image read'); },
+      step: async () => { throw Error('unexpected model call'); },
+    });
+    const signal = AbortSignal.timeout(5000);
+    const attached = await service.attach(scope, zip([{ name: 'part-1.jsonl', data: log }]), signal);
+    const result = await tools.execute({ tool: 'readServiceLogs', args: { material: 1, terms: ['401'] } }, scope,
+      [{ kind: 'file', id: attached.attachmentId, name: 'test-log.zip' }], '查一下这条 401', signal);
+    expect(result.split('\n')).toHaveLength(2);
+    expect(result).toContain('网关鉴权返回 HTTP 401');
+    expect(result).not.toContain('private backend content');
+    expect(result).not.toContain(trace);
+    expect(tasksByTrace).not.toHaveBeenCalled();
+    const [url, init] = fetcher.mock.calls[0]!;
+    const query = new URL(String(url)).searchParams.get('query');
+    expect(query).toContain('env="test"');
+    expect(query).toContain('traceId="' + trace + '"');
+    expect(query).toContain('statusCode >= 400');
+    expect(init?.method).toBe('GET');
   });
 
   it('queries only the DB-owned task ID and test environment in Loki, rechecking returned stream and log identity',async ()=>{
