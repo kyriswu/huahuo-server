@@ -3,7 +3,7 @@ import { bindGestures } from '../src/graph/gestures.js';
 import { arcPath, compose, crowding, fromTo, identity, interpolate, lens, matrix, overviewOrientation, pathDistance,
   rotate, sphereLayout, sphereStyle, surface, surfaceField, turn } from '../src/graph/sphere.js';
 import { chronologicalNodes } from '../src/graph/model.js';
-import { prepareLayout, smallTopology } from '../src/graph/large-canvas.js';
+import { createLargeCanvas, prepareLayout, smallTopology } from '../src/graph/large-canvas.js';
 import { createCanvasSky } from '../src/graph/sphere-canvas.js';
 
 it('uses the same projected point coordinates and depth without WebGL, independent of asset count', () => {
@@ -263,4 +263,45 @@ it('装饰性连线不参与点击，节点和画布手势仍可操作', () => {
   canvas.onclick();
   expect(view.tap).toHaveBeenLastCalledWith(null,{a:3,b:4});
   detach();
+});
+
+it('keeps the only real link across the rim and removes it with the hidden endpoint', () => {
+  const nodes = [{assetId:'a'}, {assetId:'b'}];
+  const topology = smallTopology({nodes,edges:[{sourceId:'a',targetId:'b'}]}, [{x:-50,y:0},{x:50,y:0}]);
+  const stroke = vi.fn(function() { return this.globalAlpha; });
+  const gradient = () => ({ addColorStop(){} });
+  const ctx = {
+    createRadialGradient:gradient, createLinearGradient:gradient, stroke,
+    fillRect(){}, clearRect(){}, drawImage(){}, save(){}, restore(){}, setTransform(){},
+    translate(){}, beginPath(){}, moveTo(){}, lineTo(){}, arc(){}, fill(){},
+  };
+  const doc = { createElement:()=>({style:{},setAttribute(){},remove(){},removeEventListener(){},getContext:type=>type==='2d' ? ctx : null}),
+    addEventListener(){},removeEventListener(){} };
+  const bounds = () => ({width:390,height:600,left:0,top:0});
+  const canvas = { ownerDocument:doc, getBoundingClientRect:bounds,
+    parentElement:{classList:{add(){},remove(){}},getBoundingClientRect:bounds},
+    getContext:()=>ctx, getAttribute(){},setAttribute(){},removeAttribute(){},after(){},
+    addEventListener(){},removeEventListener(){} };
+  ctx.canvas = canvas;
+  let frame;
+  vi.stubGlobal('ResizeObserver',class { observe(){} disconnect(){} });
+  vi.stubGlobal('requestAnimationFrame',callback=>{frame=callback;return 1;});
+  vi.stubGlobal('cancelAnimationFrame',()=>{});
+  vi.stubGlobal('matchMedia',()=>({matches:true}));
+  let view;
+  try {
+    const events = {stats(){},zoom(){}};
+    // 让一个端点转到背面，仍然使用原图谱上同一条关联。
+    const camera = {large:true,scale:1,orientation:turn(identity,Math.PI/2,0)};
+    view = createLargeCanvas(canvas,topology,events,{camera,layout:topology.layout,titlesVisible:false});
+    expect(stroke).toHaveBeenCalledTimes(1);
+    expect(stroke.mock.results[0].value).toBeGreaterThan(0);
+    stroke.mockClear();
+    view.remove(0);
+    frame(16);
+    expect(stroke).not.toHaveBeenCalled();
+  } finally {
+    view?.destroy();
+    vi.unstubAllGlobals();
+  }
 });

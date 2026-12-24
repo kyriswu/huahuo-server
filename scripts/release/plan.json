@@ -1,25 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-world-pipeline",
-  "baseRevision": "f3b97bda3afd3ec7b1d87b3667183ebe71444677",
+  "id": "20261224-graph-sparse-arcs",
+  "baseRevision": "38bb7d18667bcdf07a497ed7173ce68167d2b971",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0088_world_pipeline.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261224-world-pipeline/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/world-schema.test.ts",
-      "caseName": "world ingestion tables and runtime grants preserves legacy discovery and lease writes across audio handoff"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅追加带常量默认值的分流字段、空的退避表和角色授权。旧记录由平台和处理阶段识别，无需回填。"
+      "reason": "只调整 H5 图谱绘制，关联数据与查询保持原状。"
     }
   },
   "configuration": {
@@ -40,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 分离三个搜索队列、图文和视频转写，Scheduler 按平台调度。Admin 调整 B 站默认搜索供应商。迁移覆盖四个数据库角色，API 契约和任务载荷不变。H5 与 Web 保留原镜像。",
-    "steps": "先验收 0088 及角色授权，再按 Worker、Scheduler、API、Admin 顺序滚动更新。由 PG 重新投递旧消息，无需清空队列。核验就绪状态与采集计划。",
-    "recovery": "若采集异常，先暂停受影响的平台，核对队列和在途租约。按发布流程恢复上次成功镜像，保留新增列、退避记录、已写原文和迁移账本。旧调度可根据原有动作继续投递。"
+    "impact": "3D 全景保留少量关联，按 D 方案选择与绘制短弧线。2D、翻一翻及 App 桥接沿用当前实现。",
+    "steps": "按 test 成功回执和 CI 核对基准，滚动 H5 后验收图谱入口、稀疏关联、转球与视图切换。",
+    "recovery": "按 H5 发布流程恢复前一已验收版本或前向修复。"
   },
   "smoke": "health"
 }
