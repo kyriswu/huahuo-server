@@ -1,12 +1,14 @@
 import { Type, type Static } from '@sinclair/typebox';
-import { Id, Strict } from '../identity/schemas.js';
+import { Strict } from '../identity/schemas.js';
 
-export const chatKind = 'chat.reply';
 export const maxChatSummaryChars = 500;
+export const chatSearchRole = Type.Union([Type.Literal('user'), Type.Literal('assistant')]);
+export const chatSearchMessage = Type.Object({
+  messageId: Type.String({minLength:1, maxLength:256, pattern:'^[^\\u0000]+$'}),
+  role: chatSearchRole,
+  text: Type.String({minLength:1, pattern:'^(?![\\s\\S]*\\u0000)[\\s\\S]*\\S'}),
+  createdAt: Type.String({format:'date-time'}),
+}, Strict);
+export type ChatSearchMessage = Static<typeof chatSearchMessage>;
 export const agentReplyKind = 'chat.agent-reply';
 export const maxMaterialChars = 50_000;
-export const chatInput = Type.Union([
-  Type.Object({ type: Type.Literal('text'), text: Type.String({ minLength: 1, maxLength: maxMaterialChars, pattern: '^(?![\\s\\S]*\\u0000)[\\s\\S]*\\S' }) }, Strict),
-  Type.Object({ type: Type.Literal('image'), resourceId: Id }, Strict),
-]);
-export type ChatInput = Static<typeof chatInput>;

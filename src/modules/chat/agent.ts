@@ -8,25 +8,22 @@ const identityHeaders=(scope:Scope)=>traceHeaders({
   'x-huahuo-auth-method':scope.authMethod??'bearer','x-trace-id':scope.traceId,
 });
 
-// Mastra server 1.87 /agents/:agentId/stream emits SSE-wrapped fullStream chunks.
-// Forward only user-visible text. Tool payloads and reasoning never leave this client.
-export async function* streamHuox(origin: string, scope: Scope, thread: string, text: string, signal: AbortSignal, queued?:QueuedReply) {
+// The Agent dispatch endpoint streams native HuoX SSE frames. Only text deltas contribute to the reply.
+export async function* streamHuox(origin: string, scope: Scope, thread: string, text: string, signal: AbortSignal, queued:QueuedReply) {
   const headers=identityHeaders(scope);
   headers.set('content-type','application/json');
   headers.set('accept','text/event-stream');
-  if(queued)headers.set('x-huahuo-chat-dispatch',queued.dispatchId);
-  const messages=queued?[{id:queued.runId,role:'user',parts:[{type:'text',text}],metadata:{
+  headers.set('x-huahuo-chat-dispatch',queued.dispatchId);
+  const messages=[{id:queued.runId,role:'user',parts:[{type:'text',text}],metadata:{
     attachments:queued.attachments,...(queued.assetReference && {assetReference:queued.assetReference}),
-  }}]:[{role:'user',content:text}];
-  // A versioned handoff endpoint is required for queued turns. An old Agent
-  // Pod must reject them without accidentally starting an unclaimed run.
-  const response = await fetch(new URL(queued?'/api/chat/agent-turns/dispatch':'/api/agents/huox/stream', origin), {
+  }}];
+  const response = await fetch(new URL('/api/chat/agent-turns/dispatch', origin), {
     method:'POST',redirect:'error',signal,headers,
-    body:JSON.stringify({...(queued && {runId:queued.runId}),messages,memory:{thread,resource:scope.userId}}),
+    body:JSON.stringify({runId:queued.runId,messages,memory:{thread,resource:scope.userId}}),
   });
   if (!response.ok || !response.body || response.headers.get('content-type')?.split(';')[0] !== 'text/event-stream') {
     await response.body?.cancel();
-    throw new DomainError(502, (queued?[400,401,403,409,422]:[400,401,403,404,422,429]).includes(response.status)
+    throw new DomainError(502, [400,401,403,409,422].includes(response.status)
       ? 'CHAT_AGENT_REJECTED' : 'CHAT_OUTCOME_UNKNOWN');
   }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -55,11 +52,11 @@ export async function* streamHuox(origin: string, scope: Scope, thread: string, 
           if (delta) yield delta;
         } else if (frame.type === 'finish') {
           const reason=frame.payload?.stepResult?.reason;
-          if(queued && reason==='abort')throw new DomainError(502,'CHAT_AGENT_CANCELLED');
-          if (!hasText || reason !== 'stop' && !(queued && reason==='length')) throw new DomainError(502, 'CHAT_AGENT_INCOMPLETE');
+          if(reason==='abort')throw new DomainError(502,'CHAT_AGENT_CANCELLED');
+          if (!hasText || reason !== 'stop' && reason !== 'length') throw new DomainError(502, 'CHAT_AGENT_INCOMPLETE');
           finished = true;
         } else if (['error','abort','tripwire'].includes(frame.type)) {
-          throw new DomainError(502, queued&&frame.type==='abort'?'CHAT_AGENT_CANCELLED':'CHAT_AGENT_INCOMPLETE');
+          throw new DomainError(502, frame.type==='abort'?'CHAT_AGENT_CANCELLED':'CHAT_AGENT_INCOMPLETE');
         }
       }
       if (pending.length > 2_000_000) throw new DomainError(502, 'CHAT_AGENT_FRAME_TOO_LARGE');

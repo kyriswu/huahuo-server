@@ -62,9 +62,12 @@ export async function cleanDeletedChats(pool: pg.Pool, origin: string | undefine
             } else if (!ref.startsWith('huox:') && turn.state === 'running') continue;
           }
           await tx.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1 AND status IN ('pending','delivering')",[turn.id]);
-          if (turn.resource_id) await replaceResourceRefs(tx,userId,'chat_message',turn.message_id,[]);
-          await tx.query('DELETE FROM document_parse_callbacks WHERE task_id=$1',[turn.id]);
-          await tx.query('DELETE FROM chat_reply_chunks WHERE run_id=$1',[turn.id]);
+          // Only turns stored by Server can own a direct Resource reference, parser inbox or reply chunks.
+          if (turn.kind !== agentReplyKind) {
+            if (turn.resource_id) await replaceResourceRefs(tx,userId,'chat_message',turn.message_id,[]);
+            await tx.query('DELETE FROM document_parse_callbacks WHERE task_id=$1',[turn.id]);
+            await tx.query('DELETE FROM chat_reply_chunks WHERE run_id=$1',[turn.id]);
+          }
           await tx.query('DELETE FROM chat_turns WHERE run_id=$1 AND conversation_id=$2',[turn.id,id]);
         }
         return (await tx.query(`SELECT agent_inflight,agent_contacted,

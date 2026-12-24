@@ -14,7 +14,6 @@ import { BillingService } from '../modules/billing/service.js';
 import { PositioningJobs } from '../modules/basic-positioning/jobs.js';
 import { cleanDeletedChats } from '../modules/chat/cleanup.js';
 import { cleanUnreferencedFileDocuments } from '../modules/file-documents/cleanup.js';
-import { ChatJobs } from '../modules/chat/jobs.js';
 import { AgentReplyJobs } from '../modules/chat/agent-reply-jobs.js';
 import { InsightJobs } from '../modules/content-assets/insight-jobs.js';
 import { AssetFileExtractionJobs } from '../modules/content-assets/file-extraction.js';
@@ -77,7 +76,6 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const links = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const modelStorage = new StorageService(pool,config,storage,uploads);
-  const chat = new ChatJobs(pool,modelStorage);
   const agent = new AiTemplateAgentClient(config.agentBaseUrl,fetch,new AssetTemplateImages(modelStorage,true));
   const outline = new RecordingOutlineJobs(pool,agent.available ? new AgentOutlineProvider(agent) : undefined,assets,
     PublishedTemplates.forService(config, cache, logger));
@@ -86,7 +84,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     storage:new StorageJobs(pool,storage,config),contentAssetIndex:new ContentAssetIndexJobs(pool,config),
     node,asr,outline,title:new AssetTitleJobs(pool,agent,config),links,video,fileExtraction,voiceprints:voiceprints?.jobs,
     insight:new InsightJobs(pool,agent,assets),
-    positioning:new PositioningJobs(pool,agent),chat,agentReply:new AgentReplyJobs(pool,config.agentBaseUrl),
+    positioning:new PositioningJobs(pool,agent),agentReply:new AgentReplyJobs(pool,config.agentBaseUrl),
   });
   const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,
     finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
@@ -156,7 +154,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     } : undefined,
     async close() {
       const results = await Promise.allSettled([
-        uploads.close(),voiceprints?.close(),fileExtraction.close(),chat.close(),node.close(),
+        uploads.close(),voiceprints?.close(),fileExtraction.close(),modelStorage.close(),node.close(),
       ]);
       const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
       if (failures.length) throw new AggregateError(failures,'WORKER_DEPENDENCY_CLOSE_FAILED');

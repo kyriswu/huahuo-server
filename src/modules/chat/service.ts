@@ -1,23 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import type { FastifyBaseLogger } from 'fastify';
+import type { ManticoreChatMessages } from '../../integrations/search-index/chat-messages.js';
 import { idempotent } from '../../lib/idempotency.js';
-import { resolveTraceId } from '../../lib/trace.js';
-import { maxModelImageBytes } from '../image-interpretations/input.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
-import { attachResource } from '../storage/references.js';
-import { enqueueIntent, event, terminal } from '../tasks/model.js';
-import { agentReplyKind, chatKind, maxChatSummaryChars, type ChatInput } from './model.js';
+import { agentReplyKind, maxChatSummaryChars, type ChatSearchMessage } from './model.js';
 import { ownsHuoxThread } from './agent.js';
-
-// Keep the phase on failed/reconciling runs so App can distinguish extraction from generation.
-const phaseSql = `CASE WHEN t.state='succeeded' THEN 'completed'
-  WHEN m.input_type='text' OR t.external_reference LIKE 'huox:%' THEN 'generating'
-  ELSE 'preparing' END AS phase`;
 
 export class ChatService {
   constructor(private readonly pool: pg.Pool, private readonly secret: string,
-    private readonly claims: ResourceClaims, private readonly agentOrigin?: string) {}
+    private readonly claims: ResourceClaims, private readonly agentOrigin?: string,
+    private readonly index?: ManticoreChatMessages, private readonly logger?: Pick<FastifyBaseLogger, 'warn'>) {}
 
   private authorized<T>(scope: Scope, action: (tx: pg.PoolClient) => Promise<T>, threadId?:string) {
     return transaction(this.pool, async tx => {
@@ -27,11 +21,10 @@ export class ChatService {
   }
 
   private async visible(tx: pg.PoolClient, scope: Scope, id: string) {
-    const { rows: [row] } = await tx.query<{next_turn:number}>(
-      'SELECT next_turn FROM chat_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE',
+    const { rowCount } = await tx.query(
+      'SELECT 1 FROM chat_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE',
       [id, scope.userId]);
-    if (!row) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
-    return row;
+    if (!rowCount) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
   }
 
   rename(scope: Scope, id: string, raw: string) {
@@ -87,7 +80,8 @@ export class ChatService {
   }
 
   /** Register a saved user message from a trusted HuoX parent thread. */
-  recordHuoxMessage(scope: Scope, input: { conversationId: string; title: string; messageAt: string; summary?: string | null }) {
+  async recordHuoxMessage(scope: Scope, input: { conversationId: string; title: string; messageAt: string;
+    summary?: string | null; searchMessages?: ChatSearchMessage[] }) {
     const { conversationId, messageAt } = input;
     const title = input.title.trim() || '新聊天';
     const summary = input.summary?.trim() || null;
@@ -95,7 +89,7 @@ export class ChatService {
         (summary && ([...summary].length > maxChatSummaryChars || summary.includes('\0')))) {
       throw new DomainError(400, 'CHAT_CONVERSATION_RECORD_INVALID');
     }
-    return transaction(this.pool, async tx => {
+    const receipt = await transaction(this.pool, async tx => {
       if (!scope.chatExecution) await assertScope(tx, scope);
       await this.lockConversation(tx, conversationId);
       if (scope.chatExecution) await assertScope(tx, scope, conversationId, true);
@@ -116,6 +110,32 @@ export class ChatService {
         RETURNING id`, [conversationId, scope.userId, title, messageAt, summary]);
       if (!recorded.rowCount) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       return { conversationId };
+    });
+    // The index is best effort. Release the connection and acknowledge the receipt immediately.
+    if (this.index && input.searchMessages?.length) {
+      void this.index.replace(scope.userId, conversationId.toLowerCase(), input.searchMessages).catch(() => {
+        this.logger?.warn({event:'chat.search_index.failed', traceId:scope.traceId, conversationId}, 'Chat index write failed');
+      });
+    }
+    return receipt;
+  }
+
+  async search(scope: Scope, keyword: string, limit: number, cursor?: string) {
+    if (!this.index) throw new DomainError(503, 'CHAT_SEARCH_UNAVAILABLE');
+    // Never hold a PostgreSQL transaction open while waiting for Manticore.
+    const page = await this.index.search(scope.userId, keyword, limit, cursor);
+    return this.authorized(scope, async tx => {
+      if (!page.items.length) return page;
+      const ids = [...new Set(page.items.map(item => item.conversationId))];
+      const { rows } = await tx.query<{id:string; title:string}>(
+        'SELECT id,title FROM chat_conversations WHERE user_id=$1 AND deleted_at IS NULL AND id=ANY($2::uuid[])',
+        [scope.userId, ids]);
+      const titles = new Map(rows.map(row => [row.id, row.title]));
+      const items = page.items.flatMap(item => {
+        const conversationTitle = titles.get(item.conversationId);
+        return conversationTitle === undefined ? [] : [{...item, conversationTitle}];
+      });
+      return {...page, items};
     });
   }
 
@@ -149,75 +169,5 @@ export class ChatService {
         last = items.at(-1);
       return { items, nextCursor: rows.length > limit && last ? last.lastMessageAt + '|' + last.conversationId : null };
     });
-  }
-
-  send(scope: Scope, conversationId: string, input: ChatInput, key: string) {
-    return this.authorized(scope, async tx => {
-      const conversation = await this.visible(tx, scope, conversationId);
-      return idempotent(tx, this.secret, scope.userId, 'chat.send', key, { conversationId, input }, async () => {
-        const { rows: [last] } = await tx.query(`SELECT t.state FROM chat_turns m JOIN tasks t ON t.id=m.run_id
-          WHERE conversation_id=$1 ORDER BY turn_no DESC LIMIT 1`, [conversationId]);
-        if (last && !terminal(last.state)) throw new DomainError(409, 'CHAT_REPLY_IN_PROGRESS');
-        const runId = randomUUID(), messageId = randomUUID();
-        let fileName: string | null = null;
-        if (input.type !== 'text') {
-          await this.claims.ensure(tx, scope, undefined, [input.resourceId],undefined,undefined,'chat');
-          const { rows: [r] } = await tx.query('SELECT file_name,mime_type,size_bytes FROM resources WHERE resource_id=$1 AND user_id=$2',
-            [input.resourceId, scope.userId]);
-          if (!/^image\/(?:jpeg|png|webp|gif)$/u.test(r.mime_type)) throw new DomainError(400, 'CHAT_IMAGE_FORMAT_UNSUPPORTED');
-          if (Number(r.size_bytes) > maxModelImageBytes) throw new DomainError(413, 'CHAT_IMAGE_TOO_LARGE');
-          fileName = r.file_name;
-          await attachResource(tx, scope.userId, input.resourceId, 'chat_message', messageId);
-        }
-        const text = input.type === 'text' ? input.text.trim() : null;
-        await tx.query(`INSERT INTO chat_turns(run_id,conversation_id,user_id,message_id,assistant_id,turn_no,
-          session_id,auth_method,input_type,input_text,resource_id,file_name)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [
-          runId, conversationId, scope.userId, messageId, randomUUID(), conversation.next_turn, scope.sessionId,
-          scope.authMethod ?? 'bearer', input.type, text, input.type === 'text' ? null : input.resourceId, fileName,
-        ]);
-        await tx.query(`UPDATE chat_conversations SET next_turn=next_turn+1,updated_at=clock_timestamp(),
-          title=CASE WHEN next_turn=1 AND NOT title_edited THEN left($2,48) ELSE title END WHERE id=$1`, [conversationId, text ?? fileName]);
-        await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts)
-          VALUES ($1,$2,$3,'generation','queued',$4,2)`, [runId, scope.userId, chatKind, resolveTraceId(scope.traceId)]);
-        await enqueueIntent(tx, runId);
-        await event(tx, runId);
-        return { conversationId, runId, messageId };
-      });
-    });
-  }
-
-  messages(scope: Scope, id: string, before: number | undefined, limit: number) {
-    return this.authorized(scope, async tx => {
-      if (!(await tx.query('SELECT 1 FROM chat_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE', [id, scope.userId])).rowCount)
-        throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
-      const { rows } = await tx.query(`SELECT m.run_id,m.turn_no,m.message_id,m.assistant_id,m.input_type,m.input_text,m.resource_id,m.file_name,m.answer,t.state,t.error_code,${phaseSql} FROM chat_turns m JOIN tasks t ON t.id=m.run_id
-        WHERE conversation_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND m.input_type IN ('text','image') AND ($3::int IS NULL OR turn_no<$3)
-        ORDER BY turn_no DESC LIMIT $4`, [id, scope.userId, before, limit + 1]);
-      const turns = rows.slice(0, limit).reverse();
-      return { nextCursor: rows.length > limit ? turns[0]!.turn_no : null, items: turns.flatMap(row => {
-        const common = { runId: row.run_id, state: row.state, phase: row.phase, errorCode: row.error_code };
-        const input = row.input_type === 'text' ? { type: 'text', text: row.input_text }
-          : { type: row.input_type, resourceId: row.resource_id, fileName: row.file_name };
-        return [{ ...common, messageId: row.message_id, role: 'user', input },
-          ...(row.answer === null ? [] : [{ ...common, messageId: row.assistant_id, role: 'assistant', text: row.answer }])];
-      }) };
-    });
-  }
-
-  run(scope: Scope, id: string) {
-    return this.authorized(scope, async tx => {
-      const { rows: [row] } = await tx.query(`SELECT m.run_id AS "runId",conversation_id AS "conversationId",
-        message_id AS "messageId",assistant_id AS "assistantMessageId",answer,t.state,${phaseSql},t.error_code AS "errorCode"
-        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations c ON c.id=m.conversation_id WHERE c.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND m.input_type IN ('text','image')`, [id, scope.userId]);
-      if (!row) throw new DomainError(404, 'CHAT_RUN_NOT_FOUND');
-      return row;
-    });
-  }
-
-  async chunks(scope: Scope, id: string, after: number) {
-    return this.authorized(scope, async tx => (await tx.query<{sequence:number;text:string}>(`SELECT sequence,text
-      FROM chat_reply_chunks c JOIN chat_turns m USING(run_id) JOIN chat_conversations v ON v.id=m.conversation_id WHERE v.deleted_at IS NULL AND run_id=$1 AND m.user_id=$2
-      AND sequence>$3 ORDER BY sequence LIMIT 128`, [id, scope.userId, after])).rows);
   }
 }

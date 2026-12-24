@@ -2,7 +2,9 @@
 
 2026-12-12，在 Server 当前 worktree 完成后端验收。只读核对的 App 提交为 `535fcb2`，其 `lib/features/chat/data` 和 `domain` 下只有占位文件。客户端联调待上线前进行。[已确认的飞书方案](https://r1mn4zjib7v.feishu.cn/docx/O0LRdeMSdoolV9xh3PLczbTknyf#doxcncqFEXrFWeQr2vUD8nIDQ1V)
 
-## 客户端契约
+当前 App 通过 Agent 发送消息和读取历史。2026-12-24 移除了下面验收记录中的 Server 发送、消息、run 和 SSE 接口。[当前契约](../contract-compatibility.md#聊天正文关键词搜索2026-12-24)
+
+## 2026-12-12 客户端契约
 
 | 操作 | 行为 |
 | --- | --- |
@@ -95,7 +97,7 @@ App 调用 `GET /api/v1/chat/conversations`，读取 `data.items[].summary`。�
 
 ### Agent 回调
 
-HuoX 保存父线程消息后，沿用受信身份和 `POST /internal/v1/chat/conversations/record`。可先登记会话，在回答完成后异步总结累计对话，再用同一组字段补写摘要。若要覆盖经 Server Worker 发起的会话，Agent 也需为该入口上报摘要，沿用 Server 分配的 thread ID。只向当前用户的父线程回写用户可见的摘要。
+HuoX 保存父线程消息后，沿用受信身份和 `POST /internal/v1/chat/conversations/record`。可先登记会话，在回答完成后异步总结累计对话，再用同一组字段补写摘要。普通聊天与排队附件均使用原生消息 ID 和对应的 run ID 登记。只向当前用户的父线程回写用户可见的摘要。
 
 ```json
 {

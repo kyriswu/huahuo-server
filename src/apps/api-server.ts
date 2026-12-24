@@ -22,6 +22,7 @@ import { createWorldSearch, type WorldSearchService } from '../modules/external-
 import type { VerifyWorldWorkload } from '../modules/external-world/search/internal-routes.js';
 import { createWorldMtls } from '../http/world-mtls.js';
 import { ChatService } from '../modules/chat/service.js';
+import { ManticoreChatMessages } from '../integrations/search-index/chat-messages.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
@@ -160,7 +161,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
  registerClientLogRoute(app,storageService,resourceClaims);
- const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl);
+ const chatIndex = options.config.manticore && new ManticoreChatMessages(options.config.manticore);
+ const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl,chatIndex,app.log);
  registerChatRoutes(app, chat);
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
  const imageLinks=new RagImageLinks(storageService);
