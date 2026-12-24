@@ -123,6 +123,7 @@ export class InvestigationTools {
     const terms = call.tool === 'searchFile' ? call.args.groups : call.args.terms.length ? [call.args.terms] : [];
     const { facts, direct } = await readEvidence(summary, terms, new Set(), signal);
     if (call.tool === 'searchFile') {
+      const traceHint = direct.length ? '\n附件里的追踪号可以用 readServiceLogs 核对服务端请求记录。' : '';
       if (!registered && summary.identity) {
         const hint = {
           idPrefix: summary.identity.userId,
@@ -131,21 +132,32 @@ export class InvestigationTools {
         return (
           '本地日志摘录：\n' +
           facts.join('\n').slice(0, 1250) +
+          traceHint +
           '\n' +
           (await this.referencedLog(hint, scope, sources, question, call.args.groups, signal))
         );
       }
       return (
         (registered ? '已核对登记日志，可查同账号测试库和 Loki。' : '本地文件没有核对到登记记录。') +
+        traceHint +
         '\n' +
         facts.join('\n')
       );
     }
-    if (!registered)
+    const correlated = direct.filter((d) => !terms.length || d.score > 0);
+    if (!registered && (call.tool !== 'readServiceLogs' || !direct.length))
       return '未找到与本附件相符的登记账号。无法按账号关联单次事件，可按真实时间、路由和状态查测试 Loki 汇总。';
+    if (!registered) {
+      const results: string[] = [];
+      for (const trace of (correlated.length ? correlated : direct).slice(0, 3)) {
+        const result = await this.service.traceEvidence(trace.trace, summary, signal);
+        results.push('与 ' + trace.loc + ' 同一追踪号：' + result.state,
+          ...result.evidence.map(item => item.at + ' ' + item.summary));
+      }
+      return results.join('\n');
+    }
     const { userId } = registered,
       { from, to } = summary;
-    const correlated = direct.filter((d) => !terms.length || d.score > 0);
     const tasks = correlated.length
       ? await this.service.business.tasksByTrace(
           userId,
@@ -209,10 +221,10 @@ export class InvestigationTools {
       );
     }
     if (!tasks.length || !results.some((s) => s.endsWith(':matched') || s.endsWith('：matched'))) {
-      for (const trace of correlated.slice(0, 3)) {
-        const res = await this.service.monitor.byUserTrace(userId, trace.trace, from, to, signal);
+      for (const trace of (correlated.length ? correlated : direct).slice(0, 3)) {
+        const res = await this.service.traceEvidence(trace.trace, summary, signal, userId);
         results.push(
-          '与 ' + trace.loc + ' 同一账号和追踪号：' + res.state,
+          '与 ' + trace.loc + ' 同一追踪号：' + res.state,
           ...res.evidence.map((x) => x.at + ' ' + x.summary),
         );
       }

@@ -1,7 +1,7 @@
 import type { Evidence } from '../../contracts/diagnostics.js';
 import type { DiagnosticSettings } from './config.js';
 import { fields } from './log-text.js';
-import { tracePattern } from './archive.js';
+import { httpTracePattern, tracePattern } from './archive.js';
 import type { Candidate } from './database.js';
 import { readJsonResponse, type LokiState } from './remote.js';
 
@@ -23,6 +23,14 @@ const messages: Record<string, string> = {
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
+function httpFailureSummary(row: Record<string, unknown>) {
+  const { event, statusCode, route } = row;
+  if (event !== 'http.server.completed' || typeof statusCode !== 'number' || !Number.isInteger(statusCode) ||
+      statusCode < 400 || statusCode > 599) return undefined;
+  if (route === '/internal/v1/gateway/auth') return '网关鉴权返回 HTTP ' + statusCode;
+  const routeLabel = typeof route === 'string' && /^\/api\/[A-Za-z0-9_:/.*-]{1,140}$/.test(route) ? ' · ' + route : '';
+  return '服务端返回 HTTP ' + statusCode + routeLabel;
+}
 export interface LokiEvidence {
   state: LokiState;
   evidence: Evidence[];
@@ -31,6 +39,7 @@ type LogTarget = Pick<Candidate, 'taskId' | 'resourceId' | 'traceId' | 'at' | 'u
 export interface MonitoringReader {
   countRequests?(route:string,status:number,at:string,signal:AbortSignal):Promise<string>;
   byUserTrace(userId: string, trace: string, from: number, to: number, signal: AbortSignal): Promise<LokiEvidence>;
+  byHttpFailure?(trace: string, from: number, to: number, signal: AbortSignal): Promise<LokiEvidence>;
   related(candidate: LogTarget, signal: AbortSignal): Promise<LokiEvidence>;
 }
 
@@ -72,17 +81,24 @@ export class LokiReader implements MonitoringReader {
     return this.lookup('traceId', trace, from, to, signal, trace, userId);
   }
 
+  async byHttpFailure(trace: string, from: number, to: number, signal: AbortSignal): Promise<LokiEvidence> {
+    if (this.settings.environment !== 'test' || !httpTracePattern.test(trace)) return { state: 'unscoped', evidence: [] };
+    return this.lookup('traceId', trace, from, to, signal, trace, undefined, true);
+  }
+
   private async lookup(field: 'traceId' | 'taskId' | 'resourceId', id: string, from: number, to: number,
-    signal: AbortSignal, trace?: string, userId?: string): Promise<LokiEvidence> {
+    signal: AbortSignal, trace?: string, userId?: string, httpFailureOnly = false): Promise<LokiEvidence> {
     const env = this.settings.environment === 'production' ? 'prod' : 'test';
     const start = Math.max(0, from);
     const end = Math.min(Date.now() + 300_000, to, start + 86_400_000);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return { state: 'unscoped', evidence: [] };
     const url = new URL('/loki/api/v1/query_range', this.settings.lokiOrigin);
-    const selector = userId ? '{env="' + env + '",service=~".+"}' :
+    const selector = httpFailureOnly ? '{env="test",service=~"huahuo-server|huahuo-agent",role=~"api-server|agent"}' :
+      userId ? '{env="' + env + '",service=~".+"}' :
       '{env="' + env + '",service="huahuo-server",role=~"api-server|worker|scheduler"}';
     url.searchParams.set('query', selector + ' |= ' + JSON.stringify(id) + ' | json | ' + field + '=' + JSON.stringify(id) +
-      (userId ? ' | userId=' + JSON.stringify(userId) : ''));
+      (userId ? ' | userId=' + JSON.stringify(userId) : '') +
+      (httpFailureOnly ? ' | event="http.server.completed" | statusCode >= 400 | statusCode <= 599 | __error__=""' : ''));
     url.searchParams.set('start', String(BigInt(Math.trunc(start)) * 1_000_000n));
     url.searchParams.set('end', String(BigInt(Math.trunc(end)) * 1_000_000n));
     url.searchParams.set('limit', '30');
@@ -99,8 +115,11 @@ export class LokiReader implements MonitoringReader {
       const matches: Evidence[] = [];
       for (const rawStream of data.result) {
         const stream = object(rawStream), labels = object(stream?.stream);
-        if (!labels || labels.env !== env || typeof labels.service !== 'string' ||
-            (!userId && (labels.service !== 'huahuo-server' || typeof labels.role !== 'string' || !roles.has(labels.role))) || !Array.isArray(stream?.values)) continue;
+        if (!labels || labels.env !== env || typeof labels.service !== 'string' || !Array.isArray(stream?.values)) continue;
+        if (httpFailureOnly && !((labels.service === 'huahuo-server' && labels.role === 'api-server') ||
+            (labels.service === 'huahuo-agent' && labels.role === 'agent'))) continue;
+        if (!httpFailureOnly && !userId && (labels.service !== 'huahuo-server' ||
+            typeof labels.role !== 'string' || !roles.has(labels.role))) continue;
         for (const rawValue of stream.values) {
           if (!Array.isArray(rawValue) || typeof rawValue[0] !== 'string' || !/^\d{16,20}$/.test(rawValue[0]) ||
               typeof rawValue[1] !== 'string') continue;
@@ -110,6 +129,11 @@ export class LokiReader implements MonitoringReader {
           try { row = object(JSON.parse(rawValue[1])); } catch { continue; }
           if (!row || row[field] !== id || row.env !== env || row.service !== labels.service || row.role !== labels.role || (userId && row.userId !== userId)) continue;
           if (trace && typeof row.traceId === 'string' && row.traceId !== trace) continue;
+          if (httpFailureOnly) {
+            const summary = httpFailureSummary(row);
+            if (summary) matches.push({ source: 'loki', at: new Date(time).toISOString(), summary });
+            continue;
+          }
           const summary = (typeof row.event === 'string' && Object.hasOwn(definitions, row.event) ? definitions[row.event] : undefined)
             ?? (typeof row.msg === 'string' && Object.hasOwn(messages, row.msg) ? messages[row.msg] : undefined)
             ?? '已找到该对象的一条关联服务日志';
