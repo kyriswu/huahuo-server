@@ -105,7 +105,8 @@ export class SystemTags {
           WHERE id=$1`, [id, after.name, after.description, after.sortOrder, after.enabled]);
       } else {
         if (tags.some(tag => tag.parentId === id)) throw new DomainError(409, 'SYSTEM_TAG_HAS_CHILDREN');
-        if ((await tx.query('SELECT 1 FROM collection_topics WHERE tag_id=$1 LIMIT 1', [id])).rowCount) {
+        if ((await tx.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM collection_topics WHERE tag_id=$1)
+          OR EXISTS (SELECT 1 FROM news_article_tags WHERE tag_id=$1)`, [id])).rowCount) {
           throw new DomainError(409, 'SYSTEM_TAG_IN_USE');
         }
         await tx.query('DELETE FROM system_tags WHERE id=$1', [id]);

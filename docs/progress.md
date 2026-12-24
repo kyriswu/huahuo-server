@@ -10,6 +10,10 @@
 
 Server 已支持 HuoX 异步补写会话摘要，列表返回可空的 `summary`。Agent 生成和上报待接入。[联调及验收记录](acceptance/chat-history-management.md#会话摘要联调)
 
+## P11 资讯正文就绪后逐篇打标
+
+启用 `WORLD_ENABLED` 后，负责 `maintenance` 队列的 Worker 自动消费 `content_ready` 事件。首次启用仅处理北京时间当日零点及以后首次采集的文章。缺少 Jev 配置时保留待办并继续处理撤回，补齐后重启续跑。打标限定启用的三级系统标签，支持替换各环节或整套打标器。未部署。[运行说明和验收记录](acceptance/news-tagging.md)
+
 ## P11 外部世界公共检索 P6（2026-12-22）
 
 P5 已提交 `504ad498`。P6 通过同一 API 进程的独立双向 TLS 监听提供检索和回读，补充运行指标和调用方验收脚本。同一隔离索引回放 P5 的 150 道题，跨进程与进程内响应一致，1,500 条引用回读一致。测试环境真实调用方接入与长期运行待验收。默认关闭，未部署。[接入与验证记录](acceptance/external-world-p6.md)

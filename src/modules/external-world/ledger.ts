@@ -193,7 +193,7 @@ export async function requestRebuild(pool:pg.Pool, articleId:number) {
   return result.rowCount === 1;
 }
 
-export async function worldChanges(pool:pg.Pool, after:string, limit=100) {
+export async function worldChanges(pool:pg.Pool | pg.PoolClient, after:string, limit=100) {
   ensure(/^(0|[1-9]\d{0,15})$/.test(after) && Number.isSafeInteger(Number(after)) && validId(limit,500));
   const changes = await pool.query<{cursor_id:string; article_id:string; event_kind:Event; input_hash:string|null}>(
     'SELECT cursor_id,article_id,event_kind,input_hash FROM world_changes WHERE cursor_id>$1 ORDER BY cursor_id LIMIT $2',
