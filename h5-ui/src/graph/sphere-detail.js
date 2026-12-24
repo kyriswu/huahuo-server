@@ -93,3 +93,49 @@ export function focusGradient(ctx, path, forward, grain, weight, tailPower) {
   ramp.addColorStop(last,'#ffd5a200');
   return ramp;
 }
+
+// 稀疏全景只保留几条不扎堆的短实线，弧光周围留出黑色空间。
+export function overviewArcs(edges, stars, {ends, priorities}, nodeOpacity, latest, width, height) {
+  const count = stars.length;
+  const maxLength = count < 30 ? 1.42 : .64;
+  const limit = Math.min(7,Math.max(1,Math.round(4.7*Math.sqrt(count/300))));
+  const candidates = [];
+  let shortest = null;
+  for (const edge of edges) {
+    const a = ends[edge*2], b = ends[edge*2+1];
+    const p = stars[a], q = stars[b];
+    const depth = Math.min(p.view[2],q.view[2]);
+    const distance = Math.hypot(p.px-q.px,p.py-q.py);
+    if (depth < .125 || distance < .105 || distance >= maxLength) continue;
+    if (Math.min(nodeOpacity(a),nodeOpacity(b))<.18) continue;
+    if (Math.min(p.x,q.x,p.y,q.y)<3 || Math.max(p.x,q.x)>width-3 || Math.max(p.y,q.y)>height-5) continue;
+    const hot = (p.hub || a===latest)&&p.view[2]>.39 || (q.hub || b===latest)&&q.view[2]>.39;
+    if (!hot && count>30 && distance>.405) {
+      // 视角内没有更短的线时，只保留一条稍长的可见关联。
+      if (distance<.55 && (!shortest || distance<shortest.distance)) shortest = { edge, distance };
+      continue;
+    }
+    const score = 3.4*Number(hot)+.62*Number(a===latest || b===latest)+.58*depth+
+      .36*priorities[edge]+.5*(p.grain+q.grain)-2.56*Math.abs(distance-.24);
+    candidates.push({edge,a,b,score});
+  }
+  if (!candidates.length && shortest) return [shortest.edge];
+  candidates.sort((p,q)=>q.score-p.score || p.edge-q.edge);
+  const chosen = [], used = new Set();
+  const cross = (a,b,c) => (b.px-a.px)*(c.py-a.py)-(b.py-a.py)*(c.px-a.px);
+  for (const item of candidates) {
+    const {a,b} = item;
+    if (used.has(a) || used.has(b)) continue;
+    const p = stars[a], q = stars[b];
+    if (chosen.some(other=>{
+      const u = stars[other.a], v = stars[other.b];
+      return cross(p,q,u)*cross(p,q,v)<0 && cross(u,v,p)*cross(u,v,q)<0 ||
+        Math.hypot(p.px+q.px-u.px-v.px,p.py+q.py-u.py-v.py)<.58;
+    })) continue;
+    used.add(a);
+    used.add(b);
+    chosen.push(item);
+    if (chosen.length>=limit) break;
+  }
+  return chosen.map(item=>item.edge);
+}

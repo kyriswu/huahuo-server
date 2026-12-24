@@ -8,7 +8,7 @@ import { arcPath, clamp, compose, fromTo, identity, lens, matrix, pathDistance,
   crowding, overviewOrientation, rotate, sphereLayout, sphereStyle, surface, turn } from './sphere.js';
 import { createSky } from './sphere-gl.js';
 import { createCanvasSky } from './sphere-canvas.js';
-import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sphere-detail.js';
+import { overviewArcs, endpointWeight, focusGradient, localTitles, selectionGuide } from './sphere-detail.js';
 import { entrance, flightProgress, flyTo, focusScale, maxFocusScale, returnFlight, enlarge, isSlowMotionFrame } from './sphere-motion.js';
 import { createLights } from './sphere-lights.js';
 import { chronologicalNodes } from './model.js';
@@ -406,12 +406,27 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     visible.sort((a,b) => data.levels[b]-data.levels[a]);
     // 覆盖整个球面的关联预算，保留 regionEdges 原有的分层、优先级和选中上限。
     const area = Math.max(width*2*centerY,4*Math.PI*base*base);
-    let edges = regionEdges(visible,topology,data,level,area*(count >= 1000 ? .32 : 1),selected,6);
-    if (selected !== null) {
+    let edges = browse ? [] : regionEdges(visible,topology,data,level,area*(count >= 1000 ? .32 : 1),selected,6);
+    if (!browse && selected !== null) {
       edges = focusEdges.concat(edges.filter(e => ends[e*2] !== selected && ends[e*2+1] !== selected));
     }
-    if (browse) edges = edges.filter(edge => !browse.neighbors.some(item=>item.edge===edge));
-    region = { level, background, zoom, points, visible, edges };
+    // 保留原有层级与实际拓扑。只给亮点补充候选，仍共用全景线数上限。
+    let previewEdges = edges;
+    if (!browse && selected===null) {
+      const candidates = new Set(edges);
+      const present = i => !hidden.has(i) && (data.levels[i] >= background || i===latest || labelIds.includes(i));
+      for (const p of points) {
+        if (!p.hub && p.id!==latest) continue;
+        const end = Math.min(data.offsets[p.id+1],data.offsets[p.id]+36);
+        for(let k=data.offsets[p.id];k<end;k++) {
+          const edge=data.links[k];
+          const a=ends[edge*2], b=ends[edge*2+1];
+          if (present(a===p.id ? b : a)) candidates.add(edge);
+        }
+      }
+      previewEdges = [...candidates];
+    }
+    region = { level, background, zoom, points, visible, edges, previewEdges };
   }
 
   function project() {
@@ -429,49 +444,15 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       drawn.push(star);
     }
   }
-  // 稀疏全景只保留几条不扎堆的短实线，弧光周围留出黑色空间。
-  function overviewArcs() {
-    const maxLength = count < 30 ? 1.53 : .51;
-    const limit = Math.ceil(8*Math.sqrt(count/170));
-    const candidates = [];
-    for (const edge of region.edges) {
-      const a = ends[edge*2], b = ends[edge*2+1];
-      const p = stars[a], q = stars[b];
-      const depth = Math.min(p.view[2],q.view[2]);
-      const distance = Math.hypot(p.px-q.px,p.py-q.py);
-      if (depth < .102 || distance < .086 || distance >= maxLength) continue;
-      const score = 1.4*Number(a===latest || b===latest)+1.1*Number(p.hub || q.hub)+1.14*depth+
-        .36*priorities[edge]+.5*(p.grain+q.grain)-2.56*Math.abs(distance-.24);
-      candidates.push({edge,a,b,score});
-    }
-    candidates.sort((p,q)=>q.score-p.score || p.edge-q.edge);
-    const chosen = [], used = new Map();
-    const cross = (a,b,c) => (b.px-a.px)*(c.py-a.py)-(b.py-a.py)*(c.px-a.px);
-    for (const item of candidates) {
-      const {a,b} = item;
-      const left = used.get(a) ?? 0, right = used.get(b) ?? 0;
-      if (left+right > 1) continue;
-      const p = stars[a], q = stars[b];
-      if (chosen.some(other=>{
-        if (a===other.a || a===other.b || b===other.a || b===other.b) return false;
-        const u = stars[other.a], v = stars[other.b];
-        return cross(p,q,u)*cross(p,q,v)<0 && cross(u,v,p)*cross(u,v,q)<0 ||
-          Math.hypot(p.px+q.px-u.px-v.px,p.py+q.py-u.py-v.py)<.39;
-      })) continue;
-      used.set(a,left+1);
-      used.set(b,right+1);
-      chosen.push(item);
-      if (chosen.length>=limit) break;
-    }
-    return chosen.map(item=>item.edge);
-  }
-
   function prepareEdges() {
     tips.clear();
     paths.length = 0;
-    const arcWeight = count < 1200 && !browse ? clamp((2.15-scale)/.40,0,1) : 0;
-    const overview = arcWeight && selected === null ? new Set(overviewArcs()) : null;
-    for (const edge of region.edges) {
+    if (browse) return;
+    const arcWeight = selected===null ? clamp((2.4-scale)/.98,0,1) :
+      count<1200 ? clamp((2.15-scale)/.4,0,1) : 0;
+    const overview = arcWeight && selected === null ? new Set(overviewArcs(region.previewEdges,stars,topology,nodeOpacity,latest,width,height)) : null;
+    const subset = overview && arcWeight < 1 ? new Set([...region.edges, ...overview]) : overview;
+    for (const edge of subset ?? region.edges) {
       const a = ends[edge*2], b = ends[edge*2+1];
       const left = stars[a], right = stars[b];
       const depth = Math.min(left.view[2],right.view[2]);
@@ -483,7 +464,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       // 由端点方向决定弯曲方向。方位接近的两条边走向一致，避免在起点绕成交叉。
       const phi = Math.atan2(right.py-left.py,right.px-left.px);
       const bend = focus ? -.12*Math.cos(phi-.24) :
-        Math.sign((left.px*right.py-left.py*right.px)||1)*(.126+.056*left.grain)*arc;
+        clamp((left.px*right.py-left.py*right.px)*28,-1,1)*(.126+.056*left.grain)*arc;
       const path = arcPath(left.view,right.view,radius,bend,left.shell,right.shell);
       paths.push({ a,b,edge,path,focus,alpha,depth,arc });
       if (focus) tips.add(a === selected ? b : a);
@@ -521,12 +502,13 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       count,style,dense:region.dense,rotation:matrix(orientation) });
   }
   function paintEdges() {
+    if (browse || !paths.length) return;
     ctx.save();
     ctx.translate(width/2,centerY);
     ctx.lineJoin = 'round';
     const dim = shade();
     // 全景压低常显线，放大时渐进恢复。主动选中的连线和翻一翻保留原亮度。
-    const overview = browse ? 1 : .46+.54*clamp((scale-1)/2,0,1);
+    const overview = .46+.54*clamp((scale-1)/2,0,1);
     const background = (1-dim)*(1-.35*clamp((scale-1)/3,0,1)) + dim*.43*(1-.79*clamp((scale-1)/2,0,1));
     for (const { path, focus, alpha, depth, a, b, gradient, arc } of paths) {
       if (focus) {
@@ -545,12 +527,14 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
         ctx.globalAlpha = overview*Math.min(1,alpha*background*exposure*(.74+.26*depth)/(1+distance*1.15))*(1-.42*region.dense);
         if (arc) {
           const line=ctx.createLinearGradient(path[0],path[1],path.at(-2),path.at(-1));
-          line.addColorStop(0,'#ffd198');
-          line.addColorStop(.46,'#e9b37e72');
-          line.addColorStop(1,'#ffe6c9');
+          const from = p.hub || a===latest, to = q.hub || b===latest;
+          line.addColorStop(0,from?'#ffce91':'#ffe1c7c5');
+          line.addColorStop(.50,'#f4c98c61');
+          line.addColorStop(1,to?'#ffce91':'#ffe1c7c5');
           ctx.strokeStyle=line;
-          ctx.lineWidth+=(.61-ctx.lineWidth)*arc;
-          ctx.globalAlpha+=((.51+.31*depth)*alpha*background-ctx.globalAlpha)*arc;
+          ctx.lineWidth+=((from||to ? .64 : .52)-ctx.lineWidth)*arc;
+          const alphaArc=((from||to ? .54 : .32)+.20*depth)*alpha*background;
+          ctx.globalAlpha+=(alphaArc*clamp((depth-.125)/.14,0,1)*clamp(1-dim/.68,0,1)-ctx.globalAlpha)*arc;
         }
       }
       ctx.beginPath();
