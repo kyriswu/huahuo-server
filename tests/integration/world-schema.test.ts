@@ -169,12 +169,27 @@ it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingest
   expect(label('owner')).toBe(await realpath(process.cwd()));
   const sql=(await readFile('scripts/release/changes/20261224-world-pipeline/verify-db.sql','utf8')).trim().replace(/;$/, '')
     .replace("'revoked_at','asr_required'", "'revoked_at','asr_required','asr_material'");
+  const asrSql=(await readFile('scripts/release/changes/20261224-world-asr/verify-db.sql','utf8')).trim().replace(/;$/, '');
   const checkAs=(role:string, name:string)=>`SET LOCAL ROLE ${role};
     SELECT '${name}',bool_and(ok) FROM (${sql}) checks; RESET ROLE;`;
+  const checkAsr=(role:string, name:string)=>`SET LOCAL ROLE ${role};
+    SELECT 'asr ${name}',bool_and(ok) FROM (${asrSql}) checks; RESET ROLE;`;
   const input=`BEGIN;
     CREATE ROLE huahuo_normal NOLOGIN;
     GRANT huahuo_worker,huahuo_scheduler,huahuo_api TO huahuo_normal;
     GRANT huahuo_migrator TO huahuo_admin;
+    ${checkAsr('huahuo_normal','shared login')}
+    ${checkAsr('huahuo_migrator','migration verifier')}
+    ${checkAsr('huahuo_admin','platform admin as runtime')}
+    GRANT SELECT (object_version) ON public.world_asr_parts TO huahuo_admin;
+    ${checkAsr('huahuo_normal','explicit admin read')}
+    REVOKE SELECT (object_version) ON public.world_asr_parts FROM huahuo_admin;
+    GRANT SELECT ON public.world_asr_parts TO PUBLIC;
+    ${checkAsr('huahuo_normal','public read')}
+    REVOKE SELECT ON public.world_asr_parts FROM PUBLIC;
+    REVOKE huahuo_worker FROM huahuo_normal;
+    ${checkAsr('huahuo_normal','missing worker')}
+    GRANT huahuo_worker TO huahuo_normal;
     ${checkAs('huahuo_normal','shared login')}
     ${checkAs('huahuo_migrator','migration verifier')}
     ${checkAs('huahuo_admin','platform admin as runtime')}
@@ -202,6 +217,8 @@ it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingest
   const result=execFileSync('docker',['exec','-i',container,'psql','-XqAt','-v','ON_ERROR_STOP=1',
     '-U','huahuo_bootstrap','-d','huahuo_test_'+ownedRun],{input,encoding:'utf8',timeout:15000});
   expect(result.trim().split('\n')).toEqual([
+    'asr shared login|t','asr migration verifier|t','asr platform admin as runtime|f',
+    'asr explicit admin read|f','asr public read|f','asr missing worker|f',
     'shared login|t','migration verifier|t','platform admin as runtime|f','explicit admin read|f',
     'explicit admin read during migration|f','public column grant|f',
     'public cooldown grant|f','missing handoff update|f',
