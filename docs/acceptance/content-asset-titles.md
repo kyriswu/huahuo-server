@@ -7,7 +7,7 @@
 | 类型 | 触发点 | 默认标题判断 | 内容依据 |
 | --- | --- | --- | --- |
 | 上传图片 | `saveImageInterpretation` 成功保存解读正文后 | 当前 title 恰好为“图片笔记” | 图片解读文字 |
-| 录音卡 | `finishAudioTranscription` 成功发布转写后 | audio、sourceKind=recorder_card，title 等于当前有效原音 Resource 的 file_name | 转写正文 |
+| 录音卡 | `finishAudioTranscription` 成功发布转写后 | audio、sourceKind=recorder_card，原音 Resource 有效，title 等于其 file_name 或本条录音的 recordingKey | 转写正文 |
 
 自定义标题不生成。没有可读文字、没有可用的原会话、生成失败或输出无效时保留原标题。只更新资产标题、资产版本、etag 与同步游标；原文件名、正文版本及 contentStatus 不变。开启知识库时更新索引元信息。客户端刷新原有详情或列表即可，无新增公开请求参数、状态字段或流式接口。
 
@@ -28,7 +28,7 @@ Agent 未承诺请求去重，发送前持久化 external_state。明确拒绝�
 只读核对本地 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`：
 
 - `lib/features/home/data/cd_photo_asset_import.dart:11,58` 定义并发送“图片笔记”。
-- `lib/features/cd_record_card/cd_record_card_sync.dart:260,269` 把 file.filename 作为归档标题提交。
+- `lib/features/cd_record_card/cd_record_card_sync.dart:186–197,260–269` 以 file.filename 为 recordingKey 和默认归档标题，上传原文件时按实际音频格式补齐或替换扩展名。
 
 因此这两个入口沿用当前请求即可参与自动命名，无需改成空标题。本次未修改 App。
 
@@ -83,3 +83,11 @@ TypeScript 全项目检查、构建与改动文件 ESLint 通过。7 个集成�
 ## 内容不足时保留原标题（2026-12-23）
 
 以 #474 实际部署的 24138129 为基准，Worker 使用 `NO_TITLE` 表示无法提炼主题。回归用例核对提示词、单次调用、任务成功、空错误码、原标题和 etag。类型检查、Lint、构建、隔离升级与重放（82 → 82）通过。沿用官方隔离脚本并限定标题测试，真实 PostgreSQL、Redis、Manticore 环境下集成 31 项、单元 3 项通过，Agent 使用替身。未调用真实模型。
+
+## 录音卡原始名称（2026-12-24）
+
+API 回调和 Worker 轮询、声纹处理成功后均通过 finishAudioTranscription 调用 enqueueAssetTitle。保留有效原音匹配，另将标题按 UTF-8 编成 Base64URL，精确比较 recordingSourceId 的第二段。标题恰好等于 recordingKey 时视作默认标题，单纯去掉文件扩展名不构成匹配。任务协议、版本保护和原文件名不变。不回填历史录音。
+
+回归覆盖无后缀设备名与 .mp3 上传文件、长 Unicode 记录名、与文件主名相同但不同于记录键的自定义标题。使用隔离 PostgreSQL、Redis 和本地 Agent、OSS 替身，不调用真实模型。Apifox 归档条目 542192140 已更新并回读。
+
+测试候选在 62dd7da2 上执行类型检查、Lint、构建和 3 项标题单元测试。隔离升级演练 87 → 87，无新增迁移，重复执行为空。34 项标题与 44 项存储归档集成测试通过。开发分支旧清单的 0074 / 0081 不一致未带入测试候选。
