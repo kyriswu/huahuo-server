@@ -61,7 +61,7 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
   if (supplement) top.push(supplement);
   const direct = top.map(pair => keywordMatches.has(pair.match.asset_id) ? refine(pair) : pair.match);
 
-  // Keep the existing independent deep selection, including overlapping pairs.
+  // Preserve deep ranking, but only review pairs already in the shared candidate pool.
   const deepRanked = ranked.filter(pair => pair.distance > graphDeepMinDistance);
   const deepById = new Map(deepRanked.map(pair => [pair.match.asset_id,pair]));
   const selected = new Set<Pair>();
@@ -71,7 +71,9 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
     if (first) selected.add(first);
   }
   for (const pair of deepRanked) selected.add(pair);
-  const deep = [...selected].slice(0, graphDeepLimit).map(refine);
+  const directIds = new Set(direct.map(match => match.asset_id));
+  const deep = [...selected].slice(0, graphDeepLimit)
+    .filter(pair => directIds.has(pair.match.asset_id)).map(refine);
   return {direct, deep};
 }
 

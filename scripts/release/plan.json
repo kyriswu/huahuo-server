@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-graph-ios-drawer-focus",
-  "baseRevision": "a192bf394bf8e31a58ae1b77342cc1b740fd807f",
+  "id": "20261224-graph-unified-pool",
+  "baseRevision": "13d8cbb15b020023537bb9c5e3b0374f41c9c611",
   "services": [
-    "h5"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "本期仅修正 H5 关联资产抽屉关闭按钮的触屏焦点样式。"
+      "reason": "调整新图谱任务的复判候选范围，沿用现有资产、任务及关系结构，不改写历史数据。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "触屏打开关联资产抽屉时，关闭按钮仍接收焦点，但隐藏矩形焦点边框。键盘操作保留焦点提示。",
-    "steps": "只滚动测试 H5。确认公网图谱样式和健康状态，验证 iOS WKWebView 触屏与键盘行为。",
-    "recovery": "若 H5 验收失败，沿既有发布流程恢复上一个成功的 H5 版本或前向修复。"
+    "impact": "沿用向量 Top3 和关键词补位。深层复判保留原有排序和最多三对的限制，只送审同时进入统一候选池的资产。现有任务与推荐载荷兼容。",
+    "steps": "核对测试环境上个成功版本与本次 CI，仅滚动 Worker 并复核就绪状态与部署回执。",
+    "recovery": "Worker 验收失败后按现有发布流程保留成功回执并前向修复候选。"
   },
   "smoke": "health"
 }

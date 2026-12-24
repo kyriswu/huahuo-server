@@ -35,7 +35,7 @@ describe('asset graph source evidence',()=>{
       item('river trail',['river bridge trail']),terms)).toEqual({source:'river bridge trail',excerpt:'river bridge trail'});
   });
 
-  it('takes vector top three plus the strongest additional dual hit and keeps deep evidence independent',async()=>{
+  it('shares the vector top three and keyword supplement while preserving deep evidence',async()=>{
     const items:SemanticItem[] = [
       {text:'other source topic',evidence:'river bridge trail storm'},
       {text:'crossing',evidence:'river',extraEvidence:['River bridge']},
@@ -55,13 +55,13 @@ describe('asset graph source evidence',()=>{
     const keywordHits = [hits[0]!,hits[6]!,hits[4]!].map(hit=>({...hit,slot:0}));
     const matches = await findGraphCandidates(db,'user','source',items,[[],hits,[]],candidateSource,keywordHits);
     expect(matches.direct.map(match=>match.asset_id)).toEqual([hits[0]!,hits[1]!,hits[2]!,hits[4]!].map(hit=>hit.assetId));
-    expect(matches.deep.map(match=>match.asset_id)).toEqual(hits.slice(2,5).map(hit=>hit.assetId));
+    expect(matches.deep.map(match=>match.asset_id)).toEqual([hits[2]!,hits[4]!].map(hit=>hit.assetId));
     expect(matches.direct[0]).toMatchObject({source:'River bridge',excerpt:'river bridge',similarity:.9});
     expect(matches.direct[1]).toMatchObject({source:'river',excerpt:'river'});
     expect(matches.deep[0]).toMatchObject({asset_id:hits[2]!.assetId,generation:hits[2]!.generation,
       source:'River bridge',excerpt:'river bridge',sourceTitle:'Source',targetTitle:rows[2]!.title});
     expect(mergeGraphCandidates(matches)).toEqual([
-      {...matches.deep[0],reviewMask:3}, {...matches.deep[1],reviewMask:1}, {...matches.deep[2],reviewMask:3},
+      {...matches.deep[0],reviewMask:3}, {...matches.deep[1],reviewMask:3},
       {...matches.direct[0],reviewMask:2}, {...matches.direct[1],reviewMask:2},
     ]);
     expect(query).toHaveBeenCalledOnce();
@@ -81,7 +81,7 @@ describe('asset graph source evidence',()=>{
         {...hits[4]!,version:'stale'}, hits[26]!, {...hits[5]!,generation:'stale'},
       ]);
     expect(matches.direct.map(match=>match.asset_id)).toEqual(rows.slice(0,3).map(row=>row.asset_id));
-    expect(matches.deep.map(match=>match.asset_id)).toEqual(rows.slice(22,25).map(row=>row.asset_id));
+    expect(matches.deep).toEqual([]);
     const boundary = await findGraphCandidates(db,'user','source',items,[[hits[21]!]],
       {title:'Source',terms:[]},[]);
     expect(boundary.direct[0]).toMatchObject({similarity:.76});
