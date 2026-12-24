@@ -13,6 +13,22 @@ Server 沿用签名回调和补查交付。转写任务结案时在同一 Postgr
 
 没有回执的计时留空。日志只保存业务标识及状态数据。Admin 支持按资源 ID、用户 ID、任务 ID、完成时间和状态筛选。按日期汇总可选择用户，合计成功音频时长和已取得的处理时间。
 
+## 天籁回退原因
+
+在「用量与日志 → 语音转写 → 详情」查看。Admin 接口 `GET /admin/api/v1/asr/transcription-logs?taskId=<任务 ID>` 返回两个独立字段。 `errorCode` 记录最终任务错误，`tianlaiErrorCode` 记录转回算力池时的原因。GPU 接手成功时，前者为空，后者保留。历史记录和未发生回退的任务没有回退码。
+
+| 情况 | 记录内容 |
+| --- | --- |
+| 提交时收到腾讯云错误码 | 保留原码，例如 `RequestLimitExceeded`。没有可用错误码时记 `TIANLAI_SUBMIT_FAILED` |
+| 查询遇到鉴权或参数错误 | 保留腾讯云错误码并回退。其他临时查询错误记录在 Worker 日志，继续轮询 |
+| 天籁任务状态 0、1、2、3 | 分别表示等待、执行、成功、失败。状态 3 记 `TIANLAI_TASK_FAILED`，缺失或未知状态记 `TIANLAI_INVALID_STATUS` |
+| 超时或提交结果未知 | `TIANLAI_TIMEOUT`、`TIANLAI_SUBMISSION_UNKNOWN` |
+| 音频不符合上传条件 | `TIANLAI_UNSUPPORTED_SIZE`、`TIANLAI_UNSUPPORTED_FORMAT`、`TIANLAI_AUDIO_SIZE_MISMATCH` |
+| 任务号或结果异常 | `TIANLAI_INVALID_TASK_ID`、`TIANLAI_INCOMPLETE_RESULT`、`TIANLAI_INVALID_RESULT` |
+| 处理期间关闭天籁 | `TIANLAI_DISABLED` |
+
+Worker 按任务 ID 记录错误码。临时查询异常没有结构化错误码时记 `TIANLAI_POLL_FAILED`。原始错误正文、签名请求和音频内容不写入这些日志。参见 [腾讯云录音识别结果查询](https://cloud.tencent.com/document/product/1093/37822)。
+
 ## Pod 调度
 
 后台入口为「用量与日志 → 语音转写 → Pod 调度」。

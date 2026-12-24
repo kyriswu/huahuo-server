@@ -17,7 +17,7 @@ export type AsrLogQuery = Static<typeof AsrLogQuery>;
 const AsrLog = Type.Object({
   taskId:Id,userId:Id,resourceId:Id,sourceResourceId:Nullable(Id),assetId:Nullable(Id),
   sourceKind:Type.Union([Type.Literal('asset'),Type.Literal('video'),Type.Literal('link')]),
-  state:State,errorCode:Nullable(Type.String()),traceId:Type.String(),
+  state:State,errorCode:Nullable(Type.String()),tianlaiErrorCode:Nullable(Type.String()),traceId:Type.String(),
   createdAt:DateTime,acceptedAt:Nullable(DateTime),finishedAt:DateTime,
   audioDurationMs:Nullable(Milliseconds),processingMs:Nullable(Milliseconds),elapsedMs:Milliseconds,
   waitToAcceptedMs:Nullable(Milliseconds),allocationId:Nullable(Id),computeProvider:Nullable(Type.String()),
