@@ -6,6 +6,7 @@ export interface WaitingAsrJob {
   gpu_enqueued_at: Date;
   gpu_audio_seconds: number | null;
   gpu_recovered_at: Date | null;
+  fresh_asset?: boolean;
 }
 
 export const gpuShortAudioSeconds = 600;
@@ -92,4 +93,35 @@ export function needsExtraCompute(work: WaitingAsrJob[], availability: AsrSlot[]
   const expected = project(work, availability);
   const expanded = project(work, [...availability, ...extraSlots(inventory)]);
   return work.some((job, i) => job.gpu_enqueued_at.getTime() <= now - 15_000 && expected[i]! - expanded[i]! >= 60);
+}
+
+// End-to-end targets, measured from task creation. Unknown durations use the middle tier.
+function budgetLeft(job: WaitingAsrJob, now: number) {
+  const seconds = job.gpu_audio_seconds;
+  const target = seconds === null ? 300 : seconds <= 120 ? 60 : seconds <= 1800 ? 300 : 540;
+  return target - Math.max(0, now - job.created_at.getTime()) / 1000;
+}
+
+/** Free slots have already been filled. Reserve the existing pool for work it
+ * can finish in time, then compare a single cold Pod with the remaining API work. */
+export function tianlaiFallbacks(work: WaitingAsrJob[], slots: AsrSlot[], now: number, idleMs: number, inventory?: Inventory) {
+  const expected = project(work, slots);
+  const spill = work.filter((job, i) => job.fresh_asset && expected[i]! > budgetLeft(job, now));
+  const fallback = new Set(spill.map(job => job.task_id));
+  if (!spill.length) return fallback;
+  const a10 = inventory?.candidates.find(c => c.model === 'A10' && c.qos === 'best-effort' && gpuProfile(c));
+  if (!a10) return fallback;
+  const startup = profiles.A10.startup;
+  const candidates = spill.filter(job => job.gpu_audio_seconds !== null && budgetLeft(job, now) > startup);
+  const coldSlot: AsrSlot = { device: 'cuda:0', candidate: a10, availableIn: startup };
+  const projected = project(candidates, [coldSlot, coldSlot]);
+  const eligible = candidates.filter((job, i) => projected[i]! <= budgetLeft(job, now));
+  if (!eligible.length) return fallback;
+  // Compare in yuan-seconds. Only count audio the new Pod can finish within budget.
+  const api = eligible.reduce((sum, job) => sum + job.gpu_audio_seconds!, 0) * 0.8;
+  const finish = Math.max(...project(eligible, [coldSlot, coldSlot]));
+  if ((finish + idleMs / 1000) * 3.192 < api) {
+    for (const job of eligible) fallback.delete(job.task_id);
+  }
+  return fallback;
 }

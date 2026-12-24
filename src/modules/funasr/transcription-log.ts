@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { tianlaiUrl } from '../../integrations/funasr/tianlai.js';
 
 // Record the observation once, in the transaction that closes the task.
 export async function recordTranscriptionLog(tx: pg.PoolClient, taskId: string) {
@@ -13,7 +14,7 @@ export async function recordTranscriptionLog(tx: pg.PoolClient, taskId: string) 
       t.state,t.error_code,t.trace_id,t.created_at,j.gpu_accepted_at,c.finished_at,
       j.receipt_audio_ms,j.receipt_processing_ms,
       greatest(0,round(extract(epoch FROM c.finished_at-t.created_at)*1000)::bigint),
-      j.allocation_id,CASE WHEN j.ack_pool_key IS NOT NULL THEN 'ack-cpu' ELSE a.provider END,
+      j.allocation_id,CASE WHEN j.base_url=$2 THEN 'tianlai' WHEN j.ack_pool_key IS NOT NULL THEN 'ack-cpu' ELSE a.provider END,
       CASE WHEN j.ack_pool_key IS NOT NULL THEN 'cpu' ELSE a.compute_device END,
       CASE a.gpu_best_effort WHEN true THEN 'best-effort' WHEN false THEN 'default' END,
       j.upload_attempts+j.prior_upload_attempts,j.gpu_recovered_at IS NOT NULL,j.delivery
@@ -22,5 +23,5 @@ export async function recordTranscriptionLog(tx: pg.PoolClient, taskId: string) 
     LEFT JOIN funasr_allocations a ON a.id=j.allocation_id
     CROSS JOIN completion c
     WHERE t.id=$1 AND j.chat_media_kind IS NULL
-    ON CONFLICT DO NOTHING`, [taskId]);
+    ON CONFLICT DO NOTHING`, [taskId, tianlaiUrl]);
 }

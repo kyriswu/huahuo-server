@@ -7,9 +7,10 @@ import type { AcsFunAsrOptions, AcsGpuCandidate, FunAsrDevice } from '../../inte
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import { wakeExternalTaskTx } from '../tasks/external-continuation.js';
 import { enqueueIntent, type TaskRow } from '../tasks/model.js';
-import { asrWorkSeconds, deliveryAllowanceSeconds, gpuShortAudioSeconds, gpuShortTargetSeconds, needsExtraCompute, type WaitingAsrJob } from './gpu-schedule.js';
+import { asrWorkSeconds, deliveryAllowanceSeconds, gpuShortAudioSeconds, gpuShortTargetSeconds, needsExtraCompute, tianlaiFallbacks, type WaitingAsrJob } from './gpu-schedule.js';
 import type { FunAsrNodePoolStore } from './node-pool-store.js';
 import type { FunAsrJob } from './store.js';
+import { tianlaiUrl, tianlaiTimeoutMs } from '../../integrations/funasr/tianlai.js';
 
 interface GpuAllocation {
   id: string;
@@ -56,7 +57,8 @@ export function gpuWaitingQuery(range: 'any' | 'aged' | 'short' | 'other' | 'rec
     other: `${recent} AND (j.gpu_audio_seconds>${gpuShortAudioSeconds} OR j.gpu_audio_seconds IS NULL)`,
     recovered: 'AND j.gpu_recovered_at IS NOT NULL',
   }[range];
-  return { text: `SELECT t.id AS task_id,t.created_at,j.gpu_enqueued_at,j.gpu_audio_seconds,j.gpu_recovered_at
+  return { text: `SELECT t.id AS task_id,t.created_at,j.gpu_enqueued_at,j.gpu_audio_seconds,j.gpu_recovered_at,
+        (j.asset_id IS NOT NULL AND j.upload_attempts=0 AND j.prior_upload_attempts=0 AND j.gpu_recovered_at IS NULL) AS fresh_asset
       ${acsWaitingJobsSql}
         AND ${gpuWaitStartSql}+$1*interval '1 millisecond'>now()
         ${filter}
@@ -69,7 +71,7 @@ export class AcsFunAsrPool {
   private lastDemandToken?: string | null;
 
   constructor(private readonly pool: pg.Pool, private readonly compute: FunAsrCompute,
-    private readonly options: { inventory?: AcsFunAsrOptions; maxPods: number; idleMs: number; waitMs: number; taskTimeoutMs: number; ack?: AckCapacity },
+    private readonly options: { inventory?: AcsFunAsrOptions; maxPods: number; idleMs: number; waitMs: number; taskTimeoutMs: number; ack?: AckCapacity; tianlai?: boolean },
     private readonly logger?: FastifyBaseLogger,
     private readonly cache?: Pick<ComputeStatusCache, 'readGpuDemand' | 'publishGpuDemand'>) {}
 
@@ -303,29 +305,23 @@ export class AcsFunAsrPool {
       return !expiry || expiry.getTime() > now + (asrWorkSeconds(job.gpu_audio_seconds, endpoint.device) + deliveryAllowanceSeconds) * 1000;
     };
     const remaining: WaitingAsrJob[] = [];
+    const overflow: WaitingAsrJob[] = [];
     for (const job of waiting) {
       const [target] = endpoints.filter(endpoint => endpoint.busy.length < endpoint.slots && fits(endpoint, job))
         .sort((a, b) => (job.gpu_recovered_at ? Number(a.bestEffort) - Number(b.bestEffort) : 0)
           || asrWorkSeconds(job.gpu_audio_seconds, a.device, a.candidate) - asrWorkSeconds(job.gpu_audio_seconds, b.device, b.candidate)
           || b.busy.length - a.busy.length || Number(b.bestEffort) - Number(a.bestEffort));
-      if (!target) { remaining.push(job); continue; }
-      const current = await tx.query(`SELECT 1 FROM tasks t JOIN funasr_jobs j ON j.task_id=t.id
-        WHERE t.id=$1 AND t.state='queued' AND t.external_state='none' AND t.cancel_requested_at IS NULL
-        AND j.gpu_waiting_at<=now() AND j.allocation_id IS NULL AND j.ack_pool_key IS NULL
-        AND j.finished_at IS NULL AND ${gpuWaitStartSql}+$2*interval '1 millisecond'>clock_timestamp()
-        FOR UPDATE OF t,j SKIP LOCKED`, [job.task_id,this.options.waitMs]);
-      if (!current.rowCount) continue;
-
-      const admitted = await tx.query(`UPDATE funasr_jobs SET allocation_id=$2,base_url=$3,
-        deadline_at=now()+$4*interval '1 millisecond',gpu_waiting_at=NULL,ack_pool_key=$5
-        WHERE task_id=$1 AND ($2::uuid IS NULL OR EXISTS (
-          SELECT 1 FROM funasr_allocations WHERE id=$2 AND state='active' FOR SHARE))`,
-      [job.task_id, target.allocation?.id ?? null, target.baseUrl, this.options.taskTimeoutMs, target.ackKey ?? null]);
-      if (!admitted.rowCount) { remaining.push(job); continue; }
+      if (!target) { overflow.push(job); continue; }
+      if (!await this.admit(tx, job, target)) { remaining.push(job); continue; }
       if (target.ackKey && target.busy.length === 0) await this.options.ack!.store.markBusy(tx);
       target.busy.push({ gpu_audio_seconds: job.gpu_audio_seconds, gpu_accepted_at: null });
-      await tx.query('UPDATE tasks SET available_at=now() WHERE id=$1', [job.task_id]);
-      await enqueueIntent(tx, job.task_id);
+    }
+    const slots = overflow.length ? this.slots(endpoints, now) : [];
+    const fallback = this.options.tianlai && overflow.length
+      ? tianlaiFallbacks(overflow, slots, now, this.options.idleMs, this.options.inventory) : undefined;
+    for (const job of overflow) {
+      if (fallback?.has(job.task_id)) await this.admit(tx, job);
+      else remaining.push(job);
     }
 
     for (const endpoint of endpoints) {
@@ -340,18 +336,31 @@ export class AcsFunAsrPool {
         await tx.query('UPDATE funasr_allocations SET gpu_idle_since=now() WHERE id=$1', [row.id]);
       }
     }
-    if (remaining.length) await this.expandIfNeeded(tx, remaining, endpoints, now);
+    if (remaining.length) await this.expandIfNeeded(tx, remaining, endpoints, now, slots);
   }
 
-  private async expandIfNeeded(tx: pg.PoolClient, waiting: WaitingAsrJob[], endpoints: Endpoint[], now: number) {
-    const { rows: [totals] } = await tx.query<{ count: number; active: boolean; starting: boolean; cooling: boolean }>(`SELECT
-      count(*)::int AS count,
-      coalesce(bool_or(state='active'),false) AS active,
-      coalesce(bool_or(state='active' AND gpu_url IS NULL),false) AS starting,
-      ${acsRetryPendingSql} AS cooling
-      FROM funasr_allocations WHERE provider='acs' AND state<>'released'`);
-    if (totals!.count >= this.options.maxPods || totals!.starting || totals!.cooling) return;
-    const slots = endpoints.flatMap(endpoint => {
+  private async admit(tx: pg.PoolClient, job: WaitingAsrJob, target?: Endpoint) {
+    const current = await tx.query(`SELECT 1 FROM tasks t JOIN funasr_jobs j ON j.task_id=t.id
+        WHERE t.id=$1 AND t.state='queued' AND t.external_state='none' AND t.cancel_requested_at IS NULL
+        AND j.gpu_waiting_at<=now() AND j.allocation_id IS NULL AND j.ack_pool_key IS NULL
+        AND j.finished_at IS NULL AND ${gpuWaitStartSql}+$2*interval '1 millisecond'>clock_timestamp()
+        FOR UPDATE OF t,j SKIP LOCKED`, [job.task_id,this.options.waitMs]);
+    if (!current.rowCount) return false;
+
+    const admitted = await tx.query(`UPDATE funasr_jobs SET allocation_id=$2,base_url=$3,
+        deadline_at=now()+$4*interval '1 millisecond',gpu_waiting_at=NULL,ack_pool_key=$5
+        WHERE task_id=$1 AND ($2::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM funasr_allocations WHERE id=$2 AND state='active' FOR SHARE))`,
+      [job.task_id, target?.allocation?.id ?? null, target?.baseUrl ?? tianlaiUrl,
+        target ? this.options.taskTimeoutMs : tianlaiTimeoutMs, target?.ackKey ?? null]);
+    if (!admitted.rowCount) return false;
+    await tx.query('UPDATE tasks SET available_at=now() WHERE id=$1', [job.task_id]);
+    await enqueueIntent(tx, job.task_id);
+    return true;
+  }
+
+  private slots(endpoints: Endpoint[], now: number) {
+    return endpoints.flatMap(endpoint => {
       const estimates = endpoint.busy.map(job => asrWorkSeconds(job.gpu_audio_seconds, endpoint.device, endpoint.candidate)
         - (job.gpu_accepted_at ? (now - job.gpu_accepted_at.getTime()) / 1000 : 0));
       if (estimates.length > endpoint.slots) estimates.sort((a, b) => b - a);
@@ -359,6 +368,17 @@ export class AcsFunAsrPool {
       return Array.from({ length: endpoint.slots }, (_, i) => ({ device: endpoint.device, candidate: endpoint.candidate,
         expiresIn: expires ? (expires.getTime() - now) / 1000 : undefined, availableIn: estimates[i] ?? Infinity }));
     });
+  }
+
+  private async expandIfNeeded(tx: pg.PoolClient, waiting: WaitingAsrJob[], endpoints: Endpoint[], now: number,
+    slots: ReturnType<AcsFunAsrPool['slots']>) {
+    const { rows: [totals] } = await tx.query<{ count: number; active: boolean; starting: boolean; cooling: boolean }>(`SELECT
+      count(*)::int AS count,
+      coalesce(bool_or(state='active'),false) AS active,
+      coalesce(bool_or(state='active' AND gpu_url IS NULL),false) AS starting,
+      ${acsRetryPendingSql} AS cooling
+      FROM funasr_allocations WHERE provider='acs' AND state<>'released'`);
+    if (totals!.count >= this.options.maxPods || totals!.starting || totals!.cooling) return;
     const projected = slots.map(slot => ({ ...slot, availableIn: slot.availableIn === Infinity ? 0
       : slot.availableIn <= 0 ? 30 : slot.availableIn }));
     const helps = needsExtraCompute(waiting, projected, slots.every(slot => slot.availableIn <= 0), now, this.options.inventory);
