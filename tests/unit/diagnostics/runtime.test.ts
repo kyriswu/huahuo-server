@@ -72,5 +72,10 @@ describe('read-only runtime investigation', () => {
     expect(history).toContain('该窗口无样本');
     expect(history).not.toContain('当前资源样本');
     expect(nodeUsage).toHaveBeenCalledTimes(1);
+    const historyQueries = fetcher.mock.calls.slice(4).map(([request]) => new URL(String(request)).searchParams.get('query'));
+    expect(historyQueries).toContain(
+      '100 * (1 - sum by (host,instance) (rate(node_cpu_seconds_total{job="node_exporter",env="test",mode="idle"}[5m])) / ' +
+      'sum by (host,instance) (rate(node_cpu_seconds_total{job="node_exporter",env="test"}[5m])))',
+    );
   });
 });

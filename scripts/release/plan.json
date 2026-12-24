@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-graph-ios-drawer-focus",
-  "baseRevision": "a192bf394bf8e31a58ae1b77342cc1b740fd807f",
+  "id": "20261224-diagnostics-node-cpu-history",
+  "baseRevision": "13d8cbb15b020023537bb9c5e3b0374f41c9c611",
   "services": [
-    "h5"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "本期仅修正 H5 关联资产抽屉关闭按钮的触屏焦点样式。"
+      "reason": "只修正排障助手按 Prometheus 节点历史计算 CPU 使用率的查询。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "触屏打开关联资产抽屉时，关闭按钮仍接收焦点，但隐藏矩形焦点边框。键盘操作保留焦点提示。",
-    "steps": "只滚动测试 H5。确认公网图谱样式和健康状态，验证 iOS WKWebView 触屏与键盘行为。",
-    "recovery": "若 H5 验收失败，沿既有发布流程恢复上一个成功的 H5 版本或前向修复。"
+    "impact": "Admin 排障助手用已观测到的空闲 CPU 时间占比计算节点 CPU，避免采集启动或中断后产生虚假的高使用率。",
+    "steps": "滚动测试 Admin，核对节点历史来源、跨服务排查和监控样本不足时的 CPU 计算。",
+    "recovery": "若隔离或健康验收失败，沿既有测试发布流程恢复上一个已验 Admin 镜像或前向修复。"
   },
   "smoke": "health"
 }

@@ -75,12 +75,17 @@ function metricQueries({ topic, service, node, metric }: RuntimeQuery): Metric[]
   const percentile = (name: string, by: string[], match: string) =>
     `histogram_quantile(0.95,${count(name + '_bucket', ['le', ...by], match)})`;
   switch (topic) {
-    case 'nodes': return [
-      ['主机一分钟负载', `node_load1{${host}}`],
-      ['主机 CPU 使用率 %', `100 * (1 - avg by (host,instance) (rate(node_cpu_seconds_total{${host},mode="idle"}[5m])))`],
-      ['主机内存使用率 %', `100 * (1 - node_memory_MemAvailable_bytes{${host}} / node_memory_MemTotal_bytes{${host}})`],
-      ['K8s 节点压力（1 表示存在）', `kube_node_status_condition{${nodes},status="true",condition=~"MemoryPressure|DiskPressure|PIDPressure"}`],
-    ];
+    case 'nodes': {
+      // Normalize by observed CPU time so a partial scrape window does not look like CPU usage.
+      const cpuIdle = count('node_cpu_seconds_total', ['host', 'instance'], host + ',mode="idle"');
+      const cpuTotal = count('node_cpu_seconds_total', ['host', 'instance'], host);
+      return [
+        ['主机一分钟负载', `node_load1{${host}}`],
+        ['主机 CPU 使用率 %', `100 * (1 - ${cpuIdle} / ${cpuTotal})`],
+        ['主机内存使用率 %', `100 * (1 - node_memory_MemAvailable_bytes{${host}} / node_memory_MemTotal_bytes{${host}})`],
+        ['K8s 节点压力（1 表示存在）', `kube_node_status_condition{${nodes},status="true",condition=~"MemoryPressure|DiskPressure|PIDPressure"}`],
+      ];
+    }
     case 'services': return [
       ['HTTP 完成请求/秒', count('http_requests_total', same, app)],
       ['HTTP 5xx/秒', count('http_requests_total', same, app + ',status=~"5.."')],
