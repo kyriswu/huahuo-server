@@ -89,7 +89,7 @@ it('prefers a visible bright endpoint and does not invent an overview connection
   const stars = [star(0,0,0), star(1,0,.24), star(2,.32,0,true), star(3,-.23,0)];
   const topology = {ends:[0,1, 0,2, 0,3],priorities:[1,1,1]};
   const choose = edges => overviewArcs(edges,stars,topology,()=>1,null,390,600);
-  expect(choose([0,1,2])).toEqual([1]);
+  expect(choose([0,1,2])).toEqual([1,0]);
   expect(choose([])).toEqual([]);
   stars[2].view[2] = -.2;
   expect(choose([0,1])).toEqual([0]);
@@ -97,9 +97,9 @@ it('prefers a visible bright endpoint and does not invent an overview connection
   expect(choose([0,1])).toEqual([]);
 });
 
-it('keeps a dense globe sparse even with many separated, eligible edges', () => {
+it('uses the D arc budget for separated links and caps it on dense globes', () => {
   const stars = [], ends = [], priorities = [];
-  for (const y of [-.6,-.2,.2,.6]) for (const x of [-.45,0,.45]) {
+  for (const y of [-.72,-.43,-.14,.14,.43,.72]) for (const x of [-.6,-.3,0,.3,.6]) {
     const i = stars.length;
     stars.push(star(i,x-.1,y),star(i+1,x+.1,y));
     ends.push(i,i+1);
@@ -107,19 +107,24 @@ it('keeps a dense globe sparse even with many separated, eligible edges', () => 
   }
   while (stars.length<3000) stars.push(star(stars.length,0,0));
   const edges = priorities.map((_,i)=>i);
-  const lines = overviewArcs(edges,stars,{ends,priorities},()=>1,23,390,600);
-  expect(lines).toHaveLength(7);
+  const choose = count => overviewArcs(edges,stars.slice(0,count),{ends,priorities},()=>1,23,390,600);
+  expect(choose(300)).toHaveLength(11);
+  expect(choose(500)).toHaveLength(14);
+  const lines = choose(3000);
+  expect(lines).toHaveLength(22);
   expect(lines[0]).toBe(11);
-  expect(new Set(lines.flatMap(e=>ends.slice(2*e,2*e+2))).size).toBe(14);
+  expect(new Set(lines.flatMap(e=>ends.slice(2*e,2*e+2))).size).toBe(44);
 });
 
-it('uses one slightly longer visible link only when there are no short links', () => {
+it('includes nearby arcs and limits long arcs to small overviews', () => {
   const stars = [star(0,0,0), star(1,.49,0), star(2,0,.42), star(3,-.59,0)];
   while (stars.length<100) stars.push(star(stars.length,0,0));
   const topology = {ends:[0,1, 0,2, 0,3],priorities:[1,1,1]};
   const choose = edges => overviewArcs(edges,stars,topology,()=>1,null,390,600);
-  expect(choose([0,1,2])).toEqual([1]);
+  expect(choose([0,1,2])).toEqual([1,0]);
+  expect(choose([2])).toEqual([2]);
+  while (stars.length<300) stars.push(star(stars.length,0,0));
   expect(choose([2])).toEqual([]);
   stars[1].px = .22;
-  expect(choose([0,1,2])).toEqual([0]);
+  expect(choose([0,1,2])).toEqual([0,1]);
 });

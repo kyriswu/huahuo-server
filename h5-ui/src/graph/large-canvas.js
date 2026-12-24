@@ -86,6 +86,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   canvas.setAttribute('aria-label','拖动旋转知识图谱，轻点亮点选择资产，轻点密集区域放大，双指缩放。可通过搜索查找资产。');
   const { ids, ends, priorities } = topology;
   const count = ids.length, edgeCount = priorities.length;
+  // 只有少量真实关联时，保留每一条，避免全景筛选把它们全部滤掉。
+  const sparseLinks = edgeCount <= 7 && edgeCount === (topology.totalEdges ?? edgeCount);
   const maxScale = 8 + 4 * clamp((count-3000)/7000,0,1);
   const style = sphereStyle(count);
   const lights = createLights(canvas,count,style.sparse,latest);
@@ -220,7 +222,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       focusNeighbors.add(neighbor);
     }
   }
-  const nodeOpacity = i => i === selected || focusNeighbors.has(i) || browsePoint(i) ? 1 : visibility(data.levels[i],region.zoom);
+  const nodeOpacity = i => i === selected || focusNeighbors.has(i) || browsePoint(i) ||
+    (sparseLinks && stars[i].degree > 0) ? 1 : visibility(data.levels[i],region.zoom);
 
   function schedule() {
     if (!disposed && !suspended && visible && !doc.hidden && stars && width && height && frame === null) {
@@ -401,18 +404,32 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       const i = star.id;
       if (hidden.has(i)) continue;
       if (i === selected || data.levels[i] >= level) visible.push(i);
-      if (i === selected || focusNeighbors.has(i) || browsePoint(i) || i === latest || labelIds.includes(i) || data.levels[i] >= background) points.push(star);
+      if (i === selected || focusNeighbors.has(i) || browsePoint(i) || i === latest ||
+          labelIds.includes(i) || data.levels[i] >= background || (sparseLinks && star.degree > 0)) points.push(star);
+    }
+    if (browse || sparseLinks) {
+      const edges = [];
+      // 「翻一翻」有独立的连线动画。点选时仍只显示当前资产的关联。
+      if (!browse) {
+        for (let edge = 0; edge < edgeCount; edge++) {
+          const a = ends[edge*2], b = ends[edge*2+1];
+          if (hidden.has(a) || hidden.has(b)) continue;
+          if (selected === null || a === selected || b === selected) edges.push(edge);
+        }
+      }
+      region = { level, background, zoom, points, visible, edges };
+      return;
     }
     visible.sort((a,b) => data.levels[b]-data.levels[a]);
     // 覆盖整个球面的关联预算，保留 regionEdges 原有的分层、优先级和选中上限。
     const area = Math.max(width*2*centerY,4*Math.PI*base*base);
-    let edges = browse ? [] : regionEdges(visible,topology,data,level,area*(count >= 1000 ? .32 : 1),selected,6);
-    if (!browse && selected !== null) {
+    let edges = regionEdges(visible,topology,data,level,area*(count >= 1000 ? .32 : 1),selected,6);
+    if (selected !== null) {
       edges = focusEdges.concat(edges.filter(e => ends[e*2] !== selected && ends[e*2+1] !== selected));
     }
     // 保留原有层级与实际拓扑。只给亮点补充候选，仍共用全景线数上限。
     let previewEdges = edges;
-    if (!browse && selected===null) {
+    if (selected===null) {
       const candidates = new Set(edges);
       const present = i => !hidden.has(i) && (data.levels[i] >= background || i===latest || labelIds.includes(i));
       for (const p of points) {
@@ -450,21 +467,26 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     if (browse) return;
     const arcWeight = selected===null ? clamp((2.4-scale)/.98,0,1) :
       count<1200 ? clamp((2.15-scale)/.4,0,1) : 0;
-    const overview = arcWeight && selected === null ? new Set(overviewArcs(region.previewEdges,stars,topology,nodeOpacity,latest,width,height)) : null;
+    // 全景里已画出的背景点可以承接短弧，交互层级只控制命中和近景细节。
+    const previewOpacity = id => data.levels[id] >= region.background ? 1 : nodeOpacity(id);
+    const overview = !sparseLinks && arcWeight && selected === null
+      ? new Set(overviewArcs(region.previewEdges,stars,topology,previewOpacity,latest,width,height)) : null;
     const subset = overview && arcWeight < 1 ? new Set([...region.edges, ...overview]) : overview;
     for (const edge of subset ?? region.edges) {
       const a = ends[edge*2], b = ends[edge*2+1];
       const left = stars[a], right = stars[b];
       const depth = Math.min(left.view[2],right.view[2]);
-      if (depth <= 0) continue;
+      if (depth <= 0 && !sparseLinks) continue;
       const focus = a === selected || b === selected;
-      const arc = overview?.has(edge) ? arcWeight : 0;
-      const alpha = Math.sqrt(Math.min(nodeOpacity(a),nodeOpacity(b))) * (focus || arc ? 1 : 1-arcWeight);
+      const arc = sparseLinks ? 1 : overview?.has(edge) ? arcWeight : 0;
+      const opacity = arc ? previewOpacity : nodeOpacity;
+      const alpha = Math.sqrt(Math.min(opacity(a),opacity(b))) * (focus || arc ? 1 : 1-arcWeight);
       if (!alpha) continue;
       // 由端点方向决定弯曲方向。方位接近的两条边走向一致，避免在起点绕成交叉。
       const phi = Math.atan2(right.py-left.py,right.px-left.px);
+      const direction = left.px*right.py-left.py*right.px;
       const bend = focus ? -.12*Math.cos(phi-.24) :
-        clamp((left.px*right.py-left.py*right.px)*28,-1,1)*(.126+.056*left.grain)*arc;
+        (sparseLinks ? clamp(direction*28,-1,1) : Math.sign(direction || 1))*(.126+.056*left.grain)*arc;
       const path = arcPath(left.view,right.view,radius,bend,left.shell,right.shell);
       paths.push({ a,b,edge,path,focus,alpha,depth,arc });
       if (focus) tips.add(a === selected ? b : a);
@@ -515,7 +537,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
         ctx.strokeStyle = gradient;
         ctx.lineWidth = Math.max(.62,.78/density);
         // 与已点亮的端点同步，临近层级分界时仍能沿实线找到另一端。
-        ctx.globalAlpha = .805*weight*Math.max(.65,alpha)*clamp(depth/.075,0,1);
+        const depthFade = sparseLinks ? clamp(.65+depth, .35, 1) : clamp(depth/.075,0,1);
+        ctx.globalAlpha = .805*weight*Math.max(.65,alpha)*depthFade;
       } else {
         const p = stars[a], q = stars[b];
         const sunlight = Math.max(0, -.32*(p.px+q.px)-.385*(p.py+q.py));
@@ -527,14 +550,18 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
         ctx.globalAlpha = overview*Math.min(1,alpha*background*exposure*(.74+.26*depth)/(1+distance*1.15))*(1-.42*region.dense);
         if (arc) {
           const line=ctx.createLinearGradient(path[0],path[1],path.at(-2),path.at(-1));
-          const from = p.hub || a===latest, to = q.hub || b===latest;
-          line.addColorStop(0,from?'#ffce91':'#ffe1c7c5');
-          line.addColorStop(.50,'#f4c98c61');
-          line.addColorStop(1,to?'#ffce91':'#ffe1c7c5');
+          line.addColorStop(0,'#ffd198');
+          line.addColorStop(.46,sparseLinks ? '#f4c98cb8' : '#e9b37e72');
+          line.addColorStop(1,'#ffe6c9');
           ctx.strokeStyle=line;
-          ctx.lineWidth+=((from||to ? .64 : .52)-ctx.lineWidth)*arc;
-          const alphaArc=((from||to ? .54 : .32)+.20*depth)*alpha*background;
-          ctx.globalAlpha+=(alphaArc*clamp((depth-.125)/.14,0,1)*clamp(1-dim/.68,0,1)-ctx.globalAlpha)*arc;
+          if (sparseLinks) {
+            ctx.lineWidth = 1;
+            ctx.globalAlpha = .38+.5*clamp((depth+.32)/.9,0,1);
+          } else {
+            ctx.lineWidth+=(.61-ctx.lineWidth)*arc;
+            const alphaArc=(.51+.31*depth)*alpha*background;
+            ctx.globalAlpha+=(alphaArc-ctx.globalAlpha)*arc;
+          }
         }
       }
       ctx.beginPath();
@@ -548,6 +575,19 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
         ctx.restore();
       }
       ctx.stroke();
+    }
+    // 低亮度的背面节点和密集点群中的端点也要能辨认，位置与真实节点共用投影。
+    if (sparseLinks) {
+      ctx.fillStyle = '#ffdfb6';
+      for (const {a,b} of paths) {
+        for (const id of [a,b]) {
+          const point = stars[id];
+          ctx.globalAlpha = .72 + .28*clamp(point.view[2],0,1);
+          ctx.beginPath();
+          ctx.arc(point.x-width/2,point.y-centerY,1.65,0,2*Math.PI);
+          ctx.fill();
+        }
+      }
     }
     ctx.restore();
   }

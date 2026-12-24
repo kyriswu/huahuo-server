@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-admin-asr-scheduling-copy",
-  "baseRevision": "38bb7d18667bcdf07a497ed7173ce68167d2b971",
+  "id": "20261224-graph-sparse-arcs",
+  "baseRevision": "132899787af30624c8dc70306c0b085b97b430dc",
   "services": [
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "调整 Admin 运行配置页签和处理节点说明。"
+      "reason": "只调整 H5 图谱绘制，关联数据与查询保持原状。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "更新热 GPU 与腾讯天籁的调度说明，保留仅用 ACK CPU 选项，移除重复的空闲回收行、功能开关和部署配置页签。",
-    "steps": "更新 Admin，核对运行配置的六个页签、并发与容量导航、调度说明、应急选项和空闲回收时长。",
-    "recovery": "按测试发布流程恢复上一版 Admin 镜像。"
+    "impact": "3D 全景保留少量关联，按 D 方案选择与绘制短弧线。2D、翻一翻及 App 桥接沿用当前实现。",
+    "steps": "按 test 成功回执和 CI 核对基准，滚动 H5 后验收图谱入口、稀疏关联、转球与视图切换。",
+    "recovery": "按 H5 发布流程恢复前一已验收版本或前向修复。"
   },
   "smoke": "health"
 }
