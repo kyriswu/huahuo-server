@@ -9,7 +9,7 @@ interface Props {
   data: { revision: number; values: Values; definitions: SettingDefinition[]; capacityBoundaries?: CapacityBoundary[] };
   editable: boolean;
   save(category: CapacityField['category'], values: Values): Promise<void>;
-  navigate(destination: 'nodes' | 'deployment'): void;
+  navigate(destination: 'nodes'): void;
   errorText(error: unknown): string;
 }
 
@@ -84,7 +84,9 @@ export function ConcurrencyControls({ data, editable, save, navigate, errorText 
             { title: '项目', width: 174, render: (_, item) => <><span className="font-medium">{item.label}</span><div className="configuration-meta">{item.scope}</div></> },
             { title: '限额 / 部署参考', width: 200, dataIndex: 'value' },
             { title: '配置来源', width: 185, dataIndex: 'source', render: (source: string) => <span className="configuration-field-hint">{source}</span> },
-            { title: '约束与调整方式', render: (_, item) => <><span>{item.effect}</span>{item.destination && <div><Button type="link" size="small" className="px-0" onClick={() => navigate(item.destination!)}>{item.destination === 'nodes' ? '处理节点' : '部署配置'}</Button></div>}</> },
+            { title: '约束与调整方式', render: (_, item) => <><span>{item.effect}</span>
+              {item.destination === 'nodes' && <div><Button type="link" size="small" className="px-0"
+                onClick={() => navigate('nodes')}>处理节点</Button></div>}</> },
           ]} />
       </div>
     </section>

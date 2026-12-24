@@ -1,6 +1,5 @@
-import {Alert, Button, Form, Input, InputNumber, Select, Skeleton, Switch} from 'antd';
+import {Alert, Button, Form, Input, InputNumber, Select, Skeleton} from 'antd';
 import {useCallback, useEffect, useState} from 'react';
-import {imageInterpretationPromptKey} from '../../src/modules/image-interpretations/prompt.js';
 import {AdminApiError, adminRequest, type AdminIdentity} from './session';
 import {Icon} from './icons';
 import {TabStrip} from './navigation';
@@ -11,22 +10,21 @@ import type {SettingDefinition} from '../../src/modules/runtime-settings/registr
 import type {CapacityBoundary} from '../../src/modules/runtime-settings/capacity.js';
 import './configuration.css';
 
-type SettingsCategory='rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
+type SettingsCategory='rag'|'tasks'|'storage'|'billing';
 type Values=Record<string,unknown>;
-interface Configuration {revision:number;values:Values;updatedAt:string;definitions:SettingDefinition[];capacityBoundaries?:CapacityBoundary[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
+interface Configuration {revision:number;values:Values;updatedAt:string;definitions:SettingDefinition[];capacityBoundaries?:CapacityBoundary[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
 const defaultDocumentApi=():DocumentApi=>({mode:'async',parameters:null,timeoutSeconds:3120,pollMs:2000,maxResponseBytes:67108864});
 interface Node {id:string;name:string;capabilities:('document'|'audio')[];resourceClass:'cpu'|'gpu';mode:'ecs'|'always-on';regionId:string|null;instanceId:string|null;privateIp:string|null;baseUrl:string;healthPath:string;tokenEnv:string|null;concurrency:number;idleSeconds:number;startupSeconds:number;queueSeconds:number;revision:number;eciFallback?:Record<string,unknown>|null;documentApi?:DocumentApi;}
 interface NodeStatus {state:'online'|'offline'|'starting'|'stopping'|'unknown';source:'ecs'|'eci'|'http';serviceReady:boolean|null;serviceStatus:'ready'|'unreachable'|'not_checked'|'not_running';canStart:boolean;checkedAt?:string;reason?:string;instanceStatus?:string;startup?:{taskId:string;state:string;error?:string}|null;}
 const nodeStatusLabels = { online: '在线', offline: '不在线', starting: '开机中', stopping: '停机中', unknown: '状态未知' };
 const nodeStatusDetail=(status?:NodeStatus)=>!status?'正在读取实例状态':status.state==='online'?`${status.source==='http'?'服务已运行':'实例已运行'} · ${status.serviceStatus==='ready'?'解析 API 可访问':status.serviceStatus==='not_checked'?'尚未确认解析 API 状态':'解析 API 暂不可达'}`:status.state==='starting'?'正在通过云端控制接口开机':status.state==='stopping'?'正在按空闲策略停机':status.state==='offline'?'实例或服务未运行':'无法确认实例状态，请检查查询权限和连接';
-const labels:Record<SettingsCategory,string>={rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略',features:'功能开关',deployment:'部署配置'};
+const labels:Record<SettingsCategory,string>={rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略'};
 const configurationTabs = [
   { key: 'nodes', label: '处理节点' },
   { key: 'concurrency', label: '并发与容量' },
   ...Object.entries(labels).map(([key, label]) => ({ key, label })),
 ];
-const optionLabels:Record<string,string>={disabled:'关闭',async:'异步解析',sync:'同步解析'};
 function NodeState({ status, checking = false }: { status?: NodeStatus; checking?: boolean }) {
   const state = status?.reason === 'STATUS_CHECKING' ? undefined : status?.state;
   const label = state ? nodeStatusLabels[state] : checking || status ? '检测中' : '待检测';
@@ -47,7 +45,7 @@ function errorText(cause:unknown){
 
 function SettingsEditor({data,category,editable,save}:{data:Configuration;category:SettingsCategory;editable:boolean;save:(values:Values)=>Promise<void>}){
  const [form]=Form.useForm();const [saving,setSaving]=useState(false);const [error,setError]=useState<string>();const [saved,setSaved]=useState(false);const [dirty,setDirty]=useState(false);
- const fields=data.definitions.filter(d=>d.category===category&&d.key!==imageInterpretationPromptKey&&!d.capacity);
+ const fields=data.definitions.filter(d=>d.category===category&&!d.capacity);
  useEffect(()=>{form.setFieldsValue(Object.fromEntries(fields.map(d=>[d.key,data.values[d.key]])));setDirty(false);},[data,category,form]);
  function reset() {
   form.resetFields();
@@ -77,18 +75,12 @@ function SettingsEditor({data,category,editable,save}:{data:Configuration;catego
           <div className="configuration-settings">
             {fields.map(definition => (
               <Form.Item key={definition.key} name={definition.key} label={definition.label}
-                valuePropName={definition.type === 'boolean' ? 'checked' : 'value'}
                 extra={<span className="configuration-field-hint">{definition.description}<br />生效：{definition.effect}</span>}
                 rules={definition.type === 'number' ? [{ required: true, message: '请填写有效数值。' }] : []}>
-                {definition.type === 'boolean' ? <Switch checkedChildren="开启" unCheckedChildren="关闭" />
-                  : definition.type === 'number' ? <InputNumber min={definition.min} max={definition.max} precision={0} className="w-full" />
+                {definition.type === 'number' ? <InputNumber min={definition.min} max={definition.max} precision={0} className="w-full" />
                   : definition.key === 'billing.policyVersion' ? <Select options={data.billingPolicies.map(policy => ({
                     value: policy.policy_version, label: `${policy.policy_version} · ${policy.mode}`,
                   }))} />
-                  : definition.type === 'select' ? <Select options={definition.options?.map(value => ({
-                    value, label: optionLabels[value] ?? value,
-                  }))} />
-                  : definition.type === 'text' ? <Input.TextArea rows={6} maxLength={definition.max} showCount />
                   : <Input />}
               </Form.Item>
             ))}
@@ -309,19 +301,6 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
           {(key === 'tasks' || key === 'rag') && <div><Button onClick={() => setTab('concurrency')}>查看和调整并发与容量</Button></div>}
           <SettingsEditor key={key} data={data} category={key as SettingsCategory} editable={editable}
             save={values => saveSettings(key as SettingsCategory, values)} />
-          {key === 'deployment' && <section className="surface">
-            <div className="surface-heading configuration-heading"><h2>部署环境变量</h2></div>
-            <div className="configuration-body">
-              <p className="configuration-help">连接、凭据与部署总开关由部署环境提供。这里只显示变量名，更新后需重建对应进程。</p>
-              <dl className="deployment-summary">
-                <div><dt>部署计费模式</dt><dd>{data.bootstrap.billingMode}</dd></div>
-                <div><dt>HTTP 上传硬上限</dt><dd>{data.bootstrap.uploadHardMaxBytes.toLocaleString()} 字节</dd></div>
-              </dl>
-              <ul className="deployment-keys">{data.bootstrap.environmentKeys.map(environmentKey => (
-                <li key={environmentKey}><code>{environmentKey}</code></li>
-              ))}</ul>
-            </div>
-          </section>}
         </div>
       ),
     })),
