@@ -88,8 +88,8 @@ function PolicyEditor({ policy, available }: { policy: PolicyControl; available:
     </div>
     <p className="configuration-help">
       {(draft ?? policy.current) === 'gpu-first'
-        ? '扩容优先申请 ACS GPU，GPU 缺货时可由已配置的 CPU 算力接管。'
-        : '直接使用现有 ACK CPU 节点池，跳过 GPU 申请。'}
+        ? '优先复用热 GPU。槽位忙时，预计能按时完成就排队等候。若新开 GPU 来不及或成本更高，符合条件的录音由腾讯天籁兜底。'
+        : '应急时，新任务直接使用 ACK CPU 节点池，跳过 GPU 和腾讯天籁。'}
       已排队和执行中的转写沿用原策略。
     </p>
     {error && <Alert type="error" showIcon title={error} />}
@@ -142,7 +142,6 @@ function GpuPanel({ gpu, policy }: { gpu?: AcsComputeStatus; policy?: PolicyCont
         <div><dt>命名空间</dt><dd><CopyValue value={gpu.namespace} /></dd></div>
         <div><dt>每批调度等待</dt><dd>{gpu.scheduleTimeoutSeconds} 秒</dd></div>
         <div><dt>启动上限</dt><dd>{gpu.startupTimeoutSeconds} 秒</dd></div>
-         <div><dt>空闲回收</dt><dd>{gpu.idleMs / 1000} 秒</dd></div>
         <div><dt>空闲回收</dt><dd>{gpu.idleMs / 1000} 秒</dd></div>
       </dl>
     </section>}

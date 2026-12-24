@@ -13,13 +13,13 @@
 | 任务策略 | 新任务最大次数、重试退避、四队列并发 | 次数在创建时保存；执行和每轮调度分别取快照；并发约 5 秒同步 |
 | 上传与容量 | 业务上传上限、统一用户存储额度 | 后续申请/容量检查；不删除旧对象 |
 | 计费策略 | 选择已有不可变 `billing_policies` 版本 | 后续发放使用；已发月度额度不重复发、不重写账本 |
-| 功能开关 | 文档入库、Note正文索引、标签提供器选择 | 后续请求/执行；不新增模型或知识库 |
-| 部署配置 | 变量名、云端控制与内网API调用开关（只读） | 修改部署环境并重建对应进程 |
+
+运行配置页沿用已保存的文档入库和资产正文索引设置。没有保存值时，文档入库默认开启，资产正文索引默认关闭。部署变量由部署环境管理。
 
 ## 当前处理服务
 
 - 文档解析使用基于 Docling 的纯 CPU 服务 `huahuo-doc-parse`。启用 ACK 模式时，新任务绑定文档 CPU 池，后台展示 Worker 上报的池和任务状态。现有 CPU ECS 节点仍可供尚未切换的环境使用。 [解析服务源码](https://github.com/kyriswu/huahuo-doc-parse/blob/main/README.md) · [按任务申请和回收](document-parser-machine.md#ack-cpu-按任务申请和回收)
-- ASR 语音转写两路都使用 Nano。默认优先申请 ACS GPU，GPU 未能就绪时由原 ACK CPU 池接管。仅用 ACK CPU 时直接进入现有节点池。后台按 Worker 上报分别显示候选型号、调度与回收时限、任务及节点状态。 [转写算力手册](funasr-compute.md)
+- ASR 优先复用热 GPU。槽位忙时，预计能按时完成的任务继续排队。启用天籁后，若新开 GPU 来不及或成本更高，符合条件的录音由天籁兜底。应急选择「仅用 ACK CPU」时，新任务直接进入 ACK CPU 节点池。 [转写算力手册](funasr-compute.md)
 
 每个 HTTP 业务请求/Worker 执行读取一版 DB 配置，通过 AsyncLocalStorage 隔离；执行中不随后台保存而改变。TXT、Markdown、CSV、PDF、Office 等源文件统一由外部服务读取 OSS 链接并解析；Server 不下载或转发源文件。CPU/GPU 参数不会自动互转。各文档节点分别保存 `documentApi`，无需共用 CPU/GPU 提取 JSON。现有 LLM/Dify 标签适配器仍未接入，选择它们不会凭空产生能力；生产拒绝 deterministic。
 
