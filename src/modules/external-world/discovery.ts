@@ -96,16 +96,20 @@ async function topics(tx: pg.PoolClient, supported: readonly Platform[], key?: s
     WHERE t.platform=ANY($1::text[]) AND ($2::text IS NULL OR t.source_key=$2)`, [supported, key])).rows;
 }
 
-/** A pause takes effect before the scheduler refreshes its source projection. */
-export async function mayFetchWorldDetail(pool: pg.Pool, articleId: number, token?:string): Promise<boolean> {
+// The GPU collector and the submission fence also check the live dictionary.
+// Pausing any one source leaves a work eligible if another source still owns it.
+export const enabledWorldSource = `EXISTS (
+  SELECT 1 FROM world_sources s JOIN (${enabledTopics}) topic
+    ON topic.platform=s.platform AND topic.source_key=s.source_key
+  WHERE s.enabled AND s.platform=i.platform
+    AND (s.source_key=i.source_key OR s.source_key=ANY(i.source_keys)) )`;
+
+export async function mayFetchWorldDetail(pool: Pick<pg.Pool,'query'>, articleId: number, token?:string): Promise<boolean> {
   if (!Number.isSafeInteger(articleId) || articleId < 1) return false;
   const result = await pool.query<{allowed: boolean}>(`
     SELECT EXISTS (
       SELECT 1 FROM world_ingest_items i
-      JOIN world_sources s ON s.enabled AND s.platform=i.platform
-        AND (s.source_key=i.source_key OR s.source_key=ANY(i.source_keys))
-      JOIN (${enabledTopics}) t ON t.platform=s.platform AND t.source_key=s.source_key
-      WHERE i.article_id=$1 AND i.revoked_at IS NULL
+      WHERE i.article_id=$1 AND i.revoked_at IS NULL AND ${enabledWorldSource}
         AND ($2::uuid IS NULL OR (i.lease_token=$2 AND i.lease_until>clock_timestamp()))
     ) AS allowed`, [articleId,token ?? null]);
   return result.rows[0]?.allowed === true;
@@ -169,7 +173,7 @@ export async function syncWorldSources(pool: pg.Pool, supported: readonly Platfo
   });
 }
 
-function nextScan(state: Record<string,unknown>, due: Date, topic: Topic, provider: WorldProvider) {
+function nextScan(state: Record<string,unknown>, due: Date, topic: Topic, provider: Omit<WorldProvider,'detail'>) {
   const decoded = resumeWorldScan(state,topic.quota);
   // A corrupt budget cannot be reset to zero. End this round without sending
   // the cursor upstream and recover at the next scheduled time.
@@ -194,7 +198,7 @@ function nextScan(state: Record<string,unknown>, due: Date, topic: Topic, provid
   } satisfies Scan;
 }
 
-async function claim(pool: pg.Pool, key: string, provider: WorldProvider) {
+async function claim(pool: pg.Pool, key: string, provider: Omit<WorldProvider,'detail'>) {
   return transaction(pool, async tx => {
     const row = (await tx.query<{scan_state: Record<string,unknown>; platform: Platform; next_run_at: Date}>(`
       SELECT scan_state, platform, next_run_at FROM world_sources
@@ -218,7 +222,7 @@ async function claim(pool: pg.Pool, key: string, provider: WorldProvider) {
   });
 }
 
-async function listPage(provider: WorldProvider, topic: Topic, scan: Scan, signal: AbortSignal) {
+async function listPage(provider: Omit<WorldProvider,'detail'>, topic: Topic, scan: Scan, signal: AbortSignal) {
   const {platform, keyword, tagId} = topic;
   const limit = Math.min(maxPageSize, topic.quota - scan.valid_count);
   const page = await provider.list({platform, keyword, tagId, limit, page:scan.next_page, offset:scan.items_seen,
@@ -250,7 +254,7 @@ async function listPage(provider: WorldProvider, topic: Topic, scan: Scan, signa
 }
 
 /** Worker. One network request outside both transactions. The queue never owns the cursor. */
-export async function discoverWorldPage(pool: pg.Pool, key: string, provider: WorldProvider,
+export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Omit<WorldProvider,'detail'>,
   signal?: AbortSignal): Promise<number> {
   signal?.throwIfAborted();
   const lease = await claim(pool, key, provider);

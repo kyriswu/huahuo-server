@@ -5,12 +5,13 @@ import { claim, reserve, type ItemStage, type Lease } from './ledger.js';
 import { operation, type IndexPlan, type SavePlan } from './ingest-plan.js';
 import { buildChunks, ensure, ids, indexSpec, inputHash, manifest, restoreSources, sourceIds, splitMaterial, WorldConflict } from './material.js';
 import { type WorldMaterial, type WorldItem, WorldProviderError } from './provider.js';
+import { cancelWaitingWorldAsr, worldTranscript } from './asr.js';
 import { mayFetchWorldDetail } from './discovery.js';
 import { directory, readSources } from './read.js';
 
 interface DetailProvider {
   remote?:boolean;
-  detail(item:WorldItem,signal:AbortSignal,lease:Lease):Promise<WorldMaterial|'transcribe'>;
+  detail(item:WorldItem,signal:AbortSignal,lease:Lease):Promise<WorldMaterial|'transcribe'|'waiting_asr'>;
 }
 
 async function current(store:WorldStore, lease:Lease) {
@@ -21,14 +22,14 @@ async function current(store:WorldStore, lease:Lease) {
 }
 
 async function detail(lease:Lease, provider?:DetailProvider) {
+  if (lease.item.asr_material && lease.item.next_action!=='fetch') return worldTranscript(lease);
   if (!provider) throw new WorldProviderError('WORLD_SOURCE_UNAVAILABLE');
   const {platform,platform_item_id,source_url} = lease.item;
-  // File reads need one check here. The remote adapter checks at the actual
-  // request boundary, after cache lookup and any wait for an audio slot.
+  // Remote adapters recheck the source at each outbound request.
   if (!provider.remote && !await mayFetchWorldDetail(lease.pool,lease.id,lease.item.lease_token)) {
     throw new WorldProviderError('WORLD_SOURCE_PAUSED');
   }
-  // Video extraction and transcription have their own deadlines. Lease renewal covers both.
+  // Video extraction has its own deadline. The lease ends at ASR registration.
   const signal = provider.remote ? lease.signal : AbortSignal.any([lease.signal,AbortSignal.timeout(15_000)]);
   const material = await provider.detail({platform,platformItemId:platform_item_id,sourceUrl:source_url},signal,lease);
   signal.throwIfAborted();
@@ -36,6 +37,9 @@ async function detail(lease:Lease, provider?:DetailProvider) {
 }
 
 async function publish(lease:Lease, store:WorldStore, next:WorldArticle, matchesBase:(head?:WorldArticle)=>boolean) {
+  if (lease.item.asr_material && !await mayFetchWorldDetail(lease.pool,lease.id,lease.item.lease_token)) {
+    throw new WorldProviderError('WORLD_SOURCE_PAUSED');
+  }
   const intended=canonical(next);
   await lease.serialized(async client => {
     const head = await current(store,lease);
@@ -62,9 +66,10 @@ async function fetchAndSave(lease:Lease, store:WorldStore, provider?:DetailProvi
   }
   if (head) manifest(head);
   const material = await detail(lease,provider);
+  if (material==='waiting_asr') return;
   if (material==='transcribe') return lease.deferAudio();
   const sources = splitMaterial(lease.id,material);
-  if (head && !sources.length) return confirm(lease,head,provider?.remote);
+  if (head && !sources.length) return confirm(lease,head,!!lease.item.asr_material || provider?.remote);
   const blocks = sources.flatMap(s=>s.blocks);
   const item = lease.item;
   const plan = await lease.prepare<SavePlan>(async tx => {
@@ -81,7 +86,7 @@ async function fetchAndSave(lease:Lease, store:WorldStore, provider?:DetailProvi
       material_state:parts.length ? 'complete':'metadata_only', parts_json:JSON.stringify(parts),
       input_hash:inputHash(fields,parts), active_build_id:0, index_spec:'', access_mode:'public',withdrawn_ms:0 };
     return {stage:'save',head:next,expected:head?.input_hash ?? null,hashes:blocks.map(b=>b.block_hash),
-      metadataFinal:!!provider?.remote};
+      metadataFinal:!!lease.item.asr_material || !!provider?.remote};
   });
   await save(lease,store,plan,provider,blocks);
 }
@@ -107,6 +112,7 @@ async function save(lease:Lease, store:WorldStore, plan:SavePlan, provider?:Deta
     if (rows.length!==range.length) {
       if (!fresh) {
         const material = await detail(lease,provider);
+        if (material==='waiting_asr') return;
         if (material==='transcribe') return lease.deferAudio();
         const recovered = splitMaterial(lease.id,material,range[0]);
         ensure(canonical(recovered.map(s=>s.info))===canonical(parts),'WORLD_CHANGED_SOURCE');
@@ -200,6 +206,7 @@ async function execute(lease:Lease,store:WorldStore,provider?:DetailProvider) {
   const plan=operation(lease.item);
   const hash=lease.item.input_hash;
   if (plan.stage==='revoke') {
+    await cancelWaitingWorldAsr(lease);
     await lease.serialized(async ()=>{
       if (!(await directory(store,lease.id,lease.signal)).withdrawn) {
         await store.insertWithdrawal(lease.id,plan.at.getTime(),lease.signal);

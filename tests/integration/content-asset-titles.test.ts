@@ -293,8 +293,11 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
     const {engine} = runner(), task = (await titleTasks(scope.userId))[0]!;
     await engine.claim(task.id,randomUUID());
     await root.query("UPDATE tasks SET external_state='unknown',lease_until=now()-interval '1 minute' WHERE id=$1",[task.id]);
-    const scheduler = createTaskScheduler(worker,{publish:async () => {}});
-    await scheduler.recover();
+    // Recovery also repairs Outbox deliveries, which requires the Scheduler role.
+    const schedulerPool=poolFor({...config,role:'scheduler',databaseUrl:process.env.TEST_DATABASE_SCHEDULER_URL!});
+    try {
+      await createTaskScheduler(schedulerPool,{publish:async () => {}}).recover();
+    } finally { await schedulerPool.end(); }
     expect((await titleTasks(scope.userId))[0]).toMatchObject({state:'failed',error_code:titleOutcomeUnknown});
   });
 });

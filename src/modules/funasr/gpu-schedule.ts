@@ -7,6 +7,7 @@ export interface WaitingAsrJob {
   gpu_audio_seconds: number | null;
   gpu_recovered_at: Date | null;
   fresh_asset?: boolean;
+  world?: boolean;
 }
 
 export const gpuShortAudioSeconds = 600;

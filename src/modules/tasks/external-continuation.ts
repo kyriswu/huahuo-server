@@ -9,13 +9,15 @@ export async function deferTaskAttemptTx(tx: pg.PoolClient, task: TaskRow, attem
   const state = task.cancel_requested_at ? 'cancel_requested' : waitState;
   const updated = await tx.query(`UPDATE tasks SET state=$3, lease_owner=NULL, lease_until=NULL, version=version+1,
     resume_count=CASE WHEN $3='queued' THEN attempt_no ELSE resume_count END,
-    available_at=now()+$2*interval '1 millisecond', error_code=NULL, retryable=false
+    available_at=CASE WHEN $2::double precision IS NULL AND $3='queued' THEN 'infinity'::timestamptz
+      ELSE now()+coalesce($2,0)*interval '1 millisecond' END, error_code=NULL, retryable=false
     WHERE id=$1 AND state='running' AND version=$4 AND attempt_no=$5 AND lease_owner=$6 AND lease_until>clock_timestamp()`,
-  [task.id, delayMs ?? 0, state, attempt.version, attempt.attempt, attempt.owner]);
+  [task.id, delayMs, state, attempt.version, attempt.attempt, attempt.owner]);
   if (updated.rowCount !== 1) throw new DomainError(409, 'TASK_STATE_CHANGED');
   await tx.query(`UPDATE task_attempts SET state='waiting_external', finished_at=now()
     WHERE task_id=$1 AND attempt_no=$2`, [task.id, attempt.attempt]);
-  // A null delay parks the parent until its child settles. The scheduler also repairs a lost wakeup.
+  // A null delay parks a parent until its child settles, or a queued ASR
+  // task until the GPU pool grants a slot. Only the latter needs infinity.
   if (delayMs !== null) await enqueueIntent(tx, task.id, delayMs);
   await event(tx, task.id);
 }

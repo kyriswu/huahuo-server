@@ -1,22 +1,46 @@
 {
   "version": 1,
-  "id": "20261224-graph-sparse-arcs",
-  "baseRevision": "132899787af30624c8dc70306c0b085b97b430dc",
+  "id": "20261224-world-asr",
+  "baseRevision": "06cda1897c48a318251382fa4d01b82933927bae",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0089_world_asr.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261224-world-asr/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/world-schema.test.ts",
+      "caseName": "world ingestion tables and runtime grants preserves legacy discovery and lease writes across audio handoff"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "只调整 H5 图谱绘制，关联数据与查询保持原状。"
+      "reason": "新增分 P 明细和可空来源字段，旧任务沿用用户调度规则，无需回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "WORLD_ASR_MAX_WAIT_MS",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/config.ts",
+      "src/config/funasr.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -30,10 +54,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "3D 全景保留少量关联，按 D 方案选择与绘制短弧线。2D、翻一翻及 App 桥接沿用当前实现。",
-    "steps": "按 test 成功回执和 CI 核对基准，滚动 H5 后验收图谱入口、稀疏关联、转球与视图切换。",
-    "recovery": "按 H5 发布流程恢复前一已验收版本或前向修复。"
+    "mode": "staged",
+    "impact": "公共音频由统一 ASR 池派发，API 接收回调，Scheduler 负责入库补偿。",
+    "steps": "先验收 0089 和角色授权。暂停远程采集，待原采集租约结束后更新 API、Scheduler 和全部 Worker。确认共享 OSS 和 GPU 池配置后恢复采集。",
+    "recovery": "暂停新增采集，保留新版本处理在途回调和入库，待公共转写清空后恢复旧镜像。"
   },
   "smoke": "health"
 }

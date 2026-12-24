@@ -6,8 +6,9 @@ import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type ExpiredTas
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { abandonRunningAttemptSql } from './lifecycle.js';
 import { observeTaskMetrics, withApplicationMetrics, type TaskDispatchResult, type TaskMetrics } from '../../plugins/metrics.js';
-import { DISPATCH_BATCH_SIZE, MAX_EXTRA_DELIVERIES, EXTRA_DISPATCH_BUDGET_MS } from './task-policy.js';
-export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;}
+import { DISPATCH_BATCH_SIZE, MAX_EXTRA_DELIVERIES, EXTRA_DISPATCH_BUDGET_MS, worldAsrQueue } from './task-policy.js';
+export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;background?:boolean;}
+type DeliveryLane = Delivery['queue'] | typeof worldAsrQueue;
 type ClaimedDelivery = Delivery & { wait_seconds: number };
 export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;}
 export interface RecoveryFailure {taskId:string;code:string;}
@@ -106,24 +107,24 @@ export class TaskScheduler {
    return pending.rowCount===RECOVERY_PAGE_SIZE?pending.rows.at(-1):undefined;
   });
  }
- async claim(priority?: ReadonlySet<Delivery['queue']>,excluded?:ReadonlySet<Delivery['queue']>):Promise<ClaimedDelivery|null>{
+ async claim(priority?: ReadonlySet<Delivery['queue']>,excluded?:ReadonlySet<DeliveryLane>):Promise<ClaimedDelivery|null>{
   const args:unknown[]=[];
   const prefer=priority?.size ? `(t.queue=ANY($${args.push([...priority])}::text[])) DESC,` : '';
-  const filter=excluded?.size ? `AND t.queue<>ALL($${args.push([...excluded])}::text[])` : '';
+  const filter=excluded?.size ? `AND (CASE WHEN t.background THEN '${worldAsrQueue}' ELSE t.queue END)<>ALL($${args.push([...excluded])}::text[])` : '';
   // Drive the lookup from due outbox rows. Keep the task PK lookup parameterized
   // to avoid a hash join scanning every historical task for a single claim.
   const r=await this.pool.query<ClaimedDelivery>(`WITH candidate AS MATERIALIZED (
-   SELECT o.id,o.task_id,t.queue,o.attempts,
+   SELECT o.id,o.task_id,t.queue,o.attempts,t.background,
    (extract(epoch FROM clock_timestamp()) - extract(epoch FROM
      CASE WHEN o.status='pending' THEN o.available_at ELSE o.lease_until END))::double precision AS wait_seconds
    FROM task_outbox o
-   JOIN LATERAL (SELECT queue FROM tasks WHERE id=o.task_id OFFSET 0) t ON true
+   JOIN LATERAL (SELECT queue,(user_id IS NULL AND queue='transcription') AS background FROM tasks WHERE id=o.task_id OFFSET 0) t ON true
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
-   ${filter} ORDER BY ${prefer} o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+   ${filter} ORDER BY ${prefer} t.background,o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
   ) UPDATE task_outbox o SET status='delivering',lease_owner=$${args.push(this.owner)},
     lease_until=clock_timestamp()+interval '10 seconds',attempts=o.attempts+1
   FROM candidate c WHERE o.id=c.id
-  RETURNING c.id,c.task_id,c.queue,c.attempts,c.wait_seconds`,args);
+  RETURNING c.id,c.task_id,c.queue,c.attempts,c.wait_seconds,c.background`,args);
   return r.rows[0]??null;
  }
  async acknowledge(d:Delivery){
@@ -133,12 +134,13 @@ export class TaskScheduler {
  }
  async dispatch(limit = DISPATCH_BATCH_SIZE, canClaim = () => true,
    unseen?: Set<Delivery['queue']>, preferUnseen = false,
-   failedQueues = new Set<Delivery['queue']>()): Promise<number> {
+   failedQueues = new Set<DeliveryLane>()): Promise<number> {
   let dispatched = 0;
   for(let tries=0;tries<limit && canClaim();tries++){
    const delivery = await this.claim(preferUnseen ? unseen : undefined,failedQueues);
    if (!delivery) break;
    if (unseen && !unseen.delete(delivery.queue) && preferUnseen) unseen.clear();
+   const lane = delivery.background ? worldAsrQueue : delivery.queue;
    let result: TaskDispatchResult = 'publish_failed';
    try {
     if (queues.some(queue=>queue===delivery.queue)) await this.publisher.publish(delivery);
@@ -150,12 +152,12 @@ export class TaskScheduler {
      WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$4::integer+1`,
     [delivery.id, this.owner, retryDelay(delivery.attempts), delivery.attempts]);
     // Try each unavailable queue at most once per tick. Healthy queues retain the remaining batch budget.
-    failedQueues.add(delivery.queue);
+    failedQueues.add(lane);
     continue;
    } finally {
     observeTaskMetrics(this.metrics, metrics => {
-     metrics.recordTaskDispatch?.(delivery.queue, result);
-     metrics.recordTaskStage?.(delivery.queue, 'outbox', delivery.wait_seconds);
+     metrics.recordTaskDispatch?.(lane, result);
+     metrics.recordTaskStage?.(lane, 'outbox', delivery.wait_seconds);
     });
    }
    dispatched++;
@@ -206,7 +208,7 @@ export class TaskScheduler {
   return withApplicationMetrics(this.metrics, async () => {
    const recovery = await this.recover();
    const unseen = new Set<Delivery['queue']>(queues);
-   const failedQueues = new Set<Delivery['queue']>();
+   const failedQueues = new Set<DeliveryLane>();
    const dispatched = await this.dispatch(DISPATCH_BATCH_SIZE, () => !isStopping(), unseen, false, failedQueues);
    if (dispatched + failedQueues.size === DISPATCH_BATCH_SIZE) {
     // Budget the next claim so an in-flight delivery can still be acknowledged.

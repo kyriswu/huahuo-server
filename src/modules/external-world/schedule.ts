@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { digest } from '../../lib/crypto.js';
 import { platforms, type Platform } from '../collection-config/plan.js';
-import { needsAudio, videoPlatforms } from './ledger.js';
+import { asrSettled, needsAudio, videoPlatforms } from './ledger.js';
 import { worldAudioQueue, worldCollectionQueue, worldSearchQueues, type WorldQueue } from '../tasks/task-policy.js';
 import { scheduledWorldSources } from './discovery.js';
 
@@ -47,20 +47,20 @@ export async function scheduleWorld(pool:pg.Pool, collect:boolean, publish:Publi
   const sources = collect ? await scheduledWorldSources(pool,remote ? platforms.length*remotePages : 20) : [];
   if (remote) await searchBatches(pool,sources,publish);
   // Rank before LIMIT. When a second platform becomes ready it need not drain
-  // another platform's entire backlog. Don't pre-fill a long-running ASR queue.
+  // another platform's entire backlog. Bound preparation separately from inference.
   const items = await pool.query<{article_id:string; audio:boolean}>(`
     WITH pending AS (
       SELECT i.article_id,i.platform,i.due_at,
         ($3 AND ${needsAudio}) AS audio
       FROM world_ingest_items i
-      WHERE next_action IN ('fetch','save','reconcile') AND ${due}
-        AND (next_action<>'fetch' OR ($1 AND ${enabledSource}))
+      WHERE next_action IN ('fetch','waiting_asr','save','reconcile') AND ${due}
+        AND (next_action<>'waiting_asr' OR (${asrSettled}))
+        AND (next_action NOT IN ('fetch','waiting_asr') OR ($1 AND ${enabledSource}))
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY platform,audio ORDER BY due_at,article_id) AS turn FROM pending
     )
     SELECT article_id,audio FROM ranked
-    WHERE NOT audio OR (turn<=4 AND NOT EXISTS (
-      SELECT 1 FROM world_provider_backoff WHERE route='asr' AND retry_at>now()))
+    WHERE NOT audio OR turn<=4
     ORDER BY turn,due_at,article_id LIMIT $2`,
   [collect,articleLimit-maintenance.rows.length,remote,videoPlatforms]);
   const jobs=(audio:boolean)=>items.rows.filter(r=>r.audio===audio).map(r=>({articleId:r.article_id}));

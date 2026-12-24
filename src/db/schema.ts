@@ -7,7 +7,7 @@ export const schemaMigrations = pgTable('schema_migrations', {
 
 const instant = (name: string) => timestamp(name, { withTimezone: true });
 const articleMax = 4_503_599_627_370_495;
-const actions = ['fetch', 'save', 'index', 'repair', 'reconcile', 'revoke', 'idle', 'blocked'] as const;
+const actions = ['fetch', 'waiting_asr', 'save', 'index', 'repair', 'reconcile', 'revoke', 'idle', 'blocked'] as const;
 const counters = ['block', 'chunk', 'build', 'change'] as const;
 const events = ['article_collected', 'content_ready', 'withdrawn'] as const;
 
@@ -43,6 +43,7 @@ export const worldIngestItems = pgTable('world_ingest_items', {
   sourceUrl: text('source_url').notNull(),
   firstSeenAt: instant('first_seen_at').notNull().defaultNow(),
   lastSeenAt: instant('last_seen_at').notNull().defaultNow(),
+  asrMaterial: jsonb('asr_material'),
   asrRequired: boolean('asr_required').notNull().default(false),
   nextAction: text('next_action', { enum: actions }).notNull().default('fetch'),
   dueAt: instant('due_at').notNull().defaultNow(),
@@ -67,7 +68,30 @@ export const worldIngestItems = pgTable('world_ingest_items', {
   check('world_ingest_items_next_action_check', sql`${t.nextAction} IN ${actions}`),
   check('world_ingest_items_check', sql`(${t.leaseToken} IS NULL) = (${t.leaseUntil} IS NULL)`),
   check('world_ingest_items_attempts_check', sql`${t.attempts} >= 0`),
+  check('world_ingest_items_asr_material_check', sql`jsonb_typeof(${t.asrMaterial}) = 'object'`),
   check('world_ingest_items_pending_plan_check', sql`jsonb_typeof(${t.pendingPlan}) = 'object'`),
+]);
+
+export const worldAsrParts = pgTable('world_asr_parts', {
+  articleId: bigint('article_id', { mode: 'number' }).notNull(),
+  ordinal: integer().notNull(),
+  partId: text('part_id').notNull(),
+  objectId: uuid('object_id').notNull().unique(),
+  bucket: text().notNull(),
+  objectVersion: text('object_version'),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }),
+  readyAt: instant('ready_at'),
+  taskId: uuid('task_id').unique(),
+  retries: integer().notNull().default(0),
+}, t => [
+  primaryKey({ columns: [t.articleId,t.ordinal] }),
+  unique().on(t.articleId,t.partId),
+  check('world_asr_parts_ordinal_check', sql`${t.ordinal} BETWEEN 0 AND 63`),
+  check('world_asr_parts_part_id_check', sql`btrim(${t.partId}) <> ''`),
+  check('world_asr_parts_size_bytes_check', sql`${t.sizeBytes} BETWEEN 45 AND 1073741824`),
+  check('world_asr_parts_retries_check', sql`${t.retries} >= 0`),
+  check('world_asr_parts_check', sql`(${t.objectVersion} IS NULL)=(${t.readyAt} IS NULL) AND (${t.sizeBytes} IS NULL)=(${t.readyAt} IS NULL)`),
+  check('world_asr_parts_check1', sql`${t.taskId} IS NULL OR ${t.readyAt} IS NOT NULL`),
 ]);
 
 export const worldCounters = pgTable('world_counters', {

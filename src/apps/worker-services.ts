@@ -1,7 +1,7 @@
 import { AssetTitleJobs } from '../modules/content-assets/title-jobs.js';
 import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { worldHandler } from '../modules/external-world/runtime.js';
-import type { WorldAckCapacity } from '../modules/external-world/capacity.js';
+import { worldAudioCleaner } from '../modules/external-world/asr.js';
 import { UnrecoverableError, type Job } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
@@ -41,7 +41,7 @@ import { worldQueues } from '../modules/tasks/task-policy.js';
 import { VideoTranscriptionJobs } from '../modules/tasks/video-transcription-jobs.js';
 import { VoiceprintDispatch } from '../modules/voiceprint/dispatch.js';
 import { releaseFinishedVoiceprintSamples, type VoiceprintJobs } from '../modules/voiceprint/jobs.js';
-import type { Dependencies } from '../plugins/dependencies.js';
+import { poolFor, type Dependencies } from '../plugins/dependencies.js';
 import { withApplicationMetrics, type TaskMetrics } from '../plugins/metrics.js';
 import { bindWorkerTasks, type BindWorkerTasks } from './worker-task-bindings.js';
 
@@ -50,7 +50,6 @@ interface WorkerServices {
   billing?: BillingService;
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> };
   documentAck?: { collect(signal?: AbortSignal): Promise<void> };
-  worldAck?: WorldAckCapacity;
   prepareAudio?: typeof prepareAudioObject;
   voiceprints?: { jobs?: Pick<VoiceprintJobs, 'execute'>; cleanup(): Promise<void>; close(): Promise<void> };
   cache?: Dependencies['cache'];
@@ -88,7 +87,14 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   });
   const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,
     finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
-  const world = maintenance ? worldHandler(pool,config,{cache,ack:services.worldAck}) : undefined;
+  // A slow OSS PUT or versioned DELETE holds its advisory-lock session until
+  // completion. Combined Workers keep one such session outside the user pool.
+  const worldLockPool = config.worldRemote && maintenance && transcription ? poolFor({...config,poolMax:1}) : undefined;
+  worldLockPool?.on('error',()=>logger?.warn({code:'WORLD_AUDIO_LOCK_CONNECTION_LOST'},'World audio lock connection lost'));
+  const worldTarget = config.worldRemote && config.storageAliyunOss
+    ? {storage,bucket:config.storageAliyunOss.bucket,lockPool:worldLockPool} : undefined;
+  const cleanAudio = maintenance && worldTarget ? worldAudioCleaner(pool,worldTarget) : undefined;
+  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget}) : undefined;
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
     'maintenance:world.process': { run: async job => { if (world) await withApplicationMetrics(metrics,()=>world(job.data)); } },
     ...Object.fromEntries(worldQueues.map(queue=>[queue+':world.process',{
@@ -114,13 +120,8 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   };
   const voice = config.voiceprint;
   const cleaner = maintenance && audioStorage ? new TemporaryUploadCleaner(pool,audioStorage,uploads,config) : undefined;
-  const ack=services.worldAck;
   const options: TaskWorkerOptions = {
     metrics, logger, queueJobs,
-    audioConcurrency: ack ? async()=>{
-      const state=await ack.store.read();
-      return Math.max(1,Math.min(4,state.maxConcurrency ?? 1,ack.settings.submissionConcurrency ?? 4));
-    } : undefined,
     // The fixture delay is parsed only in test environments.
     beforeExecute: config.testTaskDelayMs ? async attempt => {
       if (attempt.task.kind === 'demo.digest') await new Promise(resolve => setTimeout(resolve,config.testTaskDelayMs));
@@ -147,6 +148,8 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
         if(config.manticore)await cleanUnreferencedFileDocuments(pool,config).catch(()=>
           logger?.warn({code:'FILE_DOCUMENT_CLEANUP_DEFERRED'},'File document cleanup deferred'));
         await voiceprints?.cleanup().catch(() => logger?.warn({code:'VOICEPRINT_CLEANUP_DEFERRED'},'Voiceprint cleanup deferred'));
+        await cleanAudio?.().catch(()=>
+          logger?.warn({code:'WORLD_AUDIO_CLEANUP_DEFERRED'},'World audio cleanup deferred'));
         if (!cleaner || !video || !linkMedia) return;
         for (const taskId of await video.cleanUnregisteredAudio(10))
           logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
@@ -161,7 +164,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     } : undefined,
     async close() {
       const results = await Promise.allSettled([
-        uploads.close(),voiceprints?.close(),fileExtraction.close(),modelStorage.close(),node.close(),
+        worldLockPool?.end(),uploads.close(),voiceprints?.close(),fileExtraction.close(),modelStorage.close(),node.close(),
       ]);
       const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
       if (failures.length) throw new AggregateError(failures,'WORKER_DEPENDENCY_CLOSE_FAILED');

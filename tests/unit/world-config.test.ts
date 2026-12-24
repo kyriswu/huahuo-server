@@ -5,7 +5,8 @@ import { loadConfig } from '../../src/config/config.js';
 import { env } from '../helpers.js';
 
 const worker = {...env,WORLD_ENABLED:'true',MANTICORE_URL:'http://manticore:9308',MANTICORE_TOKEN:'f'.repeat(64)};
-const remote = {...worker,WORLD_REMOTE_ENABLED:'true',JUSTONE_API_TOKEN:'fixture-jo',TIKHUB_API_TOKEN:'fixture-tik',
+const remote = {...worker,STORAGE_DRIVER:'aliyun-oss',STORAGE_ALIYUN_OSS_ENDPOINT:'https://oss-cn-beijing.aliyuncs.com',
+  STORAGE_ALIYUN_OSS_BUCKET:'fixture',ALIYUN_RAM_ACCESS_KEY_ID:'fixture',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture',WORLD_REMOTE_ENABLED:'true',JUSTONE_API_TOKEN:'fixture-jo',TIKHUB_API_TOKEN:'fixture-tik',
   FUNASR_COMPUTE_PROVIDER:'fixed',FUNASR_COMPUTE_FIXED_BASE_URL:'http://funasr.internal:8000',
   FUNASR_COMPUTE_CALLBACK_ORIGIN:'https://server.internal',FUNASR_API_TOKEN:'fixture'};
 describe('external world remote opt-in',()=>{
@@ -13,6 +14,10 @@ describe('external world remote opt-in',()=>{
     expect(loadConfig('worker',{...remote,WORLD_ENABLED:'false'}).worldRemote).toBe(false);
     expect(loadConfig('worker',worker).worldRemote).toBe(false);
     expect(loadConfig('worker',remote).worldRemote).toBe(true);
+    expect(loadConfig('worker',remote).funAsr).toMatchObject({worldMaxWaitMs:43_200_000});
+    expect(loadConfig('worker',{...remote,WORLD_ASR_MAX_WAIT_MS:'60000'}).funAsr).toMatchObject({worldMaxWaitMs:60000});
+    expect(()=>loadConfig('worker',{...remote,WORLD_ASR_MAX_WAIT_MS:'-1'})).toThrow('WORLD_ASR_MAX_WAIT_MS');
+    expect(()=>loadConfig('worker',{...remote,STORAGE_DRIVER:'local'})).toThrow('WORLD_AUDIO_STORAGE_UNAVAILABLE');
     expect(()=>loadConfig('worker',{...remote,WORLD_SOURCE_FILE:'/feed.json'})).toThrow('WORLD_SOURCE_FILE');
   });
   it('checks deployment defaults and blocks unplanned remote traffic or a new listener',()=>{
