@@ -75,12 +75,17 @@ function metricQueries({ topic, service, node, metric }: RuntimeQuery): Metric[]
   const percentile = (name: string, by: string[], match: string) =>
     `histogram_quantile(0.95,${count(name + '_bucket', ['le', ...by], match)})`;
   switch (topic) {
-    case 'nodes': return [
-      ['主机一分钟负载', `node_load1{${host}}`],
-      ['主机 CPU 使用率 %', `100 * (1 - avg by (host,instance) (rate(node_cpu_seconds_total{${host},mode="idle"}[5m])))`],
-      ['主机内存使用率 %', `100 * (1 - node_memory_MemAvailable_bytes{${host}} / node_memory_MemTotal_bytes{${host}})`],
-      ['K8s 节点压力（1 表示存在）', `kube_node_status_condition{${nodes},status="true",condition=~"MemoryPressure|DiskPressure|PIDPressure"}`],
-    ];
+    case 'nodes': {
+      // Normalize by observed CPU time so a partial scrape window does not look like CPU usage.
+      const cpuIdle = count('node_cpu_seconds_total', ['host', 'instance'], host + ',mode="idle"');
+      const cpuTotal = count('node_cpu_seconds_total', ['host', 'instance'], host);
+      return [
+        ['主机一分钟负载', `node_load1{${host}}`],
+        ['主机 CPU 使用率 %', `100 * (1 - ${cpuIdle} / ${cpuTotal})`],
+        ['主机内存使用率 %', `100 * (1 - node_memory_MemAvailable_bytes{${host}} / node_memory_MemTotal_bytes{${host}})`],
+        ['K8s 节点压力（1 表示存在）', `kube_node_status_condition{${nodes},status="true",condition=~"MemoryPressure|DiskPressure|PIDPressure"}`],
+      ];
+    }
     case 'services': return [
       ['HTTP 完成请求/秒', count('http_requests_total', same, app)],
       ['HTTP 5xx/秒', count('http_requests_total', same, app + ',status=~"5.."')],
@@ -143,13 +148,14 @@ export class RuntimeDiagnostics {
     if (args.topic === 'logs' || args.topic === 'events') return scope + '\n' + await this.aggregate(args, window, signal);
     const queries = metricQueries(args);
     if (!queries.length) return '没有给出可查的监控指标名。';
+    const step = Math.max(args.topic === 'nodes' ? 15 : 30, Math.ceil((window.end - window.start) / 60_000));
     const nodeUsage = args.topic === 'nodes' && Date.now() - window.end < 120_000
       ? this.cluster.nodeUsage?.().catch(() => undefined) : undefined;
     const findings = await Promise.all(queries.map(async ([title, expression]) => {
       try {
         const url = new URL('/api/v1/query_range', testPrometheus);
         url.search = new URLSearchParams({ query: expression, start: String(window.start / 1000), end: String(window.end / 1000),
-          step: String(Math.max(30, Math.ceil((window.end - window.start) / 60_000))), timeout: '5s', limit: '20' }).toString();
+          step: String(step), timeout: '5s', limit: '20' }).toString();
         const values = await this.query(url, 'matrix', signal);
         const rows = values.flatMap(timeseries).sort((a, b) => b.peak - a.peak).slice(0, 4).map(item => item.summary);
         return title + '：' + (rows.length ? '\n' + rows.join('\n') : '该窗口无样本');

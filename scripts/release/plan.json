@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261224-graph-unified-pool",
-  "baseRevision": "13d8cbb15b020023537bb9c5e3b0374f41c9c611",
+  "id": "20261224-diagnostics-node-cpu-history",
+  "baseRevision": "0b8439e88b544c98c0ae701846f3167486b7498c",
   "services": [
-    "worker"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "调整新图谱任务的复判候选范围，沿用现有资产、任务及关系结构，不改写历史数据。"
+      "reason": "只修正排障助手按 Prometheus 节点历史计算 CPU 使用率的查询。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "沿用向量 Top3 和关键词补位。深层复判保留原有排序和最多三对的限制，只送审同时进入统一候选池的资产。现有任务与推荐载荷兼容。",
-    "steps": "核对测试环境上个成功版本与本次 CI，仅滚动 Worker 并复核就绪状态与部署回执。",
-    "recovery": "Worker 验收失败后按现有发布流程保留成功回执并前向修复候选。"
+    "impact": "Admin 排障助手用已观测到的空闲 CPU 时间占比计算节点 CPU，避免采集启动或中断后产生虚假的高使用率。",
+    "steps": "滚动测试 Admin，核对节点历史来源、跨服务排查和监控样本不足时的 CPU 计算。",
+    "recovery": "若隔离或健康验收失败，沿既有测试发布流程恢复上一个已验 Admin 镜像或前向修复。"
   },
   "smoke": "health"
 }
