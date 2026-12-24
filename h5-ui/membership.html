@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="花火会员方案 · 2026-12-24 交互讨论稿，购买为本地演示">
+<meta name="robots" content="noindex,nofollow">
+<title>花火 · 会员方案与权益对比</title>
+<link rel="stylesheet" href="/src/membership/page.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <a href="#plans" class="brand"><img src="/src/demo-logo.png" alt="">花火</a>
+    <nav class="links" aria-label="会员页面"><a href="#plans" aria-current="location">会员方案</a><a href="#compare">权益对比</a></nav>
+    <div class="row"><span id="status" class="draft">方案预览</span><button class="edit" data-edit><i data-icon="tune"></i>编辑方案</button></div>
+  </div>
+</header>
+<main>
+<section id="plans" aria-labelledby="headline">
+ <div class="wave" aria-hidden="true"></div>
+ <div class="wrap">
+  <h1 id="headline">选择你的花火会员</h1>
+  <div id="period"></div>
+  <div id="cards" class="cards"></div>
+  <div id="extra"></div>
+  <div id="message" role="status" class="sr"></div>
+  <p class="summary">会员等级决定可用功能，积分用于结算其中的收费项目。所有购买仅作演示。<button id="resetDemo" class="linkbtn" hidden>退出模拟</button></p>
+ </div>
+</section>
+<section id="compare" class="wrap" aria-labelledby="comparetitle">
+ <div class="sectionhead"><h2 id="comparetitle">详细权益对比</h2><label class="switch"><input type="checkbox" id="diff" role="switch">只看差异</label></div>
+ <div id="table"></div>
+ <p class="note"><i data-icon="info"></i>积分用于结算已开放的收费功能，不能解锁未开放的功能。点击权益可查看扣分规则。</p>
+</section>
+</main>
+<dialog id="refill" aria-labelledby="refilltitle"></dialog>
+<dialog id="detail" aria-labelledby="detailtitle"></dialog>
+<dialog id="order" aria-labelledby="ordertitle"></dialog>
+<dialog id="editor" aria-labelledby="edittitle"></dialog>
+<div role="status" id="msg"></div>
+<script type="application/json" id="initial">{"names":["免费版","普通会员","高级会员"],"desc":["随手记录，整理日常灵感","把录音和灵感变成作品","面向高频创作与系列内容"],"prices":[[],["128","1536","99","1280"],["256","3072","199","2999"]],"rights":{"voice":["300分钟","✅","✅"],"outline":["10次","✅","✅"],"speaker":["❌","最多 1 人","最多 5 人"],"chat":["✅","✅","✅"],"polish":["✅","✅","✅"],"insight":["✅","✅","✅"],"position":["✅","✅","✅"],"twin":["❌","✅","✅"],"series":["✅","✅","✅"],"video":["✅","✅","✅"],"image":["✅","✅","✅"],"news":["✅","✅","✅"],"learn":["❌","❌","✅"],"agents":["✅","✅","✅"]},"credits":["500","4000","8000"],"grants":["每月发放","每月发放","每月发放"],"rates":{"voice":{"unit":"分钟","values":["","",""]},"outline":{"unit":"分钟","values":["","",""]},"speaker":{"unit":"次","values":["","",""]},"chat":{"unit":"轮","values":["","",""]},"polish":{"unit":"次","values":["","",""]},"insight":{"unit":"次","values":["","",""]},"position":{"unit":"份","values":["","",""]},"twin":{"unit":"次","values":["","",""]},"series":{"unit":"篇","values":["","",""]},"video":{"unit":"分钟","values":["","",""]},"image":{"unit":"张","values":["","",""]},"news":{"unit":"条","values":["","",""]},"learn":{"unit":"条","values":["","",""]},"agents":{"unit":"次","values":["","",""]}},"pack":{"size":"","price":""}}</script>
+<script type="module" src="/src/membership/page.js"></script>
+</body>
+</html>

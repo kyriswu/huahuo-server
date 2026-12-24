@@ -14,11 +14,22 @@ describe('isolated H5 container', () => {
     await mkdir(join(root, 'assets'));
     await writeFile(join(root, 'index.html'), '<!doctype html><title>H5 fixture</title>');
     await writeFile(join(root, 'knowledge-graph.html'), '<!doctype html><title>Graph fixture</title>');
+    for (const page of ['membership', 'costs']) {
+      await writeFile(join(root, page + '.html'), `<!doctype html><title>${page} demo</title>`);
+    }
     await writeFile(join(root, 'assets/main-test.js'), 'export const ready = true;');
     app = await buildH5Server({ root, logger: false });
   });
   afterEach(async () => { await app?.close(); await rm(root, { recursive: true, force: true }); });
-  it.each(['/', '/h5', '/h5/invite?code=example', '/invite/example'])('serves browser route %s', async url => {
+  it.each(['/membership', '/membership/', '/costs', '/costs/'])('serves an isolated demo at %s', async url => {
+    const response = await app.inject({ url: url + '?demo=1', headers: { accept: 'text/html' } });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain(`<title>${url.split('/')[1]} demo</title>`);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.headers['x-robots-tag']).toContain('noindex');
+    expect(response.headers['content-security-policy']).toContain("default-src 'self'");
+  });
+  it.each(['/', '/h5', '/h5/invite?code=example', '/invite/example', '/membership/other', '/costs-extra'])('serves browser route %s', async url => {
     const response = await app.inject({ url, headers: { accept: 'text/html' } });
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('H5 fixture');
