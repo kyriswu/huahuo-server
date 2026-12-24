@@ -1,70 +1,22 @@
 {
   "version": 1,
-  "id": "20261224-tianlai-asr",
-  "baseRevision": "6983e18090ba779bfc3868ca4e0d5a87eae0dd70",
+  "id": "20261224-h5-terms-privacy",
+  "baseRevision": "751fe2b91e198f6cfa77c26551397b5b2686a53d",
   "services": [
-    "worker",
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用现有转写任务、远端回执和日志字段。"
+      "reason": "仅更新测试 H5 的用户协议与隐私政策正文和页内链接。登录协议版本号、用户同意记录与数据库结构保持不变。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "TENCENT_TIANLAI_ENABLED",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "TENCENT_TIANLAI_SECRET_ID",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "TENCENT_TIANLAI_SECRET_KEY",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "TENCENT_TIANLAI_HOTWORDS",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      ".env.host.example",
-      ".env.compose.local.example",
-      ".env.compose.cloud.example",
-      "compose.yaml",
-      "deploy/k8s/config/worker.env.example",
-      "src/config/funasr.ts",
-      "src/config/tianlai.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261224-tianlai-asr/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -79,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 优先分配就绪实例，按待处理音频量估算 GPU 启动成本，符合条件的剩余音频资产由腾讯天籁兜底。Admin 显示算力来源。",
-    "steps": "预置测试 Worker 专用配置并校验现有腾讯云凭据授权，依次更新 Worker、Admin，用公开短录音核对结果和日志。",
-    "recovery": "关闭天籁开关并核对在途任务已完成或回退，再按测试发布流程恢复前一版本。"
+    "impact": "只更新 /terms 和 /privacy，补充投诉举报、DeepSeek、声纹、个性化推荐及 AI 生成提示。保留网页日期、现有路由和登录协议版本，不改变其他服务。",
+    "steps": "只滚动测试环境 H5。验收首页和脚本后回读两份协议，把正文与审阅稿对比，检查投诉入口、跨页跳转及帮助和图谱入口。",
+    "recovery": "如回读不符，核对测试发布回执及 H5 镜像，按原流程回退本次两页变更或修复并复验。无需回滚数据和配置。"
   },
   "smoke": "health"
 }
