@@ -56,7 +56,7 @@
   "rollout": {
     "mode": "staged",
     "impact": "公共音频由统一 ASR 池派发，API 接收回调，Scheduler 负责入库补偿。",
-    "steps": "先验收 0089 和角色授权。暂停远程采集，待原采集租约结束后更新 API、Scheduler 和全部 Worker。确认共享 OSS 和 GPU 池配置后恢复采集。",
+    "steps": "核对 0089 账本和校验和，已执行时只同步权限。按测试库共享登录及迁移角色继承关系验收，拒绝管理账号和 PUBLIC 的直接授权。暂停远程采集，待原采集租约结束后更新 API、Scheduler 和全部 Worker。确认共享 OSS 和 GPU 池配置后恢复采集。",
     "recovery": "暂停新增采集，保留新版本处理在途回调和入库，待公共转写清空后恢复旧镜像。"
   },
   "smoke": "health"
