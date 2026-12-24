@@ -24,6 +24,9 @@ import { diagnosticPool, PostgresBusinessReader } from '../modules/diagnostics/d
 import { HarnessComposer } from '../modules/diagnostics/remote.js';
 import { LokiReader } from '../modules/diagnostics/loki.js';
 import { DiagnosticService } from '../modules/diagnostics/service.js';
+import { RuntimeDiagnostics } from '../modules/diagnostics/runtime.js';
+import { KubernetesDashboard } from '../modules/admin/kubernetes-dashboard.js';
+import { createAdminKubernetesTransport, readCurrentNodeUsage, readCurrentPodUsage } from '../modules/admin/workload-pods.js';
 import { storageFor } from '../modules/storage/port.js';
 export async function buildAdminServer(options: BuildOptions) {
   const { config } = options;
@@ -64,7 +67,13 @@ export async function buildAdminServer(options: BuildOptions) {
       const prefix='{'+config.queuePrefix+'-diagnostics-test}';
       diagnostics = new DiagnosticService(settings,config,new PostgresBusinessReader(readerPool,settings.databaseUrl),
         reads,composer,new LokiReader(settings),new Attachments(redis,prefix));
-      threads=new InvestigationThreads(redis,prefix,settings.signingKey,new InvestigationTools(diagnostics,new CodeIndex(reads),composer),
+      const kube = createAdminKubernetesTransport();
+      const dashboard = new KubernetesDashboard(kube, false, settings.environment);
+      const runtime = new RuntimeDiagnostics(settings, {
+        overview: () => dashboard.overview(),
+        ...(kube && { podUsage: (name: string) => readCurrentPodUsage(kube, name), nodeUsage: () => readCurrentNodeUsage(kube) }),
+      });
+      threads=new InvestigationThreads(redis,prefix,settings.signingKey,new InvestigationTools(diagnostics,new CodeIndex(reads),composer,runtime),
         owner=>adminService.investigationScope(owner,config.feishuLogin));
       app.addHook('onReady',async()=>threads!.start());
       app.addHook('onClose',async()=>{await threads!.close();redis.disconnect();});

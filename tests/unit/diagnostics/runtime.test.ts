@@ -1,0 +1,76 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { KubernetesOverview } from '../../../src/contracts/admin-kubernetes.js';
+import { readDecision } from '../../../src/modules/diagnostics/agent-protocol.js';
+import { RuntimeDiagnostics } from '../../../src/modules/diagnostics/runtime.js';
+
+const test = { environment: 'test' as const, lokiOrigin: 'http://localhost:3100' };
+const signal = AbortSignal.timeout(5000);
+const now = Math.floor(Date.now() / 1000);
+const cluster = { overview: vi.fn<() => Promise<KubernetesOverview>>() };
+
+describe('read-only runtime investigation', () => {
+  it('reads queue history from the same test datasource and keeps absent series distinct from zero', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async input => {
+      const url = new URL(String(input));
+      const result = url.searchParams.get('query')?.includes('task_pending') ? [
+        { metric: { queue: 'documents', credential: 'sensitive' }, values: [[now - 600, '0'], [now - 300, '12'], [now, '3']] },
+      ] : [];
+      return Response.json({ status: 'success', data: { resultType: 'matrix', result } });
+    });
+    const result = await new RuntimeDiagnostics(test, cluster, fetcher).inspect({ topic: 'queues', minutes: 20 }, signal);
+    expect(result).toContain('queue=documents');
+    expect(result).toContain('起点 0，峰值 12');
+    expect(result).toContain('最后 3');
+    expect(result).toContain('该窗口无样本');
+    expect(result).not.toContain('sensitive');
+    for (const [input, init] of fetcher.mock.calls) {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe('/api/v1/query_range');
+      expect(url.searchParams.get('query')).toContain('env="test"');
+      expect(init?.method).toBe('GET');
+    }
+  });
+
+  it('aggregates multiple service logs and K8s events without returning raw text or accepting arbitrary endpoints', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async input => {
+      const url = new URL(String(input)), query = url.searchParams.get('query');
+      if (url.pathname === '/loki/api/v1/query_range') return Response.json({ status: 'success', data: {
+        resultType: 'streams', result: [{ values: [[String(now) + '000000000',
+          'test-pod\tFailedScheduling\tInsufficient cpu, private event details']] }],
+      } });
+      const metric = query?.includes('kubernetes-events') ? { namespace: 'ns-applications', reason: 'Unhealthy', type: 'Warning' } :
+        { service: 'huahuo-server', dimension: 'DEPENDENCY_TIMEOUT', msg: 'private record' };
+      return Response.json({ status: 'success', data: { resultType: 'vector', result: [{ metric, value: [now, '19'] }] } });
+    });
+    const runtime = new RuntimeDiagnostics(test, cluster, fetcher);
+    const args = { topic: 'logs', term: 'timeout', groupBy: 'errorCode', minutes: 25 } as const;
+    const result = await runtime.inspect(args, signal);
+    expect(result).toContain('dimension=DEPENDENCY_TIMEOUT 共 19 条');
+    expect(result).not.toContain('private record');
+    const events = await runtime.inspect({ topic: 'events' }, signal);
+    expect(events).toContain('reason=Unhealthy');
+    expect(events).toContain('可用 CPU 不足以满足 Pod 的资源请求');
+    expect(events).not.toContain('private event details');
+    const queries = fetcher.mock.calls.map(([request]) => new URL(String(request)).searchParams.get('query'));
+    expect(queries[0]).toContain('sum by (service,dimension)');
+    expect(queries[0]).toContain('{env="test",service=~".+"} |= "timeout"');
+    expect(queries[1]).toContain('namespace=~"ns-applications|ns-monitoring"');
+    expect(queries[2]).toContain('namespace=~"ns-applications|ns-monitoring"');
+    expect(await new RuntimeDiagnostics({ ...test, environment: 'production' }, cluster, fetcher)
+      .inspect(args, signal)).toContain('没有配置');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(() => readDecision({ calls: [{ tool: 'readRuntime', args: { ...args, url: 'https://example.com' } }] })).toThrow();
+  });
+
+  it('keeps current node usage separate from a historical window', async () => {
+    const nodeUsage = vi.fn(async () => [{ name: 'test-node', at: new Date().toISOString(), cpu: 0.8, memory: 256 * 1048576 }]);
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({ status: 'success', data: { resultType: 'matrix', result: [] } }));
+    const runtime = new RuntimeDiagnostics(test, { ...cluster, nodeUsage }, fetcher);
+    expect(await runtime.inspect({ topic: 'nodes' }, signal)).toContain('test-node · 0.8 核 CPU');
+    const history = await runtime.inspect({ topic: 'nodes', at: new Date(Date.now() - 3_600_000).toISOString() }, signal);
+    expect(history).toContain('该窗口无样本');
+    expect(history).not.toContain('当前资源样本');
+    expect(nodeUsage).toHaveBeenCalledTimes(1);
+  });
+});

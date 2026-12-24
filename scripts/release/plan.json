@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261224-diagnostics-http-trace",
-  "baseRevision": "1199802347a095848baca42addb1e17da92624ae",
+  "id": "20261224-diagnostics-runtime-context",
+  "baseRevision": "ffc80c7a3b43fc5e97c20783524ec1bd03e9694a",
   "services": [
     "admin"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "Admin 用客户端 HTTP 错误的追踪号只读核对现有 Loki 完成日志。"
+      "reason": "诊断使用现有测试监控、Loki 与 K8s 只读数据源。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 的诊断日志工具可按已有追踪号和附件时间范围确认网关鉴权失败及其他 HTTP 错误。API 与 Agent 沿用现有结构化日志，Worker、Scheduler、H5 和 Web 没有诊断工具调用方。无迁移、ENV、队列或依赖变化。",
-    "steps": "核对实际测试基准后更新 Admin。用测试 App 日志格式和测试网关产生的 401、业务 API 产生的 400 记录验收。",
-    "recovery": "核对 Admin 镜像与 Loki 响应，通过现有测试发布流程回退 Admin 或提交兼容修复。"
+    "impact": "Admin 的排障助手按时间读取服务和下游指标、队列、Loki 汇总及测试 ACK 节点状态。现有 Admin 节点查看角色增加 Metrics API 节点用量列表的只读权限。API、Worker、Scheduler、H5 和 Web 提供现有观测数据。",
+    "steps": "复核前次测试发布回执。先更新 Harness 诊断组件，核对测试 Admin 的节点用量只读授权，再滚动 Admin。验收无附件的队列、下游和节点排查，以及 Loki 的 K8s 告警原因。",
+    "recovery": "通过现有发布流程恢复测试 Admin 镜像。由环境维护方移除本期追加的节点用量列表权限。"
   },
   "smoke": "authenticated"
 }

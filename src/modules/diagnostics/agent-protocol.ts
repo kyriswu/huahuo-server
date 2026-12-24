@@ -10,6 +10,20 @@ const material = Type.Integer({ minimum: 1, maximum: 12 }),
   terms = Type.Array(word, { maxItems: 4 });
 const call = <N extends string, P extends ReturnType<typeof Type.Object>>(tool: N, args: P) =>
   Type.Object({ tool: Type.Literal(tool), args }, strict);
+const options = <T extends string>(values: readonly T[]) => Type.Union(values.map(value => Type.Literal(value)));
+const targetName = Type.String({ pattern: '^[a-z0-9][a-z0-9.-]{0,119}$' });
+const RuntimeArgs = Type.Object({
+  topic: options(['nodes','pods','services','dependencies','queues','logs','events','metric'] as const),
+  at: Type.Optional(Type.String({ maxLength: 35 })),
+  minutes: Type.Optional(Type.Integer({ minimum: 5, maximum: 360 })),
+  service: Type.Optional(targetName),
+  node: Type.Optional(targetName),
+  term: Type.Optional(word),
+  groupBy: Type.Optional(options(['service','role','host','pod','route','statusCode','errorCode','event',
+    'dependency','operation','queue','outcome','stage'] as const)),
+  metric: Type.Optional(Type.String({ pattern: '^[A-Za-z_:][A-Za-z0-9_:]{0,119}$' })),
+}, strict);
+export type RuntimeQuery = Static<typeof RuntimeArgs>;
 export const ReadCall = Type.Union([
   call(
     'searchCode',
@@ -65,6 +79,7 @@ export const ReadCall = Type.Union([
   call('onlineSearch', Type.Object({query:Type.String({minLength:1,maxLength:180}),count:Type.Integer({minimum:1,maximum:5})},strict)),
   call('urlFetch', Type.Object({url:Type.String({minLength:1,maxLength:1000}),offset:Type.Integer({minimum:0,maximum:500000})},strict)),
   call('readServiceLogs', Type.Object({ material, terms }, strict)),
+  call('readRuntime', RuntimeArgs),
   call(
     'searchRequests',
     Type.Object(
@@ -87,6 +102,7 @@ export interface StepInput {
   draft?: string;
   codeGraph?: boolean;
   webTools?: boolean;
+  runtimeTools?: boolean;
   visualAnswer?: boolean;
   question: string;
   history: { question: string; answer: string }[];

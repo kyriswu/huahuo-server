@@ -9,12 +9,14 @@ import { fields, redact, redactConversation } from './log-text.js';
 import { publicSearchQuery, publicWebUrl } from './public-web-safety.js';
 import { readEvidence } from './search.js';
 import { DomainError } from '../../lib/domain-error.js';
+import type { RuntimeDiagnostics } from './runtime.js';
 
 export class InvestigationTools {
   constructor(
     private readonly service: DiagnosticService,
     private readonly code: CodeIndex,
     readonly model: Pick<HarnessComposer, 'step' | 'image'> & Partial<Pick<HarnessComposer,'web'>>,
+    readonly runtime?: Pick<RuntimeDiagnostics, 'inspect'>,
   ) {}
   private async referencedLog(
     hint: LogReferenceHint,
@@ -61,6 +63,7 @@ export class InvestigationTools {
     signal: AbortSignal,
     codePins: CodePins = {},
   ): Promise<string> {
+    if (call.tool === 'readRuntime') return this.runtime?.inspect(call.args, signal) ?? '运行监控查询暂未提供。';
     if (call.tool === 'searchCode') {
       const { repo, term, pathPrefix, offset,snapshot } = call.args;
       return this.code.search(repo, term, pathPrefix, offset, codePins, signal,snapshot);

@@ -156,6 +156,28 @@ async function listWorkloadPods(request: KubernetesTransport, workload: Workload
   return pods;
 }
 
+export async function readCurrentPodUsage(request: KubernetesTransport, podName: string) {
+  const metrics = object(await request({ method: 'GET', path: `${usagePath}/${encodeURIComponent(podName)}` }));
+  const at = timestamp(metrics.timestamp);
+  if (!at || Date.parse(at) < Date.now() - 120_000) return;
+  const usage = objects(metrics.containers).map(container => object(container.usage));
+  if (!usage.length) return;
+  const samples = usage.map(item => ({ cpu: quantity(item.cpu), memory: quantity(item.memory) }));
+  if (samples.some(item => item.cpu === null || item.memory === null)) return;
+  return { at, cpu: samples.reduce((total, item) => total + item.cpu!, 0),
+    memory: samples.reduce((total, item) => total + item.memory!, 0) };
+}
+
+export async function readCurrentNodeUsage(request: KubernetesTransport) {
+  const result = object(await request({ method: 'GET', path: '/apis/metrics.k8s.io/v1beta1/nodes' }));
+  return objects(result.items).flatMap(item => {
+    const name = object(item.metadata).name, at = timestamp(item.timestamp);
+    const usage = object(item.usage), cpu = quantity(usage.cpu), memory = quantity(usage.memory);
+    return dnsName(name) && at && Date.parse(at) >= Date.now() - 120_000 && cpu !== null && memory !== null
+      ? [{ name, at, cpu, memory }] : [];
+  });
+}
+
 export function adminKubernetesConnection() {
   const host = process.env.KUBERNETES_SERVICE_HOST;
   const port = process.env.KUBERNETES_SERVICE_PORT_HTTPS ?? '443';

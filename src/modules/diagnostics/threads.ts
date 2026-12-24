@@ -36,6 +36,7 @@ const progress: Record<ReadCall['tool'], string> = {
   readBusiness: '正在核对测试库…',
   queryMetadata: '正在查测试库…',
   readServiceLogs: '正在查服务日志…',
+  readRuntime: '正在核对监控和运行记录…',
   searchRequests: '正在查服务日志…',
 };
 const cas = [
@@ -61,7 +62,7 @@ export class InvestigationThreads {
     private readonly redis: Redis,
     private readonly prefix: string,
     private readonly secret: string,
-    private readonly tools: Pick<InvestigationTools, 'execute' | 'model'>,
+    private readonly tools: Pick<InvestigationTools, 'execute' | 'model' | 'runtime'>,
     private readonly authorize: (owner: Owner) => Promise<AdminScope>,
   ) {
     this.due = prefix + ':due';
@@ -234,6 +235,7 @@ export class InvestigationThreads {
             {
               codeGraph: true,
               webTools: true,
+              ...(this.tools.runtime && { runtimeTools: true }),
               visualAnswer: true,
               question: turn.question,
               history: state.turns
