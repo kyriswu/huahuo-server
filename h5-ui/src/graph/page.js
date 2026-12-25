@@ -2,7 +2,7 @@ import './page.css';
 import { createAppBridge } from '../app-bridge.js';
 import { createGraphApi } from './api.js';
 import { createGraphSession } from './session.js';
-import { createGraphNavigation } from './navigation.js';
+import { applyPageSafeArea, createPageNavigation } from '../page-nav.js';
 import { chronologicalNodes } from './model.js';
 import { createAssetGraphView } from './view.js';
 
@@ -57,6 +57,7 @@ export async function renderGraph() {
 
     const container = document.createElement('div');
     container.id = 'graph-page';
+    container.className = 'app-fullscreen';
     document.body.replaceChildren(container);
     bridge = createAppBridge();
     const api = createGraphApi({ callApp: bridge.callApp, fetch: mock?.fetch });
@@ -76,11 +77,8 @@ export async function renderGraph() {
       onTitleChange: title => navigation?.setTitle(title),
       onProjectionChange: setProjectionColor,
     });
-    navigation = createGraphNavigation(bridge, ui.backButton, ui.notice, safeArea => {
-      for (const side of ['top', 'right', 'bottom', 'left']) {
-        container.style.setProperty('--graph-host-' + side, Math.ceil(safeArea?.[side] ?? 0) + 'px');
-      }
-    }, height => ui.setVisibleHeight(height));
+    navigation = createPageNavigation(bridge, ui.backButton, ui.notice,
+      safeArea => applyPageSafeArea(container, safeArea), height => ui.setVisibleHeight(height));
     session = createGraphSession(api, bridge, {
       ...ui,
       waiting(pending) {

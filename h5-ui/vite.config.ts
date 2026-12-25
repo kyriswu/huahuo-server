@@ -9,6 +9,16 @@ const demoLayoutModule = 'virtual:asset-graph-demo-layout';
 export default defineConfig({
   base: '/',
   plugins: [{
+    // Shadow DOM 使用 ?url 编译后的样式，直接在 HTML 引用会额外输出未解析 @import 的源文件。
+    name: 'asset-graph-style-preload',
+    transformIndexHtml(_, { path, bundle }) {
+      if (path !== '/knowledge-graph.html') return;
+      const css = Object.values(bundle ?? {}).find(file =>
+        file.type === 'asset' && file.names.includes('component.css'));
+      const href = css ? '/' + css.fileName : '/src/graph/component.css';
+      return [{ tag: 'link', attrs: { rel: 'preload', as: 'style', href } }];
+    },
+  }, {
     name: 'asset-graph-demo-layout',
     resolveId(id) {
       if (id === demoLayoutModule) return '\0' + demoLayoutModule;

@@ -1,0 +1,11 @@
+/* 安全区只由页面容器避让一次。 */
+.app-fullscreen {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  --app-safe-top: max(env(safe-area-inset-top, 0px), var(--app-host-top, 0px));
+  --app-safe-right: max(env(safe-area-inset-right, 0px), var(--app-host-right, 0px));
+  --app-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--app-host-bottom, 0px));
+  --app-safe-left: max(env(safe-area-inset-left, 0px), var(--app-host-left, 0px));
+  padding: var(--app-safe-top) var(--app-safe-right) var(--app-safe-bottom) var(--app-safe-left);
+}

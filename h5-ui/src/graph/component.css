@@ -1,3 +1,5 @@
+@import '../page-nav.css';
+
 :host {
   display: block; width: 100%; height: 100%; min-width: 0; min-height: 0;
   container-type: size; color-scheme: dark;
@@ -45,7 +47,7 @@
 #atlas .target { border: 2px solid; border-radius: 50%; }
 #atlas .target::before { inset: 4px; background: currentColor; border-radius: 50%; }
 #atlas .target::after { inset: -5px calc(50% - 1px); background: linear-gradient(currentColor 5px, transparent 5px 19px, currentColor 19px); }
-#atlas header { padding: 2px 12px 0; min-height: 56px; }
+#atlas:not(.app-navigation) > header { padding: 2px 12px 0; min-height: 56px; }
 #atlas #projection {
   display: flex; align-self: center; flex: none; position: relative;
   align-items: center; border-radius: 22px; height: 34px; padding: 3px;
@@ -74,7 +76,10 @@
 #atlas.planar #reveal[aria-pressed=true] { background: #383838; color: #eee; box-shadow: var(--inset); }
 #atlas #growth i { width: 12px; height: 14px; background: currentColor; clip-path: polygon(0 0,100% 50%,0 100%); }
 #atlas #growth.playing i { clip-path: none; background: linear-gradient(90deg,currentColor 35%,transparent 35% 65%,currentColor 65%); }
-#atlas .toolbar { display: flex; align-items: center; position: relative; }
+#atlas.app-navigation .toolbar { --page-nav-side: 88px; color: white; }
+#atlas.app-navigation .arrow { display: none; }
+#atlas.app-navigation #projection { margin-top: 6px; }
+#atlas:not(.app-navigation) .toolbar { display: flex; align-items: center; position: relative; }
 #atlas #all { position: relative; isolation: isolate; color: #dedde1; font-size: 14px; padding: 0 9px; border-radius: 20px; }
 #atlas #all::before { content: ""; position: absolute; inset: 6px 0; background: var(--glass); border-radius: 24px; box-shadow: var(--inset); z-index: -1; }
 #atlas.app-navigation #back[hidden] ~ h1 :is(#title, #info span) { display: none; }
@@ -90,10 +95,13 @@
 #atlas #notice strong { color: var(--accent); font-weight: 500; }
 #atlas #simulation { font-size: 11px; color: var(--muted); }
 #atlas button:disabled { opacity: .45; cursor: default; }
-#atlas h1 { position: absolute; left: 50%; transform: translateX(-50%); font-size: 18px; font-weight: 600; letter-spacing: .02em; margin: 0; }
-#atlas #info { font-size: 17px; gap: 5px; letter-spacing: .35px; white-space: nowrap; }
-#atlas.app-navigation:not(.local) #title { font-size: 17px; letter-spacing: .35px; padding-right: 20px; }
-#atlas #info svg { width: 15px; height: 15px; color: #aaaab0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+#atlas:not(.app-navigation) h1 { position: absolute; left: 50%; transform: translateX(-50%); font-size: 18px; font-weight: 600; letter-spacing: .02em; margin: 0; }
+#atlas #info { gap: 5px; max-width: 100%; white-space: nowrap; }
+#atlas:not(.app-navigation) #info { font-size: 17px; letter-spacing: .35px; }
+#atlas #info span { overflow: hidden; text-overflow: ellipsis; }
+/* 统计图标放在标题右侧，文字中心与原生标题保持一致。 */
+#atlas.app-navigation #back:not([hidden]) ~ h1 #info::before { content: ""; flex: 0 0 15px; }
+#atlas #info svg { flex: none; width: 15px; height: 15px; color: #aaaab0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 #atlas #stats {
   position: absolute; top: calc(100% + 5px); inset-inline: 0; margin: auto; z-index: 1;
   width: min(100%, clamp(168px, 52cqw, 244px)); padding: 3px 15px; border-radius: 17px;
@@ -285,7 +293,7 @@
 #atlas dialog:not([open]) { display: none; }
 #atlas dialog[open] { display: flex; flex-direction: column; }
 #atlas dialog::backdrop { background: rgb(0 0 0 / .7); }
-#atlas .sheet-head, #atlas .query { display: flex; flex: none; align-items: center; gap: 12px; padding: 12px 16px; }
+#atlas .sheet-head, #atlas:not(.app-navigation) .query { display: flex; flex: none; align-items: center; gap: 12px; padding: 12px 16px; }
 #atlas .sheet-head { position: relative; justify-content: center; min-height: 60px; }
 #atlas #sheet-title { font-size: 18px; font-weight: 600; margin: 0; }
 #atlas #close { position: absolute; left: 8px; margin: 0; }
@@ -307,7 +315,8 @@
 #atlas #details h2 { font-size: 16px; font-weight: 500; overflow-wrap: anywhere; margin: 6px 0 12px; }
 #atlas #details p { color: #d3d3d4; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 #atlas #finder { height: 80%; }
-#atlas .query { padding: 16px 12px 8px 16px; gap: 8px; }
+#atlas:not(.app-navigation) .query { padding: 16px 12px 8px 16px; }
+#atlas #finder .query { gap: 8px; }
 #atlas .query label { background: var(--raised); border-radius: var(--round); display: flex; gap: 12px; align-items: center; padding: 0 14px; flex: 1; min-width: 0; }
 #atlas .query .lens { color: var(--muted); transform: scale(.8); }
 #atlas input#query { width: 100%; height: 44px; outline: none; font-size: 16px; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
@@ -328,22 +337,22 @@
   @keyframes raise-sheet { from { opacity: .4; transform: translateY(22px); } }
 }
 @container (min-width: 650px) {
-  #atlas header { padding: 18px 24px 0; }
+  #atlas:not(.app-navigation) > header { padding: 18px 24px 0; }
   #atlas dialog { margin: auto; border-radius: var(--round); width: min(88%, 490px); }
 }
 @container (max-height: 500px) {
   #atlas #projection { position: absolute; top: 5px; left: 122px; }
+  #atlas.app-navigation #projection { margin-top: 0; }
   #atlas #projection button { width: 44px; }
-  #atlas header { padding-block: 0; min-height: 0; }
+  #atlas:not(.app-navigation) > header { padding-block: 0; min-height: 0; }
   #atlas footer { height: 52px; padding: 0; }
 
   #atlas #selection { bottom: 60px; }
   #atlas dialog { max-height: 96%; }
   #atlas.local #dock { margin-bottom: 6px; }
-  #atlas.local header { min-height: 44px; }
+  #atlas.local:not(.app-navigation) > header { min-height: 44px; }
   #atlas #pull { height: 50px; }
   #atlas #related { --list-height: 38cqh; }
-  #atlas.app-navigation #finder .query { padding-block: 6px; }
   #atlas.app-navigation #finder #matches { margin-block: 2px 4px; }
 }
 @container (orientation: portrait) and (501px <= height < 620px) {
@@ -366,6 +375,7 @@
 }
 @container (max-height: 500px) and (max-width: 520px) {
   #atlas #projection { position: relative; inset: auto; }
+  #atlas.app-navigation #projection { margin-top: 6px; }
 }
 
 /* 不透明搜索面板覆盖暂停的图谱，取消时直接露出保留的画面。 */
@@ -373,8 +383,8 @@
   inset: 0; margin: 0; width: 100%; height: var(--finder-height,100%); max-height: none; border-radius: 0;
 }
 #atlas.app-navigation #finder:modal {
-  padding: var(--graph-safe-top, 0px) var(--graph-safe-right, 0px)
-    var(--graph-safe-bottom, 0px) var(--graph-safe-left, 0px);
+  padding: var(--app-safe-top, 0px) var(--app-safe-right, 0px)
+    var(--app-safe-bottom, 0px) var(--app-safe-left, 0px);
 }
 #atlas.app-navigation #finder::backdrop { background: #090a10; }
 

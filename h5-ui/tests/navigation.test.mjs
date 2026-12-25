@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAppBridge } from '../src/app-bridge.js';
-import { createGraphNavigation } from '../src/graph/navigation.js';
+import { applyPageSafeArea, createPageNavigation } from '../src/page-nav.js';
 
 const portrait = { left: 0, top: 54, right: 0, bottom: 24 };
 const landscape = { left: 50, top: 0, right: 0, bottom: 15 };
@@ -10,7 +10,7 @@ function setup() {
   const appliedHeight = vi.fn();
   const host = { HuahuoBridge: { postMessage: value => sent.push(JSON.parse(value)) } };
   const bridge = createAppBridge(host);
-  const navigation = createGraphNavigation(bridge, button, notice, applied, appliedHeight);
+  const navigation = createPageNavigation(bridge, button, notice, applied, appliedHeight);
   const reply = (i, code, data = {}) => host.onHuahuoMessage({
     ...sent[i], ok: !code, data, error: code ? { code } : undefined,
   });
@@ -18,6 +18,21 @@ function setup() {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it('全屏容器写入四边安全区并在恢复原生导航时清除预留距离', () => {
+  const values = {};
+  const container = { style: { setProperty: (name, value) => { values[name] = value; } } };
+  applyPageSafeArea(container, { ...portrait, top: 53.5 });
+  expect(values).toEqual({
+    '--app-host-top': '54px', '--app-host-right': '0px',
+    '--app-host-bottom': '24px', '--app-host-left': '0px',
+  });
+  applyPageSafeArea(container, landscape);
+  expect(values['--app-host-top']).toBe('0px');
+  expect(values['--app-host-left']).toBe('50px');
+  applyPageSafeArea(container, null);
+  expect(Object.values(values)).toEqual(Array(4).fill('0px'));
+});
 
 it('先应用安全区再隐藏顶栏，持续更新四边距离，恢复后忽略旧安全区', async () => {
   vi.useFakeTimers();

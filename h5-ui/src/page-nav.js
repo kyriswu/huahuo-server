@@ -1,7 +1,13 @@
-import { parseSafeArea, parseVisibleHeight } from '../app-bridge.js';
+import { parseSafeArea, parseVisibleHeight } from './app-bridge.js';
 
-// App 的导航操作与登录、图谱请求分别处理。返回成功后只等待 App 关闭当前页。
-export function createGraphNavigation({ callApp }, back, notice, applySafeArea, applyVisibleHeight = () => {}) {
+export function applyPageSafeArea(container, safeArea) {
+  for (const side of ['top', 'right', 'bottom', 'left']) {
+    container.style.setProperty('--app-host-' + side, Math.ceil(safeArea?.[side] ?? 0) + 'px');
+  }
+}
+
+// App 的导航操作与页面业务请求分别处理。返回成功后只等待 App 关闭当前页。
+export function createPageNavigation({ callApp }, back, notice, applySafeArea, applyVisibleHeight = () => {}) {
   let closed = false, returning = false, title, visibilityRequest = 0;
   let safeArea = null, visibleHeight = null, watchTimer, watching, refreshing = false;
   back.hidden = true;
@@ -117,7 +123,7 @@ export function createGraphNavigation({ callApp }, back, notice, applySafeArea, 
 
   async function refreshViewport() {
     if (closed || !safeArea || visibleHeight === null || refreshing) return;
-    // 原生详情遮住图谱时可能丢弃旧长轮询的回复。返回后立即读当前值并接续监听。
+    // 原生详情遮住网页时可能丢弃旧长轮询的回复。返回后立即读当前值并接续监听。
     refreshing = true;
     globalThis.clearTimeout(watchTimer);
     watchTimer = undefined;
