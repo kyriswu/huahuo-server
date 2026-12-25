@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261225-news-feed",
-  "baseRevision": "3675d896e63a79ee6571963d4cb5ea901305bf4a",
+  "baseRevision": "83ef9c21cdb2a9697f6ba406bb33b94e565810c0",
   "services": [
     "worker",
     "scheduler",
@@ -41,13 +41,9 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "API 提供三级关注、近两个北京时间自然日的推荐流和详情。Admin 防止误删有关注的标签，支持上传三级背景图。API 提供稳定的公开图片地址。迁移按仓库规则覆盖四个运行角色。",
-    "steps": "核对目标最新发布、待执行迁移和采集表规模，确认索引构建窗口及 API 的外部世界只读权限。迁移 0090、0091 后依次更新 Worker、Scheduler、API、Admin。更新期间暂停后台删除标签，完成后验收关注、推荐流、详情及匿名读图。",
-    "recovery": "保留新增表及用户关注。先停止新关注写入，部分旧版 Admin 缺少删除保护，有关注数据时保留新版 Admin 并向前修复。",
-    "pendingPrerequisites": [
-      "核对 Admin 和 API 共用的 OSS 桶及前缀，system-tags/ 不设置到期清理，确认 APP_PUBLIC_BASE_URL 及公开读图路径可用。",
-      "合并前按目标实际发布版本复核基线、采集表索引构建窗口及 API 的 Manticore 只读权限。"
-    ]
+    "impact": "API 增加三级关注、近两个北京时间自然日的推荐流、详情及三级标签图片读取。Admin 支持图片维护及标签删除保护。0090、0091 仅增表、视图、普通索引及列授权。旧版仍可读写，任务与配置不变。保留已验收的 H5、Web。",
+    "steps": "已核对部署回执、各服务镜像和 0089 账本。测试采集表约 320 KiB，检查时无写锁，索引在迁移锁和 SQL 超时内执行。Manticore 目录与原文读取通过，Admin 与 API 的 OSS 桶、前缀一致，公开域名已核对。依次迁移并验证授权，滚动 Worker、Scheduler、API、Admin。新版 Admin 就绪前不删除系统标签，全部就绪后验收推荐及读图。应用身份不能读取桶生命周期，首次使用长期图片前由存储管理侧核实 system-tags/ 不自动到期或归档。",
+    "recovery": "锁超时则保留已提交迁移并按账本重试。部分滚动失败时保留关注表和图片键，避免旧 Admin 删除已关注标签，优先向前修复。旧客户端保持兼容，图片未配置时返回空值。"
   },
   "smoke": "authenticated"
 }

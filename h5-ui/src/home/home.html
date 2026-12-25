@@ -1,0 +1,218 @@
+<header class="nav-shell" id="bar">
+ <div class="nav-core">
+ <a class="brand" href="#home" aria-label="无限花火首页"><img class="inkmark" src="img/mono.svg" alt=""><span>无限花火</span></a>
+ <nav aria-label="主导航" id="nav">
+ <a class="active" href="#home">首页</a><a href="#try">产品体验</a><a href="#recorder">录音卡</a><a href="#friends">创作搭档</a><a href="#faq">常见问题</a>
+ <button class="get-app" data-download aria-haspopup="dialog" aria-controls="downloads"><i data-i="Download"></i>下载 App</button>
+ </nav>
+ <div class="nav-actions">
+ <button class="watch" data-show aria-label="自动漫游" title="自动漫游"><i data-i="Play"></i><span>自动漫游</span></button>
+ <button class="get-app" data-download aria-haspopup="dialog" aria-controls="downloads"><i data-i="Download"></i>下载 App</button>
+ <button id="menu" aria-label="展开导航" aria-expanded="false" aria-controls="nav"><i data-i="Menu"></i></button>
+ </div>
+ </div>
+</header>
+<main>
+<div id="home" class="opening">
+ <div class="stage">
+  <canvas id="scenery" aria-hidden="true"></canvas>
+  <img id="sky" src="img/sky.png" alt="" hidden fetchpriority="high">
+  <div class="flight-deck" aria-hidden="true">
+   <div class="drifter photo road"><div><img src="img/lake.png" alt=""><img class="sticker" src="img/agent1.svg" alt=""></div></div>
+   <div class="drifter photo memory"><div><img src="img/kitten.png" alt=""><img class="sticker" src="img/agent7.svg" alt=""></div></div>
+   <div class="drifter memo"><div><i data-i="Mic"></i><span class="equalizer"></span><span>00:08</span></div></div>
+   <div class="drifter reaction"><div><img src="img/bubbles.png" alt=""></div></div>
+   <div class="drifter bead"><div></div></div>
+   <div class="drifter bead"><div></div></div>
+   <div class="drifter bead"><div></div></div>
+   <div class="drifter photo"><div><img src="img/tabby.jpg" alt="" class="tabby"></div></div>
+   <div class="drifter mascot"><div><img src="img/agent6.svg" alt=""></div></div>
+   <div class="drifter photo"><div><img src="img/autumn.png" alt=""></div></div>
+   <div class="drifter mascot"><div><img src="img/agent2.svg" alt=""></div></div>
+   <div class="drifter photo"><div><img src="img/hill.png" alt=""></div></div>
+   <div class="drifter mascot"><div><img src="img/agent3.svg" alt=""></div></div>
+   <div class="drifter bead"><div></div></div>
+   <div class="drifter bead"><div></div></div>
+   <div class="drifter mascot"><div><img src="img/agent9.svg" alt=""></div></div>
+  </div>
+  <section class="hero" aria-labelledby="title">
+   <div class="intro">
+    <h1 id="title">
+     <img src="img/brush.svg" class="writing" alt="无限花火">
+     <svg class="flare" aria-hidden="true" viewBox="0 0 108 94" fill="none">
+      <defs>
+       <linearGradient id="sun" x2=".43" y2="1"><stop stop-color="#fffbe3"/><stop offset=".48" stop-color="#ffdf76"/><stop offset="1" stop-color="#ff9e50"/></linearGradient>
+       <path id="glint" d="M36 2C39 1 39 4 40 9Q44 30 65 33Q76 35 65 38Q44 42 40 62Q37 74 34 63Q28 41 10 39Q-4 36 9 32Q30 27 33 8Q34 3 36 2Z"/>
+      </defs>
+      <g fill="url(#sun)"><use href="#glint" transform="rotate(11 34 31)"/><use href="#glint" transform="translate(67 45)scale(.5)"/></g>
+      <path d="M44 10Q37 29 15 30Q36 32 44 10" fill="#fffbd6"/>
+     </svg>
+    </h1>
+    <div class="invite">
+      <p>让一闪而过的灵感，变成下一条作品</p>
+      <a class="cta" href="#try">进入花火<i data-i="ArrowRight"></i></a>
+    </div>
+   </div>
+   <a class="scroll-hint" href="#try"><span class="mouse-wheel"></span><span class="desk-hint">向下滚动探索</span><span class="touch-hint">上滑探索</span></a>
+  </section>
+  <div class="gateway" aria-hidden="true"><img src="img/chatmark.png" alt=""></div>
+ <section id="try" aria-label="无限花火 App 的三个首页">
+  <div class="devices">
+   <div class="handset pos0">
+    <button class="device" type="button" data-open="0" aria-label="放大查看外部世界" aria-haspopup="dialog">
+     <span class="chassis"><span class="bezel"><img class="screen" src="img/phone0.png" width="390" height="844" draggable="false" alt="外部世界。你或许感兴趣，示例为人设与流量的底层逻辑"></span></span>
+     <span class="hardware" aria-hidden="true"></span>
+    </button>
+   </div>
+   <div class="handset pos1">
+    <button class="device" type="button" data-open="1" aria-label="放大查看今日选题" aria-haspopup="dialog">
+     <span class="chassis"><span class="bezel"><img class="screen" src="img/phone1.png" width="390" height="844" draggable="false" alt="今日选题。以旅行为例，查看时事热点、长青系列和时效选题"></span></span>
+     <span class="hardware" aria-hidden="true"></span>
+    </button>
+   </div>
+   <div class="handset pos2">
+    <button class="device" type="button" data-open="2" aria-label="放大查看我的资产" aria-haspopup="dialog">
+     <span class="chassis"><span class="bezel"><img class="screen" src="img/phone2.png" width="390" height="844" draggable="false" alt="我的资产。按类型筛选保存的素材，并查看花火指南"></span></span>
+     <span class="hardware" aria-hidden="true"></span>
+    </button>
+   </div>
+  </div>
+  <div class="labels">
+    <button type="button" class="device-title" data-open="0" aria-haspopup="dialog" aria-label="查看外部世界大图"><strong>外部世界</strong><span>浏览感兴趣的内容，发现创作灵感</span></button>
+    <button type="button" class="device-title" data-open="1" aria-haspopup="dialog" aria-label="查看今日选题大图"><strong>今日选题</strong><span>从当下热点到可以持续创作的系列</span></button>
+    <button type="button" class="device-title" data-open="2" aria-haspopup="dialog" aria-label="查看我的资产大图"><strong>我的资产</strong><span>收好录音、笔记和收藏的素材</span></button>
+  </div>
+ </section>
+<section id="recorder" aria-labelledby="record-title" data-view="0">
+ <div class="record-inner section">
+  <div class="record-visual">
+   <div class="card-pose">
+    <div class="recorder-face">
+     <img src="img/recorder.png" width="3000" height="3000" draggable="false" alt="花火录音卡，石墨灰机身，顶部有黑色显示窗、圆形按键和红色拨片">
+    </div>
+   </div>
+  </div>
+  <div class="sync" aria-hidden="true"><i></i></div>
+  <div class="record-heading">
+   <span class="kicker"><i data-i="AudioLines"></i>花火录音卡</span>
+   <h2 id="record-title">刚才那句，记下了。</h2>
+   <p>用录音卡留住对话，同步到花火 App。<br>在「我的资产」里看逐字稿、回听原声。</p>
+  </div>
+  <div class="record-sample">
+   <div role="tablist" aria-label="同一段录音在花火中的三种呈现">
+    <button role="tab" aria-selected="true" id="wave-tab" aria-controls="wave-panel"><i data-i="AudioWaveform"></i>录音</button>
+    <button role="tab" aria-selected="false" tabindex="-1" id="text-tab" aria-controls="text-panel"><i data-i="FileText"></i>逐字稿</button>
+    <button role="tab" aria-selected="false" tabindex="-1" id="notes-tab" aria-controls="notes-panel"><i data-i="ListTree"></i>智能纲要</button>
+   </div>
+   <div class="sample-panes">
+    <div role="tabpanel" id="wave-panel" aria-labelledby="wave-tab" tabindex="0">
+     <div class="sample-caption"><span>灵感随录</span><span>00:08</span></div>
+     <div class="voice-wave" aria-hidden="true"></div>
+    </div>
+    <div role="tabpanel" id="text-panel" aria-labelledby="text-tab" tabindex="0" hidden>
+     <p><span>00:00</span>你慢慢念一遍自己的名字。</p>
+     <p><span>00:03</span>听，是不是有点像一座山的起伏？</p>
+    </div>
+    <div role="tabpanel" id="notes-panel" aria-labelledby="notes-tab" tabindex="0" hidden>
+     <h3>把名字画成一座山</h3>
+     <p>顺着名字的声调，画出一条独特的山脊线。</p>
+    </div>
+   </div>
+   <button class="buy-recorder" type="button" aria-label="购买录音卡">
+    <span class="buy-label"><i data-i="ShoppingBag"></i>购买录音卡</span>
+    <span role="status"></span>
+   </button>
+  </div>
+ </div>
+</section>
+<section id="friends" class="friends section">
+ <div class="preface"><span class="kicker"><i data-i="Sparkles"></i>创作搭档</span>
+ <h2>用我的口吻写</h2>
+ <p>同一个想法，九个不同的切入点。</p></div>
+ <div class="cast" id="cast" role="group" aria-label="选择搭档"></div>
+ <div id="prompt" class="prompt" aria-live="polite"></div>
+</section>
+<div class="ending">
+<section id="faq" class="section faq">
+ <div class="questions-title"><h2>常见问题</h2>
+ <div class="endmark"><img src="img/chatmark.png" alt=""><img class="end-signature" src="img/brush.svg" alt="无限花火"></div></div>
+ <div class="questions">
+ <details name="faq"><summary>无限花火适合谁？</summary><p>如果你经常拍短视频、写口播稿，或是想分享专业经验，却总在想“今天拍什么”，可以用花火记下日常对话、收集参考，再把它们整理成选题和稿子。</p></details>
+ <details name="faq"><summary>平时可以收集哪些素材？</summary><p>随手写下的一句话、录音、图片、音视频和文档都可以成为创作素材。点 App 首页的「＋」就能添加，也可以粘贴支持平台的公开链接。保存后，在「我的资产」里找回它们。</p></details>
+ <details name="faq"><summary>怎么让口播稿听起来更像我？</summary><p>先告诉花火你平时做什么、想讲给谁听。创作时，再把你常说的原话和亲身经历带上。比如把“教人摆姿势”换成现场那句“来，把包换个肩”，开场就有了你的声音。</p></details>
+ <details name="faq"><summary>网页里可以体验哪些功能？</summary><p>点击任意一台手机，都可以放大查看对应的 App 页面。在录音卡展示区，可以切换查看一段录音的波形、逐字稿和智能纲要。还可以切换九位创作搭档，看看他们会怎样处理同一个想法。</p></details>
+ </div>
+</section>
+<footer>
+ <div class="foot-main">
+  <a class="brand" href="#home"><img class="inkmark" src="img/mono.svg" alt=""><span class="signature"><img src="img/titlecard.png" alt="无限花火"></span></a>
+  <div class="foot-platforms" role="group" aria-label="下载无限花火">
+   <a data-platform="ios"><i data-i="Apple"></i>iOS 下载</a>
+   <a data-platform="android"><i data-i="Android"></i>安卓下载<small>测试版</small></a>
+   <span class="not-ready"><i data-i="Desktop"></i>电脑端<small>开发中</small></span>
+  </div>
+  <div class="foot-nav"><a id="contact" href="https://work.weixin.qq.com/ca/cawcde2d1e47c9697a" rel="noreferrer"><i data-i="Headset"></i>联系客服</a><button data-show><i data-i="Play"></i>自动漫游</button><a href="#home">回到顶部<i data-i="Up"></i></a></div>
+ </div>
+ <div class="filings">
+  <span class="copyright">© <span id="site-year"></span> 无限花火</span>
+  <!-- Replace both placeholders with the approved records and their public detail links. -->
+  <span>ICP备案号（待填写）</span>
+  <span>公安备案号（待填写）</span>
+ </div>
+</footer>
+</div>
+ </div>
+ <dialog id="viewer" aria-labelledby="previewtitle">
+  <button class="close" type="button" aria-label="关闭大图"><i data-i="X"></i></button>
+  <div class="viewer-body">
+   <img class="full-view" width="390" height="844" alt="" draggable="false">
+   <div class="viewer-bar"><button type="button" aria-label="上一张" id="prev"><i data-i="ChevronLeft"></i></button><span id="previewtitle" aria-live="polite"></span><button type="button" aria-label="下一张" id="next"><i data-i="ChevronRight"></i></button></div>
+  </div>
+ </dialog>
+</div>
+</main>
+<dialog id="support" aria-labelledby="support-title">
+ <div class="download-sheet">
+  <button type="button" class="download-close" aria-label="关闭客服窗口" autofocus><i data-i="X"></i></button>
+  <div class="download-brand">
+   <img src="img/mark.svg" alt="" width="26" height="30">
+   <h2 id="support-title">联系客服</h2>
+  </div>
+  <p class="support-tip">用微信扫一扫，添加花火客服</p>
+  <img class="support-qr" src="img/wechat.png" alt="花火客服的企业微信二维码" width="225" height="225">
+  <div class="support-mail">
+   <span>客服邮箱</span>
+   <a href="mailto:hhapp@chuda.cc" title="写邮件"><strong>hhapp@chuda.cc</strong></a>
+   <button type="button" id="copy-email" aria-live="polite">复制邮箱</button>
+  </div>
+ </div>
+</dialog>
+<dialog id="downloads" aria-labelledby="download-title">
+ <div class="download-sheet">
+  <button type="button" class="download-close" aria-label="关闭下载窗口" autofocus><i data-i="X"></i></button>
+  <div class="download-brand">
+   <img alt="" src="img/mark.svg" width="28" height="33">
+   <h2 id="download-title">下载无限花火</h2>
+  </div>
+  <p class="scan-tip">用手机扫码，或点击对应版本下载</p>
+  <div class="download-list">
+   <a id="get-ios" class="platform" href="https://apps.apple.com/cn/app/id6842810541" target="_blank" rel="noopener noreferrer">
+    <span class="platform-name"><i data-i="Apple"></i>iOS 版</span>
+    <img class="download-qr" src="img/ios.png" alt="iOS 下载二维码">
+    <span class="platform-action">前往 App Store<i data-i="External"></i></span>
+   </a>
+   <a id="get-android" class="platform" href="https://f.devtool.uk/s/otNrQ69H71Jo" rel="noreferrer">
+    <span class="platform-name"><i data-i="Android"></i>安卓版<small>测试版</small></span>
+    <img class="download-qr" src="img/android.png" alt="安卓下载二维码">
+    <span class="platform-action">下载 APK<i data-i="Download"></i></span>
+   </a>
+   <div class="desktop-preview not-ready"><i data-i="Desktop"></i>电脑端<small>开发中</small></div>
+  </div>
+ </div>
+</dialog>
+<div class="tour" id="tour" hidden>
+ <div class="progress"><div></div></div>
+ <button id="pause" aria-label="暂停漫游"><i data-i="Pause"></i></button>
+ <div id="caption" aria-live="polite"></div>
+ <button id="end" aria-label="关闭漫游"><i data-i="X"></i></button>
+</div>
