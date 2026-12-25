@@ -20,7 +20,20 @@ export interface LogSummary {
   identity?: LogIdentity; metadata: string[]; chunks: Buffer[]; byteLength: number;
 }
 // Each UTF-8 chunk contains whole JSONL rows. Trace IDs are local join keys only.
-export type LogRow = [location: string, time: string, text: string, count: number, trace: string];
+export type LogRow = [location: string, time: string, text: string, count: number, trace: string, event?: object];
+
+function eventFields(row: Record<string, unknown>) {
+  const event: Record<string, string | number> = {};
+  for (const key of ['source', 'type', 'level', 'message', 'result', 'errorCode']) {
+    const value = row[key];
+    if (typeof value === 'string') event[key] = redact(value);
+  }
+  for (const key of ['timestampMs', 'lastTimestampMs', 'durationMs', 'retryCount', 'httpStatus']) {
+    const value = row[key];
+    if (safeInteger(value) && value >= 0) event[key] = value;
+  }
+  return event;
+}
 
 function invalid() { return new DomainError(400, 'DIAGNOSTICS_ARCHIVE_INVALID'); }
 function unsafeSize() { return new DomainError(413, 'DIAGNOSTICS_ARCHIVE_LIMIT'); }
@@ -83,6 +96,7 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
   const result: LogSummary = { from: 0, to: 0, parts: 0, count: 0, dropped: false, metadata: [], chunks: [], byteLength: 0 };
   let total = 0, batch = '';
   let identity = expected;
+  const traceAliases = new Map<string, number>();
   const flush = () => {
     if (!batch) return;
     const chunk = Buffer.from(batch);
@@ -91,6 +105,18 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
     result.chunks.push(chunk);
     batch = '';
   };
+  // Local equality is sufficient for counting. Only the separate, verified
+  // trace field can be used for a business or Loki lookup.
+  function eventFor(row: Record<string, unknown>) {
+    if (result.count >= 1000) return undefined;
+    const event = eventFields(row);
+    const trace = row.traceId;
+    if (typeof trace === 'string' && tracePattern.test(trace)) {
+      if (!traceAliases.has(trace)) traceAliases.set(trace, traceAliases.size + 1);
+      event.trace = traceAliases.get(trace)!;
+    }
+    return event;
+  }
   function append(row: LogRow) {
     if (++result.count > maxLines) throw unsafeSize();
     batch += JSON.stringify(row) + '\n';
@@ -127,7 +153,10 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
         if (!result.metadata.includes(info)) result.metadata.push(info);
         return;
       }
-      if (!current) { append([location, '', fields(row), 1, '']); return; }
+      if (!current) {
+        append([location, '', fields(row), 1, '', eventFor(row)]);
+        return;
+      }
       if (!safeInteger(row.timestampMs) || row.timestampMs < current.from || row.timestampMs >= current.to ||
           typeof row.message !== 'string' || row.message.length > 1024) throw invalid();
       if (safeInteger(row.droppedCount) && row.droppedCount > 0) result.dropped = true;
@@ -140,7 +169,9 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
         const httpFailure = safeInteger(row.httpStatus) && row.httpStatus >= 400 && row.httpStatus <= 599;
         if (expected ? tracePattern.test(row.traceId) : httpFailure && httpTracePattern.test(row.traceId)) trace = row.traceId;
       }
-      append([location, time, fields(row, appFields), count, trace]);
+      const event = eventFor(row);
+      if (event && !time.includes(' 至 ')) delete event.lastTimestampMs;
+      append([location, time, fields(row, appFields), count, trace, event]);
     }
     const abort = () => stream.destroy(new Error('DIAGNOSTICS_CANCELLED'));
     signal.addEventListener('abort', abort, { once: true });

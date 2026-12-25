@@ -80,6 +80,11 @@ export const ReadCall = Type.Union([
   call('urlFetch', Type.Object({url:Type.String({minLength:1,maxLength:1000}),offset:Type.Integer({minimum:0,maximum:500000})},strict)),
   call('readServiceLogs', Type.Object({ material, terms }, strict)),
   call('readRuntime', RuntimeArgs),
+  call('analyzeEvidence', Type.Object({
+    material,
+    dataset: options(['events', 'tasks'] as const),
+    code: Type.String({ minLength: 1, maxLength: 1000 }),
+  }, strict)),
   call(
     'searchRequests',
     Type.Object(
@@ -103,6 +108,7 @@ export interface StepInput {
   codeGraph?: boolean;
   webTools?: boolean;
   runtimeTools?: boolean;
+  evidenceTools?: boolean;
   visualAnswer?: boolean;
   question: string;
   history: { question: string; answer: string }[];

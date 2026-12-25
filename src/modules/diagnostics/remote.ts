@@ -64,7 +64,7 @@ const isOneOf = (value: unknown, allowed: readonly string[]): value is string =>
 export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
   constructor(private readonly settings: DiagnosticSettings, private readonly request = fetch) {}
 
-  private async send(route: 'web' | 'step' | 'image' | 'plan' | 'report' | 'chat' | 'search', payload: unknown, signal: AbortSignal) {
+  private async send(route: 'web' | 'evidence' | 'step' | 'image' | 'plan' | 'report' | 'chat' | 'search', payload: unknown, signal: AbortSignal) {
     const path = '/v1/diagnostics/' + route;
     const body = JSON.stringify(payload);
     const timestamp = String(Date.now()), nonce = randomBytes(16).toString('hex');
@@ -84,10 +84,15 @@ export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
     }
   }
 
-  async step(payload: StepInput, signal:AbortSignal) {
+  async step(payload: StepInput, signal:AbortSignal): Promise<ReturnType<typeof readDecision>> {
     try { return readDecision(await this.send('step',payload,signal)); }
     catch (error) {
       signal.throwIfAborted();
+      if (payload.evidenceTools) {
+        const { evidenceTools, ...compatible } = payload;
+        void evidenceTools;
+        return this.step(compatible, signal);
+      }
       if (payload.webTools || payload.runtimeTools) {
         const { webTools, runtimeTools, ...compatible } = payload;
         void webTools; void runtimeTools;
@@ -100,6 +105,13 @@ export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
       return readDecision(await this.send('step',legacy,signal));
     }
   }
+  async evidence(payload: { code: string; rows: object[] }, signal: AbortSignal) {
+    const data = object(await this.send('evidence', payload, signal));
+    if (typeof data?.result !== 'string' || data.result.length > 3900)
+      throw new DomainError(503, 'DIAGNOSTICS_HARNESS_INVALID');
+    return data.result;
+  }
+
   async web(call: Extract<ReadCall,{tool:'onlineSearch'|'urlFetch'}>, signal:AbortSignal) {
     const payload = object(await this.send('web', call, signal));
     if (typeof payload?.result !== 'string' || payload.result.length > 5500)

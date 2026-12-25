@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261225-tag-color-sync",
-  "baseRevision": "dfc536fbddb0bdec17601f423a230b8fe14b4b14",
+  "id": "20261225-diagnostics-code-mode",
+  "baseRevision": "5f191e16da91877aaaf9556f13baaf3ff567ef6e",
   "services": [
     "admin"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用 system_tags.display。测试库 949 个子标签已单独同步并复核，发布无需执行数据脚本。"
+      "reason": "复用现有只读查询和短期附件缓存，新增结构化字段随解析生成。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Admin 管理端写入时同步下级字体颜色。API 读取已有字段，Worker、Scheduler、H5 不调用标签编辑入口。",
-    "steps": "滚动更新 Admin，检查就绪、管理端入口和系统标签颜色。",
-    "recovery": "恢复上一成功 Admin 镜像，保留已写入的标签颜色，复核服务就绪和标签数据。"
+    "impact": "Admin 排障助手通过签名接口提交脱敏事件和任务样本。旧缓存仍可全文检索，旧诊断服务可回退到既有工具。",
+    "steps": "先发布 Harness diagnostics，随后滚动更新 Admin，核对就绪、工具调用和原始行号。",
+    "recovery": "恢复上一成功 Admin 镜像，核对排障日志查询和服务就绪。"
   },
   "smoke": "authenticated"
 }

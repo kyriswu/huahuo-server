@@ -54,3 +54,25 @@ describe('private client archive', () => {
     await expect(parseLogArchive(Buffer.from('not a log'),undefined,signal)).rejects.toMatchObject({statusCode:400});
   });
 });
+
+it('passes only scoped, redacted events with local trace aliases to the evidence calculator', async () => {
+  const { analyzeEvidence } = await import('../../../src/modules/diagnostics/evidence.js');
+  const signal = AbortSignal.timeout(5000);
+  const [header, event] = logText().trim().split('\n');
+  const row = { ...JSON.parse(event!), httpStatus: 503, message: 'token=private-value', droppedCount: 1 };
+  const summary = await parseLogArchive(Buffer.from([header, JSON.stringify(row), event].join('\n')), undefined, signal);
+  const args = { material: 1, dataset: 'events' as const, code: 'return {metrics:{n:rows.length},refs:[1]}' };
+  const business = {} as import('../../../src/modules/diagnostics/database.js').BusinessReader;
+  const result = await analyzeEvidence(args, { summary }, business, async (input) => {
+    expect(input.rows).toMatchObject([
+      { ref: 1, trace: 1, httpStatus: 503, location: '分段 1 第 2 行', count: 3 },
+      { ref: 2, trace: 1, errorCode: 'UPLOAD_TIMEOUT' },
+    ]);
+    expect(JSON.stringify(input)).not.toMatch(/private-value|trace-fixture|11111111-1111/);
+    return '计算结果';
+  }, signal);
+  expect(result).toContain('日志有缺失');
+  expect(await analyzeEvidence({ ...args, dataset: 'tasks' }, { summary }, business, async () => {
+    throw new Error('unexpected query');
+  }, signal)).toContain('没有已核对的登记账号');
+});

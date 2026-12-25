@@ -8,6 +8,7 @@ import type { LogReferenceHint } from './database.js';
 import { fields, redact, redactConversation } from './log-text.js';
 import { publicSearchQuery, publicWebUrl } from './public-web-safety.js';
 import { readEvidence } from './search.js';
+import { analyzeEvidence } from './evidence.js';
 import { DomainError } from '../../lib/domain-error.js';
 import type { RuntimeDiagnostics } from './runtime.js';
 
@@ -15,7 +16,7 @@ export class InvestigationTools {
   constructor(
     private readonly service: DiagnosticService,
     private readonly code: CodeIndex,
-    readonly model: Pick<HarnessComposer, 'step' | 'image'> & Partial<Pick<HarnessComposer,'web'>>,
+    readonly model: Pick<HarnessComposer, 'step' | 'image'> & Partial<Pick<HarnessComposer, 'web' | 'evidence'>>,
     readonly runtime?: Pick<RuntimeDiagnostics, 'inspect'>,
   ) {}
   private async referencedLog(
@@ -108,11 +109,16 @@ export class InvestigationTools {
         (await this.referencedLog(viewed.logHint, scope, sources, question, call.args.groups, signal))
       );
     }
-    const { summary, registered } = await this.service.material(
+    const material = await this.service.material(
       scope,
       { question, ...(source.kind === 'log' ? { logId: source.id } : { attachmentId: source.id }) },
       signal,
     );
+    if (call.tool === 'analyzeEvidence') {
+      if (!this.model.evidence || this.service.settings.environment !== 'test') return '证据计算暂不可用。';
+      return analyzeEvidence(call.args, material, this.service.business, this.model.evidence.bind(this.model), signal);
+    }
+    const { summary, registered } = material;
     if (call.tool === 'queryMetadata') {
       if (!registered) return '该附件没有已核对的账号，无法关联业务行。';
       return (
