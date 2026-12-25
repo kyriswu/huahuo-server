@@ -99,8 +99,8 @@
 #atlas #info { gap: 5px; max-width: 100%; white-space: nowrap; }
 #atlas:not(.app-navigation) #info { font-size: 17px; letter-spacing: .35px; }
 #atlas #info span { overflow: hidden; text-overflow: ellipsis; }
-/* 统计图标放在标题右侧，文字中心与原生标题保持一致。 */
-#atlas.app-navigation #back:not([hidden]) ~ h1 #info::before { content: ""; flex: 0 0 15px; }
+/* 左侧与统计图标等宽，保持文字居中。WebKit 计算按钮宽度时会漏掉仅用 flex-basis 的占位。 */
+#atlas.app-navigation #back:not([hidden]) ~ h1 #info::before { content: ""; flex: none; width: 15px; }
 #atlas #info svg { flex: none; width: 15px; height: 15px; color: #aaaab0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 #atlas #stats {
   position: absolute; top: calc(100% + 5px); inset-inline: 0; margin: auto; z-index: 1;
