@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261225-huox-asset-activity",
-  "baseRevision": "42d44ee995e73f62b657f6fe3a16133449822757",
+  "id": "20261225-huox-activity-legacy-sources",
+  "baseRevision": "b5699d4ba277f8771b58b0aa9f3c7a9b1adceded",
   "services": [
     "api-server"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只读聚合个人资产并查询单条录音处理状态，复用现有资产、任务与会话数据。"
+      "reason": "统计查询只读取现行来源，保留原始资产记录。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 API 注册 HuoX 个人资产统计和单条录音进度内部接口。Admin、Worker、Scheduler 和 H5 继续使用现有版本。",
-    "steps": "先滚动 API，核对就绪状态、认证冒烟和公网入口。核对聚合结果与单条录音状态后更新 Agent，按账号启用统计功能。",
-    "recovery": "按成功回执先恢复 Agent，再恢复 API 并复验。统计异常可单独关闭 Agent 统计开关。"
+    "impact": "内部资产统计仅由 api-server 读取，按现行来源过滤旧记录。Admin、Worker、Scheduler 和 H5 无相关调用。",
+    "steps": "滚动 API 并核对测试入口，使用已授权账号复测七日联合日期与来源总量。",
+    "recovery": "按上次成功回执恢复 API 镜像，重新检查就绪状态和统计结果。"
   },
   "smoke": "authenticated"
 }

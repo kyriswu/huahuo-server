@@ -39,9 +39,11 @@ export async function readAssetActivity(pool: pg.Pool, scope: Scope, input: Acti
                asset_kind AS "assetKind", source_kind AS "sourceKind", count(*)::int AS count
         FROM content_assets
         WHERE user_id=$1 AND state='active' AND NOT default_asset_unedited
+          AND source_kind = ANY($5::text[])
           AND created_at >= ($3::date::timestamp AT TIME ZONE $2)
           AND created_at < ($4::date::timestamp AT TIME ZONE $2)
-        GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, [scope.userId, timeZone, fromDate, toDateExclusive]);
+        GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+        [scope.userId, timeZone, fromDate, toDateExclusive, sourceKinds.map(({ source }) => source)]);
       signal.throwIfAborted();
       for (const row of rows) {
         if (!sourceKinds.some(s => s.source === row.sourceKind && s.kind.some(kind => kind === row.assetKind)))

@@ -10,9 +10,9 @@
 
 `POST /internal/v1/content-assets/activity` 供 Agent 在受信身份下读取。请求体为 `{"days":7,"offsetDays":0}`。days 为 1 至 62 的整数，offsetDays 默认为 0，二者之和最多 62。以账号时区的今天零点为截止点，先向前跳过 offsetDays 天，再取 days 个完整自然日。
 
-沿用 trusted-scope 和 chatExecution。事务里复核用户和会话，派发回合校验任务与认领状态。按创建时间计算仍有效的资产，含处理中，排除未编辑的系统预置。每条资产按类型和来源各计一次。录音卡取 recorder_card，首页上传的音频归 home_upload。日期范围左闭右开，使用各自的本地午夜。查询预算为 3 秒。
+沿用 trusted-scope 和 chatExecution。事务里复核用户和会话，派发回合校验任务与认领状态。按创建时间计算仍有效的资产，含处理中，排除未编辑的系统预置。只统计现行六种来源，旧来源（如 home、manual）不计入总量或分类。每条纳入统计的资产按类型和来源各计一次。录音卡取 recorder_card，首页上传的音频归 home_upload。日期范围左闭右开，使用各自的本地午夜。查询预算为 3 秒。
 
-返回现有 success/data/traceId 信封。data 包含 fromDate、toDateExclusive、timeZone、asOf、complete 和 rows。每行包含 date、assetKind、sourceKind、count。完整空窗口的 rows 为 []。调用方据此补齐空日。非法来源组合、超时、无效身份返回错误。
+返回现有 success/data/traceId 信封。data 包含 fromDate、toDateExclusive、timeZone、asOf、complete 和 rows。每行包含 date、assetKind、sourceKind、count。完整空窗口的 rows 为 []。调用方据此补齐空日。现行来源与类型不匹配、超时或身份无效时返回错误。
 
 ## 验证
 

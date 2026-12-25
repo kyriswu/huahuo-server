@@ -58,6 +58,8 @@ describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>m
    await add(a.userId,'audio','recorder_card',23,'0 hours');
    await add(a.userId,'audio','home_upload',1,'23 hours 59 minutes');
    await add(a.userId,'creative','ai_chat',2,'12 hours');
+   await add(a.userId,'audio','home',2,'12 hours');
+   await add(a.userId,'creative','manual',3,'12 hours');
    await add(a.userId,'creative','free_create',1,'12 hours','deleted');
    await add(a.userId,'creative','home_upload',1,'12 hours','active',true);
    await add(a.userId,'audio','home_upload',1,'-1 microsecond');
