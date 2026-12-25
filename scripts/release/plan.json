@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261225-h5-page-nav",
-  "baseRevision": "9638528b5a888f013547b9ce3c616f641d7777b2",
+  "id": "20261225-h5-graph-title",
+  "baseRevision": "f1f216a3b03d3e6b7dccc837d4cfae184032f948",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 H5 官网备案信息、知识图谱导航和安全区，无数据库读写或回填。"
+      "reason": "仅调整知识图谱 H5 标题样式，无数据库读写或回填。"
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "官网页脚增加备案链接、图标和窄屏排版。知识图谱主导航、全屏搜索和后续全屏 H5 共用导航样式与安全区处理。App 桥接动作和接口不变，旧版保留原生导航。API、Admin、Worker、Scheduler 和独立 Web 保持已验收版本。",
-    "steps": "只滚动测试环境 H5。核对就绪接口、知识图谱 HTML、预加载样式及脚本，检查标题居中、安全区避让、搜索和返回。核对官网页脚两项备案信息、链接和图标。",
+    "impact": "图谱统计按钮的左侧占位显式设置宽度，避免 WebKit 在加载完成后截断标题。App 桥接和接口不变，API、Admin、Worker、Scheduler 和独立 Web 保持已验收版本。",
+    "steps": "只滚动测试环境 H5。核对就绪接口、知识图谱 HTML 和预加载样式，检查统计按钮左侧占位宽度为 15px。App 内复核标题加载前后完整居中及统计面板开关。",
     "recovery": "若导航或入口异常，核对当前 H5 资源和集群回执，按标准流程只修复 H5 并重新验收。无需数据或配置恢复。"
   },
   "smoke": "health"
