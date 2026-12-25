@@ -98,6 +98,13 @@ export class InvestigationThreads {
   async get(scope: AdminScope, id: string) {
     return view(this.state(await this.redis.get(this.key(scope, id)), scope));
   }
+  async completedTurn(scope: AdminScope, id: string, turnId: string) {
+    const state = this.state(await this.redis.get(this.key(scope, id)), scope);
+    const turn = state.turns.find(t => t.id === turnId);
+    if (!turn?.answer || turn.progress) throw new DomainError(409, 'DIAGNOSTICS_TURN_UNAVAILABLE');
+    const tools = state.receipts?.find(receipt => receipt.id === turnId)?.steps.map(step => step.tool) ?? [];
+    return { turn, tools };
+  }
   private async edit(scope: AdminScope, id: string, change: (current: Thread) => boolean) {
     const key = this.key(scope, id);
     for (let i = 0; i < 5; i++) {
