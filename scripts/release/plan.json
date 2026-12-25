@@ -10,7 +10,8 @@
   ],
   "database": {
     "migrations": [
-      "0090_news_tag_follows.sql"
+      "0090_news_tag_follows.sql",
+      "0091_system_tag_display.sql"
     ],
     "verifySql": "scripts/release/changes/20261225-news-feed/verify-db.sql",
     "compatibilityEvidence": {
@@ -19,7 +20,7 @@
     },
     "dataChange": {
       "mode": "none",
-      "reason": "只建立关注关系及索引，已有文章按首次采集时间查询。无需回填。"
+      "reason": "建立关注关系及索引，已有文章按首次采集时间查询。背景图复用 system_tags.display，仅增列权限。无需回填。"
     }
   },
   "configuration": {
@@ -40,10 +41,11 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "API 提供三级关注、近两个北京时间自然日的推荐流和详情。Admin 防止误删有关注的标签。迁移按仓库规则覆盖四个运行角色。",
-    "steps": "核对目标最新发布、待执行迁移和采集表规模，确认索引构建窗口及 API 的外部世界只读权限。迁移 0090 后依次更新 Worker、Scheduler、API、Admin。更新期间暂停后台删除标签，完成后验收关注、推荐流和详情。",
+    "impact": "API 提供三级关注、近两个北京时间自然日的推荐流和详情。Admin 防止误删有关注的标签，支持上传三级背景图。API 提供稳定的公开图片地址。迁移按仓库规则覆盖四个运行角色。",
+    "steps": "核对目标最新发布、待执行迁移和采集表规模，确认索引构建窗口及 API 的外部世界只读权限。迁移 0090、0091 后依次更新 Worker、Scheduler、API、Admin。更新期间暂停后台删除标签，完成后验收关注、推荐流、详情及匿名读图。",
     "recovery": "保留新增表及用户关注。先停止新关注写入，部分旧版 Admin 缺少删除保护，有关注数据时保留新版 Admin 并向前修复。",
     "pendingPrerequisites": [
+      "核对 Admin 和 API 共用的 OSS 桶及前缀，system-tags/ 不设置到期清理，确认 APP_PUBLIC_BASE_URL 及公开读图路径可用。",
       "合并前按目标实际发布版本复核基线、采集表索引构建窗口及 API 的 Manticore 只读权限。"
     ]
   },

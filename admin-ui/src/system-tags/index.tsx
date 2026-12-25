@@ -2,14 +2,15 @@ import { Alert, Button, Dropdown, Empty, Form, Grid, Input, InputNumber, Modal, 
 import { useRef, useState } from 'react';
 import { maxTagImportRows, type SystemTag, type planImport } from '../../../src/modules/system-tags/plan';
 import type { TagWorkbook } from './workbook';
-import type { ManualTag } from '../../../src/modules/system-tags/service';
+import type { ManualTag, TagDisplay } from '../../../src/modules/system-tags/contracts';
+import { BackgroundPicker, imagePayload, InvalidBackground, type Selection } from './backgrounds';
 import { Icon } from '../icons';
 import { AdminApiError, adminRequest, useAdminRead } from '../session';
 import { Pill } from '../ui';
 import { downloadTemplate, parseFile } from './excel';
 import './style.css';
 
-type ListedTag = SystemTag & {available: boolean; path: string[]};
+type ListedTag = SystemTag & {display: TagDisplay; available: boolean; path: string[]};
 type TagNode = ListedTag & {children?: TagNode[]};
 const levels = ['一级', '二级', '三级'];
 function summary(counts: Counts) {
@@ -24,12 +25,16 @@ type Props = {editable: boolean; csrfToken: string; onSessionExpired: () => void
 const path = 'system-tags';
 
 function errorMessage(error: unknown) {
+  if (error instanceof InvalidBackground) return error.message;
   if (error instanceof AdminApiError) {
     switch (error.code) {
       case 'SYSTEM_TAG_STALE':
       case 'SYSTEM_TAG_NOT_FOUND': return '标签库已变化，请关闭弹窗并刷新列表后重试。';
       case 'SYSTEM_TAG_HAS_CHILDREN': return '请先处理该标签下的子标签。';
-      case 'SYSTEM_TAG_IN_USE': return '该标签已用于采集配置。请先在各平台取消勾选并保存，或改为停用标签。';
+      case 'SYSTEM_TAG_IN_USE': return '该标签仍被采集配置、资讯或用户关注引用，可改为停用。';
+      case 'SYSTEM_TAG_STORAGE_UNAVAILABLE': return '图片存储暂不可用，标签未保存，请稍后重试。';
+      case 'SYSTEM_TAG_IMAGE_INVALID': return '请检查图片格式和扩展名，支持 JPG、PNG 和 WebP。';
+      case 'SYSTEM_TAG_IMAGE_TOO_LARGE': return '小背景图不能超过 2 MB，大背景图不能超过 5 MB。';
       case 'SYSTEM_TAG_PREVIEW_STALE': return '标签库已变化，请重新预览文件。';
       case 'SYSTEM_TAG_CONFLICT': return '标签名称或编码冲突，请检查同级名称和编码。';
       case 'SYSTEM_TAG_PARENT_INVALID': return '上级不存在、已停用或已经是三级，请刷新后重试。';
@@ -50,6 +55,7 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
   const tag = 'tag' in editor ? editor.tag : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [selection, select] = useState<Selection>({});
   const [file, setFile] = useState<File>();
   const [batch, setBatch] = useState<TagWorkbook & {preview: Preview}>();
   const input = useRef<HTMLInputElement>(null);
@@ -99,7 +105,7 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
       body: JSON.stringify(kind === 'delete' ? {revision} : {
         revision, enabled, name: values?.name ?? tag.name, description: values ? values.description ?? '' : tag.description ?? '',
-        sortOrder: values ? values.sortOrder ?? 0 : tag.sortOrder,
+        sortOrder: values ? values.sortOrder ?? 0 : tag.sortOrder, background: values?.background,
       }),
     });
     const verb = kind === 'delete' ? '删除' : kind === 'edit' ? '更新' : enabled ? '启用' : '停用';
@@ -111,23 +117,27 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
     return <Modal open title={verb + '标签'} okText={'确认' + verb} cancelText="取消" confirmLoading={busy}
       okButtonProps={{danger: remove || editor.tag.enabled}} onCancel={() => { if (!busy) close(); }} onOk={() => void run(() => change())}>
       <p className="tag-path">{editor.tag.path.join(' / ')}</p>
-      <p>{remove ? '删除后无法恢复。已有子标签或被采集配置引用的标签无法删除。'
+      <p>{remove ? '删除后无法恢复。有子标签或仍被采集配置、资讯、用户关注引用的标签无法删除。'
         : editor.tag.enabled ? '该标签' + (editor.descendants ? '及其下的 ' + editor.descendants + ' 个标签' : '') + '将暂停使用。保留采集配置和下级各自的启停设置。'
         : editor.parentPaused ? '上级处于停用状态。启用本级后，仍需先启用上级才能使用。'
         : '已保存的采集选择将恢复生效。单独停用的下级标签仍保持停用。'}</p>
       {error && <Alert showIcon type="error" title={error} />}
     </Modal>;
   }
-  return <Modal open width={excel ? 900 : 500} title={excel ? '从 Excel 导入系统标签' : tag ? '编辑标签' : '手动添加标签'}
+  return <Modal open width={excel ? 900 : 560} title={excel ? '从 Excel 导入系统标签' : tag ? '编辑标签' : '手动添加标签'}
     onCancel={() => { if (!busy) close(); }} onOk={submit} confirmLoading={busy}
     closable={!busy} cancelButtonProps={{disabled: busy}} okButtonProps={{disabled: excel && (!count || !!preview?.errors)}}
     okText={excel ? (count ? `确认导入 ${count} 个标签` : '确认导入') : '保存标签'} cancelText="取消">
     {!excel ? <Form form={form} layout="vertical" disabled={busy} className="tag-form" requiredMark={false}
       initialValues={tag ? {name:tag.name, description:tag.description ?? '', sortOrder:tag.sortOrder, code:tag.code}
         : {parentId: editor.kind === 'add' ? editor.parentId ?? '' : '', sortOrder: 0}}
-      onFinish={values => void run(async () => tag ? change(values) : saved(await post<Counts>('', {
-        ...values, parentId: values.parentId || undefined, code: values.code?.trim() || undefined, sortOrder: values.sortOrder ?? 0,
-      })))}>
+      onFinish={values => void run(async () => {
+        const background = await imagePayload(selection);
+        if (tag) return change({...values, background});
+        saved(await post<Counts>('', {
+          ...values, background, parentId: values.parentId || undefined, code: values.code?.trim() || undefined, sortOrder: values.sortOrder ?? 0,
+        }));
+      })}>
       {tag ? <p className="tag-path">{tag.path.join(' / ')}</p> : <Form.Item name="parentId" label="上级标签">
         <Select showSearch={{optionFilterProp: 'label'}} options={[
           {value: '', label: '无，创建一级标签'},
@@ -146,6 +156,7 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
         <Form.Item name="sortOrder" label="同级排序"><InputNumber min={0} max={2147483647} precision={0} /></Form.Item>
       </div>
       <Form.Item name="description" label="说明（选填）"><Input.TextArea rows={3} maxLength={500} placeholder="简述这个标签涵盖的内容" /></Form.Item>
+      <BackgroundPicker existing={tag?.display?.background} value={selection} onChange={select} busy={busy} />
     </Form> : <div className="tag-import">
       <p>可直接选择飞书导出的《外部世界_三级标签》或使用后台模板。每行填写完整路径，缺少的上级会自动创建，已有标签保留原配置。</p>
       <div className="tag-drop">
@@ -241,6 +252,7 @@ export function SystemTagsPage(props: Props) {
   const state = (tag: ListedTag) => tag.available ? '启用' : tag.enabled ? '上级停用' : '停用';
   const columns: TableColumnsType<TagNode> = [
     {title: '标签名称', dataIndex: 'name', width: compact ? undefined : 240, render: (name, tag) => <>
+      {tag.display?.background.small && <img className="tag-thumbnail" src={tag.display.background.small} loading="lazy" alt="" />}
       {tag.parentId ? <span className="tag-child">{name}</span> : <strong>{name}</strong>}
       {children.has(tag.id) && <small className="tag-n">{children.get(tag.id)?.length}</small>}
       {compact && <small className="tag-code">{tag.available ? '' : state(tag) + ' · '}{tag.code}</small>}

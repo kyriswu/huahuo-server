@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { assertAdminSession, assertSuperadmin, type AdminScope } from '../admin/service.js';
-import { DomainError, lock, transaction } from '../identity/store.js';
+import type { ManualTag, BackgroundInput } from './contracts.js';
+import { type TagBackgrounds, withBackground, tagDisplay, type BackgroundPatch, type StoredDisplay } from './backgrounds.js';
+import { afterCommit, DomainError, lock, transaction } from '../identity/store.js';
 import { issue, normalize, pathsFor, planImport, tagPath, type ImportRow, type SystemTag } from './plan.js';
 
 // All writers of tags and their collection references must use this transaction lock.
@@ -11,12 +13,16 @@ export const lockDictionary = (tx: pg.PoolClient) => lock(tx, dictionaryKey);
 export const shareDictionary = (tx: pg.PoolClient) =>
   tx.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))', [dictionaryKey]);
 
-export async function dictionary(tx: pg.PoolClient) {
+type StoredTag = SystemTag & {display: StoredDisplay};
+async function readTags(tx: pg.PoolClient, admin: true): Promise<StoredTag[]>;
+async function readTags(tx: pg.PoolClient, admin: false): Promise<SystemTag[]>;
+async function readTags(tx: pg.PoolClient, admin: boolean) {
   return (await tx.query<SystemTag>(
-    `SELECT id, parent_id AS "parentId", name, code, description, sort_order AS "sortOrder", enabled
+    `SELECT id, parent_id AS "parentId", name, code, description, sort_order AS "sortOrder", enabled${admin ? ', display' : ''}
        FROM system_tags ORDER BY parent_id NULLS FIRST, sort_order, id`,
   )).rows;
 }
+export const dictionary = (tx: pg.PoolClient) => readTags(tx, false);
 
 type Plan = ReturnType<typeof planImport>;
 
@@ -24,22 +30,23 @@ function revision(existing: SystemTag[], rows: ImportRow[] = []) {
   return createHash('sha256').update(JSON.stringify([existing, rows.map(normalize)])).digest('hex');
 }
 
-async function insert(tx: pg.PoolClient, existing: SystemTag[], plan: Plan, scope: AdminScope, trace: string, action: string) {
+async function insert(tx: pg.PoolClient, existing: SystemTag[], plan: Plan, scope: AdminScope, trace: string, action: string,
+  manual?: {id: string; display: StoredDisplay}) {
   const parents = new Map(pathsFor(existing).filter(tag => tag.available && tag.path.length < 3)
     .map(tag => [JSON.stringify(tag.path), tag.id]));
   const records = plan.ordered.map(item => {
-    const id = randomUUID();
+    const id = manual?.id ?? randomUUID();
     const path = tagPath(item);
     const parentId = path.length === 1 ? null : parents.get(JSON.stringify(path.slice(0, -1)));
     if (parentId === undefined) throw new DomainError(409, 'SYSTEM_TAG_PARENT_INVALID');
     if (path.length < 3) parents.set(JSON.stringify(path), id);
-    return {id, parent_id: parentId, name: path.at(-1)!, code: item.code || 'tag_' + id.replaceAll('-', ''),
+    return {id, display: manual?.display ?? {}, parent_id: parentId, name: path.at(-1)!, code: item.code || 'tag_' + id.replaceAll('-', ''),
       description: item.description || null, sort_order: Number(item.sortOrder)};
   });
   if (records.length) {
-    await tx.query(`INSERT INTO system_tags (id, parent_id, name, code, description, sort_order)
-      SELECT id, parent_id, name, code, description, sort_order FROM jsonb_to_recordset($1::jsonb)
-        AS x(id uuid, parent_id uuid, name text, code text, description text, sort_order integer)`, [JSON.stringify(records)]);
+    await tx.query(`INSERT INTO system_tags (id, parent_id, name, code, description, sort_order, display)
+      SELECT id, parent_id, name, code, description, sort_order, display FROM jsonb_to_recordset($1::jsonb)
+        AS x(id uuid, parent_id uuid, name text, code text, description text, sort_order integer, display jsonb)`, [JSON.stringify(records)]);
     await tx.query(`INSERT INTO admin_audit_events(id,admin_id,action,reason,trace_id) VALUES ($1,$2,$3,$4,$5)`,
       [randomUUID(), scope.adminId, action, JSON.stringify({ids: records.map(tag => tag.id), skipped: plan.preview.skipped}), trace]);
   }
@@ -47,15 +54,8 @@ async function insert(tx: pg.PoolClient, existing: SystemTag[], plan: Plan, scop
   return {categories, topics, subtopics, skipped};
 }
 
-export interface ManualTag {
-  parentId?: string;
-  name: string;
-  code?: string;
-  description?: string;
-  sortOrder?: number;
-}
-
 export interface TagChange {
+  background?: BackgroundInput;
   name: string;
   description: string;
   sortOrder: number;
@@ -63,50 +63,72 @@ export interface TagChange {
 }
 
 export class SystemTags {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: pg.Pool, readonly files: TagBackgrounds) {}
 
   list(scope: AdminScope) {
     return transaction(this.pool, async tx => {
       await assertAdminSession(tx, scope);
-      const tags = await dictionary(tx);
-      return {items: pathsFor(tags), revision: revision(tags)};
+      const tags = await readTags(tx, true);
+      const items = pathsFor(tags).map(tag => ({...tag, display: tagDisplay(tag.id, tag.display, null)}));
+      return {items, revision: revision(tags)};
     });
   }
 
   preview(scope: AdminScope, rows: ImportRow[]) {
     return transaction(this.pool, async tx => {
       await assertSuperadmin(tx, scope);
-      const existing = await dictionary(tx);
+      const existing = await readTags(tx, true);
       return {...planImport(existing, rows).preview, revision: revision(existing, rows)};
     });
   }
 
-  private async write<T>(scope: AdminScope, run: (tx: pg.PoolClient, tags: SystemTag[]) => Promise<T>) {
+  private async write<T>(scope: AdminScope,
+    run: (tx: pg.PoolClient, tags: StoredTag[], patch: BackgroundPatch) => Promise<T>,
+    id?: string, background?: BackgroundInput, expected?: string) {
+    const patch: BackgroundPatch = {};
     try {
+      if (id && background) {
+        if (background.small || background.large) {
+          await transaction(this.pool, async tx => {
+            await assertSuperadmin(tx, scope);
+            if (expected && revision(await readTags(tx, true)) !== expected) throw new DomainError(409, 'SYSTEM_TAG_STALE');
+          });
+        }
+        await this.files.upload(id, background, patch);
+      }
       return await transaction(this.pool, async tx => {
         await assertSuperadmin(tx, scope);
         await lockDictionary(tx);
-        return run(tx, await dictionary(tx));
+        return run(tx, await readTags(tx, true), patch);
       });
     } catch (error) {
+      if (id && (patch.small || patch.large)) {
+        // COMMIT may have succeeded despite a network failure. Wait for the
+        // writer and verify its outcome before discarding unreferenced keys.
+        await transaction(this.pool, async tx => {
+          await shareDictionary(tx);
+          const {rows: [row]} = await tx.query<{display: StoredDisplay}>('SELECT display FROM system_tags WHERE id=$1', [id]);
+          afterCommit(tx, () => this.files.discard(id, withBackground({}, patch), row?.display ?? {}));
+        }).catch(() => undefined);
+      }
       if ((error as pg.DatabaseError)?.code === '23505') throw new DomainError(409, 'SYSTEM_TAG_CONFLICT');
       throw error;
     }
   }
 
   change(scope: AdminScope, id: string, expected: string, input: TagChange | null, trace: string) {
-    return this.write(scope, async (tx, tags) => {
+    return this.write(scope, async (tx, tags, patch) => {
       if (revision(tags) !== expected) throw new DomainError(409, 'SYSTEM_TAG_STALE');
       const before = tags.find(tag => tag.id === id);
       if (!before) throw new DomainError(404, 'SYSTEM_TAG_NOT_FOUND');
-      let after: SystemTag | null = null;
+      let after: StoredTag | null = null;
       if (input) {
         const row = normalize({row: 1, category: input.name, description: input.description, sortOrder: String(input.sortOrder)});
         if (issue(row)) throw new DomainError(400, 'SYSTEM_TAG_INVALID');
-        after = {...before, name: row.category, description: row.description || null, sortOrder: input.sortOrder, enabled: input.enabled};
+        after = {...before, display: withBackground(before.display, patch), name: row.category, description: row.description || null, sortOrder: input.sortOrder, enabled: input.enabled};
         if (JSON.stringify(before) === JSON.stringify(after)) return {changed: false};
-        await tx.query(`UPDATE system_tags SET name=$2, description=$3, sort_order=$4, enabled=$5, updated_at=now()
-          WHERE id=$1`, [id, after.name, after.description, after.sortOrder, after.enabled]);
+        await tx.query(`UPDATE system_tags SET name=$2, description=$3, sort_order=$4, enabled=$5, display=$6::jsonb, updated_at=now()
+          WHERE id=$1`, [id, after.name, after.description, after.sortOrder, after.enabled, JSON.stringify(after.display)]);
         // Invalidate the collection projection in the same transaction. Changes
         // to unrelated tags, descriptions and sort order do not affect discovery.
         if (before.enabled!==after.enabled || before.name!==after.name) {
@@ -128,12 +150,14 @@ export class SystemTags {
       const action = !after ? 'delete' : after.enabled === before.enabled ? 'update' : after.enabled ? 'enable' : 'disable';
       await tx.query(`INSERT INTO admin_audit_events(id,admin_id,action,target_id,reason,trace_id)
         VALUES ($1,$2,$3,$4,$5,$6)`, [randomUUID(), scope.adminId, 'system_tag.' + action, id, JSON.stringify({before, after}), trace]);
+      afterCommit(tx, () => this.files.discard(id, before.display, after?.display ?? {}));
       return {changed: true};
-    });
+    }, id, input?.background, expected);
   }
 
   create(scope: AdminScope, input: ManualTag, trace: string) {
-    return this.write(scope, async (tx, existing) => {
+    const id = randomUUID();
+    return this.write(scope, async (tx, existing, patch) => {
       const parent = pathsFor(existing).find(tag => tag.id === input.parentId && tag.path.length < 3 && tag.available);
       if (input.parentId && !parent) throw new DomainError(409, 'SYSTEM_TAG_PARENT_INVALID');
       const [category, topic, subtopic] = [...(parent?.path ?? []), input.name];
@@ -142,8 +166,8 @@ export class SystemTags {
       if (!input.name.trim() || issue(normalize(row))) throw new DomainError(400, 'SYSTEM_TAG_INVALID');
       const plan = planImport(existing, [row]);
       if (plan.preview.errors || plan.preview.skipped) throw new DomainError(409, 'SYSTEM_TAG_CONFLICT');
-      return insert(tx, existing, plan, scope, trace, 'system_tag.create');
-    });
+      return insert(tx, existing, plan, scope, trace, 'system_tag.create', {id, display: withBackground({}, patch)});
+    }, id, input.background);
   }
 
   import(scope: AdminScope, rows: ImportRow[], expected: string, trace: string) {

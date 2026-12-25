@@ -12,7 +12,7 @@ App 主动拉取。用户按账号关注三级系统标签，只有资讯正式�
 
 | 方法 | 路径 | 用途及 data |
 | --- | --- | --- |
-| GET | `/api/v1/news/tags` | `items` 为一级、二级、三级树。每级有 `id` 和 `name`，前两级有 `children`。叶子带 `available`、`followed`。停用路径只保留该用户已关注的叶子，允许取消 |
+| GET | `/api/v1/news/tags` | `items` 为一级、二级、三级树。每级有 `id`、`name`、`display.background`，前两级有 `children`。叶子带 `available`、`followed`。停用路径只保留该用户已关注的叶子，允许取消 |
 | PUT | `/api/v1/news/follows/{tagId}` | 关注可用的三级标签，返回 `{tagId,followed:true}`。重复请求保持关注 |
 | DELETE | `/api/v1/news/follows/{tagId}` | 取消当前账号关注，返回 `{tagId,followed:false}`。重复请求保持未关注 |
 | GET | `/api/v1/news/feed?limit=20&cursor=…` | 首次省略游标。`limit` 默认 20，范围 1 至 50。返回 `items`、`hasFollows`、`hasMore`、`nextCursor` |
@@ -28,6 +28,29 @@ App 主动拉取。用户按账号关注三级系统标签，只有资讯正式�
 | 401 | 缺少可信身份或会话失效，走现有重新登录流程 |
 | 404 | `NEWS_TAG_NOT_AVAILABLE` 表示目标非可选三级标签。`NEWS_ARTICLE_NOT_FOUND` 包括过期、未匹配、撤回、正文未就绪或目录指纹不符 |
 | 503 | `NEWS_FEED_UNAVAILABLE` 表示需要读取资讯时索引未配置、读取失败或原文校验失败，不能解释为空列表 |
+
+## 标签图片
+
+`GET /api/v1/news/tags` 仍需登录。每级节点均有大小背景图字段，下例为仅配置小图的三级节点。
+
+```json
+{
+  "id": "75ed3cee-ebcf-4aad-b50d-b142c80580bb",
+  "name": "网球",
+  "available": true,
+  "followed": true,
+  "display": {
+    "background": {
+      "small": "https://app.example.com/api/v1/public/system-tag-backgrounds/75ed3cee-ebcf-4aad-b50d-b142c80580bb/small/ca72ef17-be57-4f13-a493-a1e6974749ff.png",
+      "large": null
+    }
+  }
+}
+```
+
+未配置、该节点或其上级停用时，对应图片地址为 `null`。推荐流和详情中的 `matchedTags` 仍只含标签 ID、名称。
+
+直接对返回的地址发起匿名 GET。API 通过私有 OSS 读取并返回图片字节，地址无需续签。图片仍被该可用标签引用且对象和域名保留时，地址不随时间、登录状态或 OSS 签名变化。服务端核对完整层级状态、标签 ID、尺寸及当前文件名后支持 ETag 复核。缓存有效返回 304。替换图片产生新地址，旧图、已移除或停用对象返回 404。配置或存储暂不可用返回 503。参见[后台维护与保留要求](system-tags.md#大小背景图)。
 
 ## 数据与角色
 

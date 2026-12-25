@@ -17,11 +17,12 @@ function account(req: FastifyRequest) {
   return scope;
 }
 
-export function registerNewsFeed(app: FastifyInstance, pool: pg.Pool, feed: NewsFeed) {
+export function registerNewsFeed(app: FastifyInstance, pool: pg.Pool, feed: NewsFeed, publicBase: string) {
   app.get('/api/v1/news/tags', {
     schema:{...authenticated,summary:'获取三级资讯标签树和当前账号的关注状态',
+      description:'各级 display.background.small 和 large 分别为小图和大图的长期公开地址，未配置或停用时为 null。',
       querystring:schema.empty,response:schema.responses(schema.tags)},
-  }, async req => success(await newsTags(pool,account(req)),req.id));
+  }, async req => success(await newsTags(pool,account(req),publicBase),req.id));
 
   for (const method of ['PUT','DELETE'] as const) {
     app.route<{Params:{tagId:string}}>({

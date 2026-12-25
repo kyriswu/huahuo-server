@@ -1,3 +1,7 @@
+## P11 系统标签背景图
+
+GET /api/v1/news/tags 的三级节点均增加 display.background.small 和 large，取值为长期图片地址或 null。GET /api/v1/public/system-tag-backgrounds/{id}/{size}/{file} 允许匿名读图。Apifox 花火AI 主分支未找到标签树条目，未新增。[维护与验证](acceptance/system-tags.md#大小背景图)
+
 ## P11 三级标签关注和两日资讯推荐
 
 新增 `/api/v1/news` 下的 GET 标签树、PUT 和 DELETE 三级标签关注、GET 推荐流及 GET 资讯详情。只接受可信登录身份。现有客户端接口契约不变。未新增 Apifox 条目。[接口与验证](acceptance/news-feed.md)

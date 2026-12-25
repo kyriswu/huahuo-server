@@ -53,7 +53,7 @@ export function issue(item: Candidate) {
   if (size(item.description) > 500 || invalidText(item.description.replace(/[\r\n\t]/g, ''))) return '说明最多 500 个字符，不能含非法字符';
 }
 
-export function pathsFor(tags: SystemTag[]) {
+export function pathsFor<T extends SystemTag>(tags: T[]) {
   const byId = new Map(tags.map(tag => [tag.id, tag]));
   return tags.map(tag => {
     const path = [tag.name];

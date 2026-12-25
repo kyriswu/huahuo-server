@@ -93,7 +93,7 @@ describe.skipIf(!url)('personal news feed', () => {
     const results = await Promise.all([follow(leaf),follow(leaf)]);
     expect(results.map(r=>r.statusCode)).toEqual([200,200]);
     const root = (await get('/tags')).json().data.items.find((row:{id:string})=>row.id===category);
-    expect(root.children[0].children).toContainEqual({id:leaf,name:'网球',followed:true,available:true});
+    expect(root.children[0].children).toContainEqual({id:leaf,name:'网球',followed:true,available:true,display:{background:{small:null,large:null}}});
   });
 
   it('matches existing leaf tags from two Beijing dates with precise, account-bound pagination',async()=>{
@@ -163,7 +163,7 @@ describe.skipIf(!url)('personal news feed', () => {
       expect((await get('/feed')).json().data.items).toEqual([]);
       expect((await get('/articles/'+(base+5))).statusCode).toBe(404);
       const tree = (await get('/tags')).json().data.items.find((row:{id:string})=>row.id===category);
-      expect(tree.children[0].children).toEqual([{id:extra,name:'羽毛球',available:false,followed:true}]);
+      expect(tree.children[0].children).toEqual([{id:extra,name:'羽毛球',available:false,followed:true,display:{background:{small:null,large:null}}}]);
       expect((await follow(extra,a,'DELETE')).statusCode).toBe(200);
     } finally {
       await db.query('UPDATE system_tags SET enabled=true WHERE id=$1',[category]);

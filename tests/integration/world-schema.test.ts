@@ -74,6 +74,9 @@ describe('world ingestion tables and runtime grants', () => {
     await api.query('SELECT article_id,tag_id,first_seen_at,input_hash FROM news_feed_candidates LIMIT 0');
     await expect(api.query('SELECT article_id FROM world_ingest_items LIMIT 0')).rejects.toMatchObject(denied);
     await expect(api.query('SELECT article_id FROM news_article_tags LIMIT 0')).rejects.toMatchObject(denied);
+    await api.query('SELECT display FROM system_tags LIMIT 0');
+    await expect(api.query('UPDATE system_tags SET display=display WHERE false')).rejects.toMatchObject(denied);
+    await admin.query('UPDATE system_tags SET display=display WHERE false');
     await admin.query('SELECT tag_id FROM news_tag_follows LIMIT 0');
     await expect(admin.query('SELECT user_id FROM news_tag_follows LIMIT 0')).rejects.toMatchObject(denied);
     for (const role of [worker,scheduler]) {

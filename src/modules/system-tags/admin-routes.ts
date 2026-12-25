@@ -4,14 +4,17 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import type { AdminRouteGuard } from '../admin/routes.js';
 import { Envelope, Id, Nullable, Strict, Text } from '../identity/schemas.js';
 import type { SystemTags } from './service.js';
+import { Display, BackgroundChange } from './contracts.js';
+import { registerTagFiles } from './backgrounds.js';
 import { maxTagImportRows } from './plan.js';
 
 const Tag = Type.Object({
-  path: Type.Array(Type.String()), available: Type.Boolean(),
+  display: Display, path: Type.Array(Type.String()), available: Type.Boolean(),
   id: Id, parentId: Nullable(Id), name: Type.String(), code: Type.String(), description: Nullable(Type.String()),
   sortOrder: Type.Integer(), enabled: Type.Boolean(),
 });
 const Manual = Type.Object({
+  background: BackgroundChange,
   parentId: Type.Optional(Id), name: Text(80), description: Type.Optional(Type.String({maxLength: 500})),
   code: Type.Optional(Type.String({pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'})),
   sortOrder: Type.Optional(Type.Integer({minimum: 0, maximum: 2147483647})),
@@ -33,17 +36,20 @@ const Planned = Type.Object({
 });
 const Target = Type.Object({id: Id}, Strict);
 const Change = Type.Object({
+  background: BackgroundChange,
   revision: Revision, name: Text(80), description: Type.String({maxLength: 500}), enabled: Type.Boolean(),
   sortOrder: Type.Integer({minimum: 0, maximum: 2147483647}),
 }, Strict);
 const Remove = Type.Object({revision: Revision}, Strict);
-const errors = {400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 413: ErrorSchema};
+const errors = {400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 413: ErrorSchema, 503: ErrorSchema};
 const changed = {200: Envelope(Type.Object({changed: Type.Boolean()})), ...errors};
 const saved = {200: Envelope(Type.Object(Counts)), ...errors};
 
 export function registerSystemTagAdminRoutes(app: FastifyInstance, tags: SystemTags, guard: AdminRouteGuard) {
+  registerTagFiles(app, tags.files, guard);
   const path = '/admin/api/v1/system-tags';
   const write = {onRequest: [guard.auth, guard.csrf]};
+  const withImages = {...write, bodyLimit: 10 * 1024 * 1024};
   const batch = {...write, bodyLimit: 2 * 1024 * 1024};
   app.get(path, {
     onRequest: guard.auth, schema: {response: {200: Envelope(Type.Object({items: Type.Array(Tag), revision: Revision})), ...errors}},
@@ -52,10 +58,10 @@ export function registerSystemTagAdminRoutes(app: FastifyInstance, tags: SystemT
     return success(await tags.list(guard.scope(req)), req.id);
   });
   app.post<{Body: Static<typeof Manual>}>(path, {
-    ...write, schema: {body: Manual, response: saved},
+    ...withImages, schema: {body: Manual, response: saved},
   }, async req => success(await tags.create(guard.scope(req), req.body, req.id), req.id));
   app.put<{Params: Static<typeof Target>; Body: Static<typeof Change>}>(path + '/:id', {
-    ...write, schema: {params: Target, body: Change, response: changed},
+    ...withImages, schema: {params: Target, body: Change, response: changed},
   }, async req => success(await tags.change(guard.scope(req), req.params.id, req.body.revision, req.body, req.id), req.id));
   app.delete<{Params: Static<typeof Target>; Body: Static<typeof Remove>}>(path + '/:id', {
     ...write, schema: {params: Target, body: Remove, response: changed},

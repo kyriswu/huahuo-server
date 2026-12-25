@@ -1,5 +1,6 @@
 import { Type, type TSchema } from '@sinclair/typebox';
 import { ErrorSchema } from '../../contracts/envelope.js';
+import { Display } from '../system-tags/contracts.js';
 import { Envelope, Id, Nullable, Strict } from '../identity/schemas.js';
 
 export const empty = Type.Object({}, Strict);
@@ -11,7 +12,7 @@ export const feedQuery = Type.Object({
   cursor:Type.Optional(Type.String({minLength:1,maxLength:512})),
 },Strict);
 
-const named = {id:Id,name:Type.String()};
+const named = {id:Id,name:Type.String(),display:Display};
 const leaf = Type.Object({...named,available:Type.Boolean(),followed:Type.Boolean()});
 const topic = Type.Object({...named,children:Type.Array(leaf)});
 export const tags = Type.Object({items:Type.Array(Type.Object({...named,children:Type.Array(topic)}))});
