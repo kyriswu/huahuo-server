@@ -627,4 +627,4 @@ html:has(#downloads[open],#support[open]){overflow:hidden}
  .desktop-preview{min-height:32px}
 }
 
-.photo img.tabby{object-position:50% 35%}
+.photo img.tabby{object-position:50% 0%}
