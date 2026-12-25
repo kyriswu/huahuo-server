@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261225-huox-activity-legacy-sources",
-  "baseRevision": "b5699d4ba277f8771b58b0aa9f3c7a9b1adceded",
+  "id": "20261225-tag-color-sync",
+  "baseRevision": "dfc536fbddb0bdec17601f423a230b8fe14b4b14",
   "services": [
-    "api-server"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "统计查询只读取现行来源，保留原始资产记录。"
+      "reason": "复用 system_tags.display。测试库 949 个子标签已单独同步并复核，发布无需执行数据脚本。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "内部资产统计仅由 api-server 读取，按现行来源过滤旧记录。Admin、Worker、Scheduler 和 H5 无相关调用。",
-    "steps": "滚动 API 并核对测试入口，使用已授权账号复测七日联合日期与来源总量。",
-    "recovery": "按上次成功回执恢复 API 镜像，重新检查就绪状态和统计结果。"
+    "impact": "仅 Admin 管理端写入时同步下级字体颜色。API 读取已有字段，Worker、Scheduler、H5 不调用标签编辑入口。",
+    "steps": "滚动更新 Admin，检查就绪、管理端入口和系统标签颜色。",
+    "recovery": "恢复上一成功 Admin 镜像，保留已写入的标签颜色，复核服务就绪和标签数据。"
   },
   "smoke": "authenticated"
 }

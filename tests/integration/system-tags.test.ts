@@ -169,6 +169,41 @@ describe('external world configuration', () => {
       leaf: tags.items.find(t => t.name === name+'末')!, revision: tags.revision};
   }
 
+  it('copies only font color on creation and cascades actual color changes within a subtree', async () => {
+    const category = prefix+'色板';
+    expect((await post('',{name:category,fontColor:'#aabbcc',featured:true})).statusCode).toBe(200);
+    const find = async (name:string) => (await tagState()).items.find(t => t.name === name)!;
+    const parent = await find(category);
+    const topicName = category+'二';
+    expect((await post('',{name:topicName,parentId:parent.id,fontColor:null})).statusCode).toBe(200);
+    const topic = await find(topicName);
+    expect(topic.display).toMatchObject({fontColor:'#AABBCC',featured:false});
+    const leafName = category+'三';
+    expect((await post('',{name:leafName,parentId:topic.id,fontColor:'#112233',featured:true})).statusCode).toBe(200);
+    const leaf = await find(leafName);
+    expect(leaf.display.fontColor).toBe('#112233');
+    const rows = [{row:2,category,topic:category+'旁',subtopic:category+'末'}];
+    const revision = (await post('/import/preview',{rows})).json().data.revision;
+    expect((await post('/import',{rows,revision})).statusCode).toBe(200);
+    const sibling = await find(category+'末');
+    expect(sibling.display.fontColor).toBe('#AABBCC');
+    const edit = async (tag:SystemTag, fontColor:string|null, featured=false) => {
+      expect((await change(tag,(await tagState()).revision,{fontColor,featured})).statusCode).toBe(200);
+    };
+    await edit(topic,'#aabbcc',true);
+    expect((await find(leafName)).display.fontColor).toBe('#112233');
+    await edit(topic,'#010203');
+    expect((await find(leafName)).display).toMatchObject({fontColor:'#010203',featured:true});
+    expect((await find(sibling.name)).display.fontColor).toBe('#AABBCC');
+    await edit(leaf,'#112233',true);
+    expect((await find(topicName)).display.fontColor).toBe('#010203');
+    await edit(parent,'#123456');
+    for (const tag of [parent,topic,leaf,sibling]) expect((await find(tag.name)).display.fontColor).toBe('#123456');
+    await edit(parent,null);
+    for (const tag of [parent,topic,leaf,sibling]) expect((await find(tag.name)).display.fontColor).toBeNull();
+    expect((await find(leafName)).display.featured).toBe(true);
+  });
+
   it('preserves identity, checks revision, permissions, duplicates and inherited state', async () => {
     const {parent, leaf, revision} = await setup();
     expect((await change(parent,revision,null)).json().error.code).toBe('SYSTEM_TAG_HAS_CHILDREN');
