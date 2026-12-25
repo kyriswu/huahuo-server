@@ -22,7 +22,7 @@ async function fixture() {
   registerInternalRoutes(app, {
     jev: { evaluate: vi.fn() } as unknown as JevService,
     digitalTwin: { read: vi.fn(), save: vi.fn() },
-    assets: { readForChat: vi.fn(), queryMessageAssets: vi.fn(), assetActivity: vi.fn() },
+    assets: { readForChat: vi.fn(), queryMessageAssets: vi.fn(), assetActivity: vi.fn(), recordingStatusForChat: vi.fn() },
     templateImages: { resolve: vi.fn() },
     identity: { config: cfg } as IdentityService, callbacks: callback as unknown as DocumentCallbacks,
     ragQuery: service, settings: { enter: async (done: () => void) => done() } as RuntimeSettings,
@@ -33,6 +33,19 @@ async function fixture() {
 }
 
 describe('Server internal service contract with explicit business substitutes', () => {
+  it('accepts only one asset reference on the internal recording status route', async () => {
+    const { app, headers } = await fixture();
+    const url = '/internal/v1/content-assets/recording-status';
+    const contentAssetId = randomUUID();
+    expect((await app.inject({ method: 'POST', url, payload: { contentAssetId } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url, headers, payload: { contentAssetId } })).statusCode).toBe(200);
+    for (const payload of [{}, { contentAssetId: 'invalid' }, { contentAssetId, userId: randomUUID() },
+      { contentAssetId, action: 'retry' }, { contentAssetId: [contentAssetId] }]) {
+      expect((await app.inject({ method: 'POST', url, headers, payload })).statusCode).toBe(400);
+    }
+    expect(app.hasRoute({ method: 'POST', url: '/api/v1/content-assets/recording-status' })).toBe(false);
+    expect(JSON.stringify(app.swagger())).not.toContain('/content-assets/recording-status');
+  });
   it('requires trusted headers and a bounded integer window for asset activity', async () => {
     const { app, headers } = await fixture();
     const url = '/internal/v1/content-assets/activity';

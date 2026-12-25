@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "通过现有用户时区和资产创建时间只读聚合，无迁移或回填。"
+      "reason": "只读聚合个人资产并查询单条录音处理状态，复用现有资产、任务与会话数据。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 API 注册 HuoX 个人资产统计内部接口。Admin、Worker、Scheduler 和 H5 无相关调用，继续使用现有版本。",
-    "steps": "先滚动 API，核对就绪状态、认证冒烟和公网入口。确认内部聚合结果后，再由 Agent 按账号启用统计功能。",
-    "recovery": "统计异常时关闭 Agent 统计开关，按成功回执恢复 API 镜像并复验。"
+    "impact": "仅 API 注册 HuoX 个人资产统计和单条录音进度内部接口。Admin、Worker、Scheduler 和 H5 继续使用现有版本。",
+    "steps": "先滚动 API，核对就绪状态、认证冒烟和公网入口。核对聚合结果与单条录音状态后更新 Agent，按账号启用统计功能。",
+    "recovery": "按成功回执先恢复 Agent，再恢复 API 并复验。统计异常可单独关闭 Agent 统计开关。"
   },
   "smoke": "authenticated"
 }

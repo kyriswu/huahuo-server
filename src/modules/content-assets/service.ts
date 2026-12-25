@@ -279,6 +279,16 @@ export class ContentAssetService {
   return readAssetActivity(this.pool, scope, input, signal);
  }
 
+ async recordingStatusForChat(scope: Scope, id: string) {
+  return transaction(this.pool, async tx => {
+   await assertScope(tx, scope);
+   const processing = await readRecordingProcessing(tx, scope.userId, id);
+   if (!processing) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
+   const { stage, failedStage, allowedActions } = processing;
+   return { stage, failedStage, retryable: allowedActions.includes('retry') };
+  });
+ }
+
  async listFolders(scope: Scope) {
   return transaction(this.pool, async tx => {
    await assertScope(tx, scope);

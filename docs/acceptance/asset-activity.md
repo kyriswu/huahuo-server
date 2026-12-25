@@ -1,5 +1,13 @@
 # HuoX 个人资产统计
 
+## 单条录音处理进度
+
+`POST /internal/v1/content-assets/recording-status` 只接受一个 `contentAssetId`。使用受信会话或已认领的聊天派发身份，复用录音处理状态查询。仅返回 `stage`、`failedStage` 和 `retryable`。例如待启动的录音返回 `{"stage":"pending","failedStage":null,"retryable":false}`。转写失败时按现有重试条件返回可否重试，查询本身只读。
+
+隔离联调覆盖无正文录音、生成纲要、跨账号访问、会话撤销以及聊天任务取消和会话删除。不存在或不属于当前用户的录音返回 404。接口只供内部调用，先更新 API，再更新 Agent。
+
+## 个人资产统计
+
 `POST /internal/v1/content-assets/activity` 供 Agent 在受信身份下读取。请求体为 `{"days":7,"offsetDays":0}`。days 为 1 至 62 的整数，offsetDays 默认为 0，二者之和最多 62。以账号时区的今天零点为截止点，先向前跳过 offsetDays 天，再取 days 个完整自然日。
 
 沿用 trusted-scope 和 chatExecution。事务里复核用户和会话，派发回合校验任务与认领状态。按创建时间计算仍有效的资产，含处理中，排除未编辑的系统预置。每条资产按类型和来源各计一次。录音卡取 recorder_card，首页上传的音频归 home_upload。日期范围左闭右开，使用各自的本地午夜。查询预算为 3 秒。

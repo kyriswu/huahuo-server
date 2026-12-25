@@ -12,8 +12,20 @@ import type { AssetTemplateImages } from '../ai-templates/asset-images.js';
 import { withRequestCancellation } from '../../http/request-cancellation.js';
 
 const chatAssetBody = Type.Object({ contentAssetId: Id, ...FileReadProperties }, Strict);
+const recordingStatusBody = Type.Object({ contentAssetId: Id }, Strict);
 
-export function registerInternalContentAssetRoutes(app: FastifyInstance, assets: Pick<ContentAssetService, 'readForChat' | 'queryMessageAssets' | 'assetActivity'>, images: Pick<AssetTemplateImages, 'resolve'>) {
+export function registerInternalContentAssetRoutes(app: FastifyInstance, assets: Pick<ContentAssetService, 'readForChat' | 'queryMessageAssets' | 'assetActivity' | 'recordingStatusForChat'>, images: Pick<AssetTemplateImages, 'resolve'>) {
+  app.post<{ Body: { contentAssetId: string } }>('/content-assets/recording-status', {
+    config: { internalApi: { auth: 'trusted-scope', chatExecution: true } },
+    schema: { body: recordingStatusBody, querystring: Type.Object({}, Strict) },
+    preValidation: async ({ body }) => {
+      if (typeof body?.contentAssetId !== 'string' || Object.keys(body).length !== 1)
+        throw new DomainError(400, 'BAD_REQUEST');
+    },
+  }, async request => {
+    if (!request.authScope) throw new DomainError(401, 'UNAUTHORIZED');
+    return success(await assets.recordingStatusForChat(request.authScope, request.body.contentAssetId), request.id);
+  });
   app.post<{ Body: ActivityWindow }>('/content-assets/activity', {
     config: { internalApi: { auth: 'trusted-scope', chatExecution: true } },
     schema: { body: activityWindow, querystring: Type.Object({}, Strict) },
