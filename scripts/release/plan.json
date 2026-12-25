@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261225-news-domains",
-  "baseRevision": "7fc58a076d4d56ab302353590c3119e93bd74ddc",
+  "id": "20261225-h5-cats",
+  "baseRevision": "11e49af663236f4bfdb6fdf5491b9c47bdfb3aad",
   "services": [
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261225-news-domains/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用 0090 关注表和 0091 已授权的展示字段。无历史关注需迁移，无数据回填。"
+      "reason": "只更换官网相框内的照片并调整该图的取景位置。无数据读写变化，无迁移或回填。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 改为关注二级主题，动态匹配三级标签。新增领域列表和无需关注的领域文章、详情。Admin 支持图标和色板。当前 App 未接入旧关注接口。保留已验收的 Worker、Scheduler、H5 和 Web。",
-    "steps": "沿用已有配置。先更新 API，再更新 Admin，全部就绪后再使用新接口或上传图标。核对认证、领域列表、关注状态、两日窗口、匿名读图和旧图失效。",
-    "recovery": "若局部失败，暂停使用领域及样式编辑，保留关注记录和图片键，按实际发布回执向前修复。已有二级关注后不回退到三级写入逻辑。"
+    "impact": "仅测试服 H5 首页滚动场景中的一张照片和该图的裁切位置有变化。沿用相框、动画、导航和备案。API、管理后台、Worker、Scheduler 和独立 Web 没有改动。",
+    "steps": "仅滚动更新 H5。核对就绪接口、根页面及入口脚本，在电脑和手机宽度无缓存打开并刷新首页，检查双猫合照、下载入口、客服及备案链接。",
+    "recovery": "如首页或照片加载异常，按测试环境恢复流程恢复上一个已验收的 H5 镜像并复核网页和静态资源。无需恢复数据库或配置。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }
