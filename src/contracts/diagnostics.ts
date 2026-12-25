@@ -20,6 +20,7 @@ export const DiagnosticTurn = Type.Object({
 export type DiagnosticTurn = Static<typeof DiagnosticTurn>;
 
 export const DiagnosticConfigView = Type.Object({
+  devTasks: Type.Optional(Type.Boolean()),
   enabled: Type.Boolean(), environment: Type.Union([Type.Literal('test'), Type.Literal('production'), Type.Literal('development')]),
 }, strict);
 export type DiagnosticConfigView = Static<typeof DiagnosticConfigView>;

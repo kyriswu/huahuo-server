@@ -1,4 +1,5 @@
 import { InvestigationSource, SendMessage, ThreadParams, ThreadView, type SendMessage as Message, type InvestigationSource as Source } from '../../contracts/investigation.js';
+import { devTarget, sendDevTask, taskForTurn } from './dev-task.js';
 import type { InvestigationThreads } from './threads.js';
 import { Type } from '@sinclair/typebox';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -22,7 +23,9 @@ export function registerDiagnosticRoutes(app: FastifyInstance, guard: AdminRoute
     schema: { querystring: Type.Object({}, Strict), response: { 200: Envelope(DiagnosticConfigView), ...errors } },
   }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
-    return success({ enabled: Boolean(service) && canRead(guard.scope(req)), environment: config.appEnv as ConfigView['environment'] }, req.id);
+    const scope = guard.scope(req);
+    const enabled = Boolean(service) && canRead(scope);
+    return success({ enabled, ...(enabled && threads && devTarget(service?.settings, scope) && { devTasks: true }), environment: config.appEnv as ConfigView['environment'] }, req.id);
   });
 
   void app.register(async router => {
@@ -92,6 +95,25 @@ export function registerDiagnosticRoutes(app: FastifyInstance, guard: AdminRoute
         const scope=guard.scope(req);
         if(!canRead(scope))throw new DomainError(403,'ADMIN_FORBIDDEN');
         return deliver(req,reply,threads.get(scope,req.params.threadId));
+      });
+      router.post<{ Params: Params; Body: { turnId: string } }>(path + '/dev-tasks', {
+        ...write,
+        schema: {
+          params: ThreadParams, body: Type.Object({ turnId: Type.String({ format: 'uuid' }) }, Strict),
+          response: { 200: Envelope(Type.Object({ taskId: Type.String({ format: 'uuid' }), url: Type.String() }, Strict)), ...errors },
+        },
+      }, async (req, reply) => {
+        const { scope, signal } = admitted.get(req)!;
+        const target = devTarget(service?.settings, scope);
+        if (!target || config.appEnv !== 'test') throw new DomainError(403, 'ADMIN_FORBIDDEN');
+        const { turn, tools } = await threads.completedTurn(scope, req.params.threadId, req.body.turnId);
+        await recheck(req, scope);
+        signal.throwIfAborted();
+        const payload = taskForTurn(target.owner, req.params.threadId, turn, tools);
+        const result = await sendDevTask(target, payload, signal);
+        await recheck(req, scope);
+        req.log.info({ event: 'diagnostics.dev-task.created', adminId: scope.adminId, taskId: result.taskId });
+        return reply.header('Cache-Control', 'private, no-store').send(success(result, req.id));
       });
       router.post<{Params:Params;Body:Message}>(path+'/messages',{...write,bodyLimit:12_000,schema:{params:ThreadParams,body:SendMessage,response}},
         async(req,reply)=>deliver(req,reply,threads.submit(guard.scope(req),req.params.threadId,req.body)));

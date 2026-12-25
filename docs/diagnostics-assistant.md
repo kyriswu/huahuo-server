@@ -21,11 +21,18 @@ Admin 校验登记记录、当前账号权限、设备日期和 OSS 对象版本
 | DIAGNOSTICS_ENABLED | 测试环境开关，默认为关闭 |
 | DIAGNOSTICS_DATABASE_URL | 专用 PostgreSQL 登录 DSN，数据库目标与本环境业务库一致 |
 | DIAGNOSTICS_HARNESS_ORIGIN | 测试 ACK 内网 Harness 诊断 Service |
+| DIAGNOSTICS_DEV_ORIGIN | 可选，测试 Harness 管理后台的 HTTPS 源地址，本机可用回环 HTTP |
+| DIAGNOSTICS_DEV_SERVICE_ORIGIN | 可选，测试 ACK 内部转交地址，仅允许 `http://huahuo-harness.ns-applications.svc.cluster.local:4111`。浏览器链接仍使用管理后台地址。 |
+| HARNESS_DEV_SIGNING_KEY | 可选，研发任务专用密钥，32 至 256 个非空白字符，与诊断密钥分开 |
 | DIAGNOSTICS_SIGNING_KEY | 此环境的独立签名密钥 |
 | DIAGNOSTICS_LOKI_ORIGIN | 本环境可访问的 Loki 内网查询地址 |
 | DIAGNOSTICS_LOKI_TOKEN | 若现有查询入口要求认证，填仅查询凭据 |
 
 先按 Harness 的测试诊断发布入口发布诊断进程并核对健康。Admin 正常测试发布后，在目标 Admin 容器执行 `node scripts/release/changes/20261222-readonly-diagnostics/verify-diagnostics.mjs`。脚本只核对专用角色的有效权限、查询零行的数据库接口、固定问句的 Harness 接口以及针对随机 UUID 的 Loki 查询。
+
+## 创建研发任务
+
+测试环境启用 Harness 研发任务后，在两端设置同一份独立的研发签名密钥，并在 Admin 配置 Harness 管理后台地址。拥有日志读取权限的飞书管理员可以在已完成的回答下点击「创建研发任务」。后台核对会话和权限，转交脱敏的问题及结论摘录、项目建议和证据引用。相同回答重复提交返回原任务。点击「查看研发任务并审批」，在 Harness 以同一飞书身份确认计划并批准模拟执行。验证时应能看到待审批、模拟执行中和模拟完成的事件，模拟报告列出项目参考版本和待检查项。
 
 ## 持续调查
 
