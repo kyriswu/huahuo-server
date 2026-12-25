@@ -1,0 +1,24 @@
+--- a/assets/config.yml
++++ b/assets/config.yml
+@@ -45,5 +45,20 @@
+   - name: "无限花火 APP"
+     class: "product-section"
+-    items: []
++    items:
++      - name: "官网"
++        subtitle: "测试环境 · 无限花火官网"
++        icon: "fas fa-globe"
++        url: "https://h5-test.hzkeyouxiang.cn"
++        target: "_blank"
++      - name: "会员方案"
++        subtitle: "测试环境 · 对比会员权益"
++        icon: "fas fa-crown"
++        url: "https://h5-test.hzkeyouxiang.cn/membership"
++        target: "_blank"
++      - name: "持续成本清单"
++        subtitle: "测试环境 · 试算和导出成本"
++        icon: "fas fa-calculator"
++        url: "https://h5-test.hzkeyouxiang.cn/costs"
++        target: "_blank"
+   - name: "APP 后台与接口"
+     icon: "fas fa-layer-group"
