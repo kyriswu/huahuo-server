@@ -7,7 +7,7 @@
 | 类型 | 触发点 | 默认标题判断 | 内容依据 |
 | --- | --- | --- | --- |
 | 上传图片 | `saveImageInterpretation` 成功保存解读正文后 | 当前 title 恰好为“图片笔记” | 图片解读文字 |
-| 录音卡 | `finishAudioTranscription` 成功发布转写后 | audio、sourceKind=recorder_card，title 等于当前有效原音 Resource 的 file_name | 转写正文 |
+| 录音卡 | `finishAudioTranscription` 成功发布转写后 | audio、sourceKind=recorder_card，原音 Resource 有效，title 等于其 file_name 或该录音的 recordingKey | 转写正文 |
 
 自定义标题不生成。没有可读文字、没有可用的原会话、生成失败或输出无效时保留原标题。只更新资产标题、资产版本、etag 与同步游标；原文件名、正文版本及 contentStatus 不变。开启知识库时更新索引元信息。客户端刷新原有详情或列表即可，无新增公开请求参数、状态字段或流式接口。
 
@@ -28,7 +28,7 @@ Agent 未承诺请求去重，发送前持久化 external_state。明确拒绝�
 只读核对本地 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`：
 
 - `lib/features/home/data/cd_photo_asset_import.dart:11,58` 定义并发送“图片笔记”。
-- `lib/features/cd_record_card/cd_record_card_sync.dart:260,269` 把 file.filename 作为归档标题提交。
+- `lib/features/cd_record_card/cd_record_card_sync.dart:186–197,260–269` 上传时按检测出的音频格式拼接扩展名，归档时以 file.filename 作为 recordingKey 和默认标题。两者可能相差一个扩展名。
 
 因此这两个入口沿用当前请求即可参与自动命名，无需改成空标题。本次未修改 App。
 
@@ -46,6 +46,10 @@ Agent 未承诺请求去重，发送前持久化 external_state。明确拒绝�
 没有新增接口条目。HTTP 状态、鉴权、响应结构与流式行为不变。
 
 ## 验证
+
+2026-12-24 录音卡默认标题修复（本地，待部署）。使用 `recordingSourceId` 的第二段与当前标题的 UTF-8 Base64URL 编码精确比较，保留原文件名匹配。没有按文件名去后缀做模糊匹配。若用户自定义的标题恰好等于 recordingKey 或原文件名，系统会按默认标题处理。未调整转写调度，无迁移或历史回填。
+
+修复前用无后缀标题与带 .mp3 的原文件复现未创建任务。修复后隔离 PostgreSQL 17.9、Redis 7.4.8 下标题集成测试 24 项通过，含长 Unicode 记录名、同文件主名但 recordingKey 不同的自定义标题。修复后另通过存储归档测试 34 项、FunASR 录音卡回调重放测试 1 项。Agent 和 OSS 使用本地替身，转写回执为合成数据。标题单元测试 3 项、后端类型检查与改动文件 ESLint 通过。仓库发布清单止于 0074，当前迁移至 0081，发布演练报 `RELEASE_REHEARSAL_PLAN_MISMATCH`。本次单独在临时空库执行当前迁移，未修改发布清单。改前改后均用当前工作树 CodeGraph 核对转写和标题入队调用方。Apifox 原归档条目 542192140 仅更新说明并回读，新增行为标注待部署。
 
 2026-12-23 补测 `NO_TITLE`。使用隔离 PostgreSQL 和 Redis、Agent HTTP 替身，标题集成测试 21 项、单元测试 3 项通过。新增用例确认提示词包含标记，带首尾空白的标记使任务一次成功，错误码为空，原标题与 etag 保持一致。后端 TypeScript 检查和改动文件 ESLint 通过。
 

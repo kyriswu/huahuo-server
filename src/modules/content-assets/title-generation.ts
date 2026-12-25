@@ -42,7 +42,11 @@ export async function enqueueAssetTitle(tx: pg.PoolClient, scope: TaskScope, ass
         (a.asset_kind='audio' AND a.source_kind='recorder_card' AND EXISTS (
           SELECT 1 FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
           WHERE ref.content_asset_id=a.content_asset_id AND ref.usage='original'
-            AND r.user_id=a.user_id AND r.status='ready' AND r.file_name=a.title)))`, [assetId,scope.userId]);
+            AND r.user_id=a.user_id AND r.status='ready'
+            -- The App may append an extension only to the upload. Match recordingSourceId's
+            -- exact base64url key, removing PostgreSQL base64 padding and line breaks.
+            AND (r.file_name=a.title OR split_part(a.source_id,'.',2)=
+              translate(encode(convert_to(a.title,'UTF8'),'base64'),E'+/=\\n','-_')))))`, [assetId,scope.userId]);
   if (!source || !scope.sessionId || !scope.authMethod) return;
   const text = titleSource(source.text);
   if (!text) return;
