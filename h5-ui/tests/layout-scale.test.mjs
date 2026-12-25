@@ -1,6 +1,14 @@
-import {expect,it} from 'vitest';
+import {setImmediate} from 'node:timers/promises';
+import {afterEach,expect,it} from 'vitest';
 import {computeLayout} from '../src/graph/layout-core.js';
 import {detailLevels,detailZoom,includeNeighbors,visibility} from '../src/graph/regions.js';
+
+// 两项同步布局在 CI 上合计可能超过 Vitest 的 60 秒 RPC 时限。
+// 跨过一次完整的 I/O 轮询，让测试进程在下一次布局前接收上报回执。
+afterEach(async () => {
+  await setImmediate();
+  await setImmediate();
+});
 
 it('lays out 50k assets and 300k real edges with finite coordinates and exact adjacency',()=>{
   const count=50_000,ends=new Uint32Array(count*12);

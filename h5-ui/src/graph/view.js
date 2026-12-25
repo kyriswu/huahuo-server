@@ -1,4 +1,5 @@
 import template from './component.html?raw';
+import stylesheetUrl from './component.css?url';
 import { buildGraph } from './model.js';
 import { compactGraph, sameGraph } from './topology.js';
 import { createFocusCanvas } from './focus-canvas.js';
@@ -10,8 +11,7 @@ import { createLargeCanvas, prepareLayout, smallTopology } from './large-canvas.
 import { createFlatCanvas } from './flat-canvas.js';
 import { completeFlatLayout, prepareFlatLayout } from './flat-layout.js';
 
-const { document, clearTimeout, setTimeout, URL } = globalThis;
-const stylesheetUrl = new URL('./component.css', import.meta.url).href;
+const { document, clearTimeout, setTimeout } = globalThis;
 const numbers = new Intl.NumberFormat('zh-CN');
 
 function text(tag, value) {
@@ -65,6 +65,8 @@ export function createAssetGraphView(container, {
   const slider = element('zoom'), percent = element('percent');
   const finder = element('finder'), query = element('query'), results = element('results');
   if (appNavigation) {
+    root.querySelector('.toolbar').classList.add('page-nav');
+    finder.querySelector('.query').classList.add('page-nav');
     // 页面文字属于按钮或展示信息，长按不应进入浏览器的选择和菜单模式。
     // 搜索框保留系统输入法的选择、复制和粘贴。
     const preventStaticMenu = event => {

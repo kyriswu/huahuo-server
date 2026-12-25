@@ -1,0 +1,44 @@
+/* 与 App CDPageNav 对齐。页面容器负责安全区，栏内允许自定义左右操作及中间内容。 */
+.page-nav {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 44px;
+  padding: 0 12px;
+}
+.page-nav .page-nav-title {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  max-width: calc(100% - 2 * (12px + var(--page-nav-side, 48px)));
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.page-nav .page-nav-back {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.page-nav .page-nav-back[hidden] { display: none; }
+.page-nav .page-nav-back::before {
+  content: "";
+  width: 24px;
+  height: 24px;
+  background: currentColor;
+  clip-path: path("M15.25 2.85a1.25 1.25 0 0 1 1.77 1.77L9.64 12l7.38 7.38a1.25 1.25 0 0 1-1.77 1.77L7 12.88a1.25 1.25 0 0 1 0-1.76Z");
+}

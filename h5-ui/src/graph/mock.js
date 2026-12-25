@@ -65,12 +65,14 @@ function bindMockNavigation(navigation, setVisible, back, toggle) {
   toggle.getRootNode().append(stylesheet);
   const bar = document.createElement('nav');
   bar.id = 'mock-nav';
+  bar.className = 'page-nav';
   bar.setAttribute('aria-label', '模拟 App 顶部导航栏');
   const exit = document.createElement('button');
-  exit.textContent = '返回';
+  exit.className = 'page-nav-back';
   exit.setAttribute('aria-label', '模拟 App 返回');
   exit.onclick = back;
   const title = document.createElement('strong');
+  title.className = 'page-nav-title';
   const label = document.createElement('small');
   label.textContent = '模拟 App';
   bar.append(exit, title, label);
