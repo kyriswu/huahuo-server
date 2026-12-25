@@ -187,6 +187,20 @@ describe('external world configuration', () => {
     expect((await change(leaf,(await tagState()).revision,{description:'更新说明'})).statusCode).toBe(200);
   });
 
+  it('protects a followed third-level tag from deletion even without an article', async () => {
+    const {leaf,revision} = await setup();
+    const user = randomUUID();
+    await root.query('INSERT INTO users(id) VALUES($1)',[user]);
+    try {
+      await root.query('INSERT INTO news_tag_follows(user_id,tag_id) VALUES($1,$2)',[user,leaf.id]);
+      const result = await change(leaf,revision,null);
+      expect(result.statusCode).toBe(409);
+      expect(result.json().error.code).toBe('SYSTEM_TAG_IN_USE');
+    } finally {
+      await root.query('DELETE FROM news_tag_follows WHERE user_id=$1',[user]);
+    }
+  });
+
   it('validates every platform, rejects unavailable or topics outside level two and enforces access checks', async () => {
     const {parent,topic,leaf,revision} = await setup();
     const initial = await settings();

@@ -62,7 +62,7 @@ describe('world ingestion tables and runtime grants', () => {
     expect((await worker.query('DELETE FROM world_provider_backoff WHERE route=$1',[route])).rowCount).toBe(1);
   });
 
-  it('keeps configuration read-only for collection roles and exposes only the public event stream to API', async () => {
+  it('keeps ingestion private and grants the API the public event stream and filtered feed view', async () => {
     for (const role of [scheduler, worker]) {
       await role.query('SELECT enabled, daily_minutes, platforms, updated_at FROM collection_config WHERE singleton');
       await role.query('SELECT c.platform, c.tag_id, c.item_count, t.parent_id, t.name, t.enabled FROM collection_topics c JOIN system_tags t ON t.id = c.tag_id');
@@ -71,6 +71,14 @@ describe('world ingestion tables and runtime grants', () => {
       await expect(role.query('SELECT updated_by FROM collection_config')).rejects.toMatchObject(denied);
     }
     await api.query('SELECT cursor_id, event_kind, article_id FROM world_changes ORDER BY cursor_id LIMIT 1');
+    await api.query('SELECT article_id,tag_id,first_seen_at,input_hash FROM news_feed_candidates LIMIT 0');
+    await expect(api.query('SELECT article_id FROM world_ingest_items LIMIT 0')).rejects.toMatchObject(denied);
+    await expect(api.query('SELECT article_id FROM news_article_tags LIMIT 0')).rejects.toMatchObject(denied);
+    await admin.query('SELECT tag_id FROM news_tag_follows LIMIT 0');
+    await expect(admin.query('SELECT user_id FROM news_tag_follows LIMIT 0')).rejects.toMatchObject(denied);
+    for (const role of [worker,scheduler]) {
+      await expect(role.query('SELECT tag_id FROM news_tag_follows LIMIT 0')).rejects.toMatchObject(denied);
+    }
     for (const table of ['world_sources', 'world_ingest_items', 'world_counters', 'world_changes']) {
       await expect(admin.query(`SELECT * FROM ${table} LIMIT 0`)).rejects.toMatchObject(denied);
       if (table !== 'world_changes') await expect(api.query(`SELECT * FROM ${table} LIMIT 0`)).rejects.toMatchObject(denied);

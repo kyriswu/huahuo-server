@@ -19,6 +19,9 @@ import { DigitalTwin } from '../modules/digital-twin/service.js';
 import { createJevService, type JevService } from '../modules/jev/service.js';
 import type { VerifyJevWorkload } from '../modules/jev/internal-routes.js';
 import { createWorldSearch, type WorldSearchService } from '../modules/external-world/search/service.js';
+import { ManticoreWorldStore } from '../integrations/search-index/world.js';
+import { NewsFeed } from '../modules/news-feed/service.js';
+import { registerNewsFeed } from '../modules/news-feed/routes.js';
 import type { VerifyWorldWorkload } from '../modules/external-world/search/internal-routes.js';
 import { createWorldMtls } from '../http/world-mtls.js';
 import { ChatService } from '../modules/chat/service.js';
@@ -197,6 +200,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.decorate('jev',jev);
  const worldSearch=createWorldSearch(options.config,app.log,jev);
  if (worldSearch) app.decorate('worldSearch',worldSearch);
+ const newsIndex = options.config.worldSearch ?? options.config.manticore;
+ registerNewsFeed(app,pool,new NewsFeed(pool,newsIndex && new ManticoreWorldStore(newsIndex),options.config.appTokenSecret!));
  const chatAttachments=new ChatAttachments(pool,resourceClaims,storageService,options.config,billing);
  const templateImages = options.templateImages ?? new AssetTemplateImages(storageService);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,backgroundReads,

@@ -1,3 +1,7 @@
+## P11 三级标签关注和两日资讯推荐
+
+新增 `/api/v1/news` 下的 GET 标签树、PUT 和 DELETE 三级标签关注、GET 推荐流及 GET 资讯详情。只接受可信登录身份。现有客户端接口契约不变。未新增 Apifox 条目。[接口与验证](acceptance/news-feed.md)
+
 ## P11 按二级主题采集
 
 仅后台 `GET/PUT /admin/api/v1/collection-config` 的选题调整为二级 ID，topics 的 path 含两段，保存时拒绝一级、三级 ID。花火客户端和 Agent 检索契约保持不变。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)

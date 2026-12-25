@@ -1,3 +1,7 @@
+## P11 三级标签关注和两日资讯推荐
+
+复用 PostgreSQL 正式打标结果及 Manticore 公开文章目录和原文块。隔离库实测只读账号、缺失目录、撤回记录和不可用响应。第三方资讯及标签为测试夹具，推荐读取不调用模型或采集供应商。[接口与验证](acceptance/news-feed.md)
+
 ## P11 按二级主题采集
 
 JustOneAPI 和 TikHub 仅接收二级名称作为关键词。供应商、语音转写和 Jev 使用受控响应验证，未发起付费请求。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)

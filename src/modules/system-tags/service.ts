@@ -5,7 +5,11 @@ import { DomainError, lock, transaction } from '../identity/store.js';
 import { issue, normalize, pathsFor, planImport, tagPath, type ImportRow, type SystemTag } from './plan.js';
 
 // All writers of tags and their collection references must use this transaction lock.
-export const lockDictionary = (tx: pg.PoolClient) => lock(tx, 'system-tags:write');
+const dictionaryKey = 'system-tags:write';
+export const lockDictionary = (tx: pg.PoolClient) => lock(tx, dictionaryKey);
+// Let different accounts follow concurrently while excluding tag deletion or disablement.
+export const shareDictionary = (tx: pg.PoolClient) =>
+  tx.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))', [dictionaryKey]);
 
 export async function dictionary(tx: pg.PoolClient) {
   return (await tx.query<SystemTag>(
@@ -115,7 +119,8 @@ export class SystemTags {
       } else {
         if (tags.some(tag => tag.parentId === id)) throw new DomainError(409, 'SYSTEM_TAG_HAS_CHILDREN');
         if ((await tx.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM collection_topics WHERE tag_id=$1)
-          OR EXISTS (SELECT 1 FROM news_article_tags WHERE tag_id=$1)`, [id])).rowCount) {
+          OR EXISTS (SELECT 1 FROM news_article_tags WHERE tag_id=$1)
+          OR EXISTS (SELECT 1 FROM news_tag_follows WHERE tag_id=$1)`, [id])).rowCount) {
           throw new DomainError(409, 'SYSTEM_TAG_IN_USE');
         }
         await tx.query('DELETE FROM system_tags WHERE id=$1', [id]);

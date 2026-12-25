@@ -1,3 +1,7 @@
+## P11 三级标签关注和两日资讯推荐
+
+API 增加五个登录接口，Admin 增加标签删除保护。迁移 0090 覆盖 Worker、Scheduler、API、Admin，前两个角色无业务逻辑改动。H5、Web 保持不动。隔离容器测试通过，无业务环境变更。[接口与验证](acceptance/news-feed.md)
+
 ## P11 按二级主题采集
 
 隔离副本完成 PG 0080 到 0081 升级、Redis 和 Manticore 验证。无新增容器或环境变量。已回收本轮临时容器，未操作共享环境。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
