@@ -1,16 +1,17 @@
 {
   "version": 1,
-  "id": "20261225-h5-graph-title",
-  "baseRevision": "f1f216a3b03d3e6b7dccc837d4cfae184032f948",
+  "id": "20261225-news-domains",
+  "baseRevision": "7fc58a076d4d56ab302353590c3119e93bd74ddc",
   "services": [
-    "h5"
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261225-news-domains/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整知识图谱 H5 标题样式，无数据库读写或回填。"
+      "reason": "复用 0090 关注表和 0091 已授权的展示字段。无历史关注需迁移，无数据回填。"
     }
   },
   "configuration": {
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "图谱统计按钮的左侧占位显式设置宽度，避免 WebKit 在加载完成后截断标题。App 桥接和接口不变，API、Admin、Worker、Scheduler 和独立 Web 保持已验收版本。",
-    "steps": "只滚动测试环境 H5。核对就绪接口、知识图谱 HTML 和预加载样式，检查统计按钮左侧占位宽度为 15px。App 内复核标题加载前后完整居中及统计面板开关。",
-    "recovery": "若导航或入口异常，核对当前 H5 资源和集群回执，按标准流程只修复 H5 并重新验收。无需数据或配置恢复。"
+    "impact": "API 改为关注二级主题，动态匹配三级标签。新增领域列表和无需关注的领域文章、详情。Admin 支持图标和色板。当前 App 未接入旧关注接口。保留已验收的 Worker、Scheduler、H5 和 Web。",
+    "steps": "沿用已有配置。先更新 API，再更新 Admin，全部就绪后再使用新接口或上传图标。核对认证、领域列表、关注状态、两日窗口、匿名读图和旧图失效。",
+    "recovery": "若局部失败，暂停使用领域及样式编辑，保留关注记录和图片键，按实际发布回执向前修复。已有二级关注后不回退到三级写入逻辑。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }

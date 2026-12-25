@@ -153,7 +153,7 @@ async function tagState() {
   const response = await app.inject({url: path, headers: headers[0]!});
   return response.json().data as {revision: string; items: (SystemTag & {display: TagDisplay; available: boolean; path: string[]})[]};
 }
-function change(tag: SystemTag, revision: string, patch: (Partial<SystemTag> & {background?: BackgroundInput}) | null, role = 0) {
+function change(tag: SystemTag, revision: string, patch: (Partial<SystemTag> & {background?: BackgroundInput; fontColor?:string|null}) | null, role = 0) {
   const payload = patch ? {revision, name: tag.name, description: tag.description ?? '', sortOrder: tag.sortOrder,
     enabled: tag.enabled, ...patch} : {revision};
   return app.inject({method: patch ? 'PUT' : 'DELETE', url: path + '/' + tag.id, headers: headers[role]!, payload});
@@ -193,13 +193,17 @@ describe('external world configuration', () => {
     expect((await change(leaf,(await tagState()).revision,{description:'更新说明'})).statusCode).toBe(200);
   });
 
-  it('protects a followed third-level tag from deletion even without an article', async () => {
-    const {leaf,revision} = await setup();
+  it('protects a followed second-level topic from deletion even without children', async () => {
+    const {parent} = await setup();
+    const topicName = prefix+'关注主题';
+    expect((await post('',{name:topicName,parentId:parent.id})).statusCode).toBe(200);
+    const {items,revision} = await tagState();
+    const topic = items.find(tag=>tag.name===topicName)!;
     const user = randomUUID();
     await root.query('INSERT INTO users(id) VALUES($1)',[user]);
     try {
-      await root.query('INSERT INTO news_tag_follows(user_id,tag_id) VALUES($1,$2)',[user,leaf.id]);
-      const result = await change(leaf,revision,null);
+      await root.query('INSERT INTO news_tag_follows(user_id,tag_id) VALUES($1,$2)',[user,topic.id]);
+      const result = await change(topic,revision,null);
       expect(result.statusCode).toBe(409);
       expect(result.json().error.code).toBe('SYSTEM_TAG_IN_USE');
     } finally {
@@ -373,6 +377,8 @@ describe('system tag backgrounds with private OSS test double', () => {
     expect((await post('',{name,background:{small:{...png,fileBase64:'PGh0bWw+'}}})).statusCode).toBe(400);
     const truncated = Buffer.from(png.fileBase64,'base64').subarray(0,40).toString('base64');
     expect((await post('',{name,background:{small:{...png,fileBase64:truncated}}})).statusCode).toBe(400);
+    expect((await post('',{name,fontColor:'red'})).statusCode).toBe(400);
+    expect((await post('',{name,background:{icon:{...png,fileBase64:Buffer.alloc(262145).toString('base64')}}})).statusCode).toBe(413);
     expect((await post('',{name,background:{large:'https://invalid.test/'}})).statusCode).toBe(400);
     expect((await post('',{name,background:{small:{...png,fileBase64:Buffer.alloc(2097153).toString('base64')}}})).statusCode).toBe(413);
     expect(put).not.toHaveBeenCalled();
@@ -386,10 +392,10 @@ describe('system tag backgrounds with private OSS test double', () => {
     const ids: string[] = [];
     for (const level of [1,2,3]) {
       const name = prefix+'图片'+level;
-      expect((await post('',{name,parentId:ids.at(-1),background:{small:png,large:png}})).statusCode).toBe(200);
+      expect((await post('',{name,parentId:ids.at(-1),fontColor:'#fa902b',background:{small:png,large:png,icon:png}})).statusCode).toBe(200);
       ids.push((await list()).find(t => t.name===name)!.id);
     }
-    expect(objects.size).toBe(6);
+    expect(objects.size).toBe(9);
     const [category,,leafId] = ids;
     const leaf = (await tagState()).items.find(t => t.id===leafId)!;
     const preview = leaf.display.background.small!;
@@ -404,7 +410,14 @@ describe('system tag backgrounds with private OSS test double', () => {
     }
     const get = (url:string, etag?:string) => api.inject({url:new URL(url).pathname,headers:etag ? {'if-none-match':etag} : {}});
     const nodes = await tree();
+    const domains = await api.inject({url:'/api/v1/news/domains',headers:session});
+    const group = (domains.json().data.recommendedDomains as Node[]).find(item=>item.id===category)!;
+    expect(group.display).toEqual(nodes[0]!.display);
+    expect(group.children[0]!.display).toEqual(nodes[1]!.display);
     for (const [index,node] of nodes.entries()) {
+      expect(node.display.fontColor).toBe('#FA902B');
+      expect(node.display.icon).toContain('/'+node.id+'/icon/');
+      expect((await get(node.display.icon!)).statusCode).toBe(200);
       for (const size of ['small','large'] as const) {
         const url = node.display.background[size]!;
         expect(url).toMatch(new RegExp('^https://images[.]test/api/v1/public/system-tag-backgrounds/'+ids[index]+'/'+size+'/[a-f0-9-]+[.]png$'));
@@ -415,6 +428,7 @@ describe('system tag backgrounds with private OSS test double', () => {
         expect(res.rawPayload.toString('base64')).toBe(png.fileBase64);
       }
     }
+    const icon = nodes[2]!.display.icon!;
     const {small,large} = nodes[2]!.display.background;
     const etag = (await get(small!)).headers.etag as string;
     read.mockClear();
@@ -425,6 +439,7 @@ describe('system tag backgrounds with private OSS test double', () => {
     const parent = (await tagState()).items.find(t => t.id===category)!;
     expect((await change(parent,(await tagState()).revision,{enabled:false})).statusCode).toBe(200);
     expect((await get(small!,etag)).statusCode).toBe(404);
+    expect((await get(icon)).statusCode).toBe(404);
     expect((await app.inject({url:preview,headers:headers[1]!})).statusCode).toBe(200);
     expect((await change(parent,(await tagState()).revision,{enabled:true})).statusCode).toBe(200);
     expect((await get(small!)).statusCode).toBe(200);
@@ -436,7 +451,7 @@ describe('system tag backgrounds with private OSS test double', () => {
     const cfg = (await settings()).revision;
     const races = await Promise.all([1,2].map(() => change(previous,state.revision,{background:{small:png}})));
     expect(races.map(r=>r.statusCode).sort()).toEqual([200,409]);
-    expect(objects.size).toBe(6);
+    expect(objects.size).toBe(9);
     expect((await settings()).revision).toBe(cfg);
     const updated = (await tree())[2]!.display.background;
     expect(updated.large).toBe(large);
@@ -446,10 +461,18 @@ describe('system tag backgrounds with private OSS test double', () => {
     expect((await change(previous,(await tagState()).revision,{background:{large:null}})).statusCode).toBe(200);
     expect((await get(large!)).statusCode).toBe(404);
     expect((await tree())[2]!.display.background).toEqual({small:updated.small,large:null});
+    expect((await change(previous,(await tagState()).revision,{fontColor:'#ABCDEF',background:{icon:png}})).statusCode).toBe(200);
+    expect((await get(icon)).statusCode).toBe(404);
+    const replaced = (await tree())[2]!.display;
+    expect(replaced.fontColor).toBe('#ABCDEF');
+    expect((await get(replaced.icon!)).statusCode).toBe(200);
+    expect((await change(previous,(await tagState()).revision,{fontColor:null,background:{icon:null}})).statusCode).toBe(200);
+    expect((await get(replaced.icon!)).statusCode).toBe(404);
+    expect((await tree())[2]!.display).toMatchObject({fontColor:null,icon:null});
     const {rows:[saved]} = await root.query('SELECT display FROM system_tags WHERE id=$1',[leaf.id]);
     expect(saved.display).toEqual({color:'green',background:{small:'system-tags/'+leaf.id+'/small/'+updated.small!.split('/').at(-1)}});
     expect((await change(leaf,(await tagState()).revision,null)).statusCode).toBe(200);
     expect((await get(updated.small!)).statusCode).toBe(404);
-    expect(objects.size).toBe(4);
+    expect(objects.size).toBe(6);
   });
 });

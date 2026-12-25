@@ -1,10 +1,10 @@
-## P11 系统标签背景图
+## P11 系统标签图片与字体颜色
 
-GET /api/v1/news/tags 的三级节点均增加 display.background.small 和 large，取值为长期图片地址或 null。GET /api/v1/public/system-tag-backgrounds/{id}/{size}/{file} 允许匿名读图。Apifox 花火AI 主分支未找到标签树条目，未新增。[维护与验证](acceptance/system-tags.md#大小背景图)
+标签树、领域页、领域文章列表新增 `display.icon` 和 `display.fontColor`。公开读图路径的 size 增加 icon。Apifox 花火AI 主分支四个既有条目均已同步并回读。[维护与验证](acceptance/system-tags.md#大小背景图)
 
-## P11 三级标签关注和两日资讯推荐
+## P11 二级主题关注和两日资讯推荐
 
-新增 `/api/v1/news` 下的 GET 标签树、PUT 和 DELETE 三级标签关注、GET 推荐流及 GET 资讯详情。只接受可信登录身份。现有客户端接口契约不变。未新增 Apifox 条目。[接口与验证](acceptance/news-feed.md)
+新增登录接口 `GET /api/v1/news/domains`，同时返回我的领域和推荐领域。`/api/v1/news/tags` 的 `available`、`followed` 移至二级节点。PUT 和 DELETE 传二级主题 ID，推荐流及详情的 `matchedTags` 返回去重后的二级主题。Apifox 花火AI 主分支 5 个既有条目已更新，新增领域页条目 552006849，同步新增领域文章列表和详情，回读后 45 个响应示例通过校验。[接口与验证](acceptance/news-feed.md)
 
 ## P11 按二级主题采集
 

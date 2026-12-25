@@ -47,6 +47,12 @@ function errorMessage(error: unknown) {
   return '请求未完成，请刷新列表确认结果后再试。';
 }
 
+const fontPalette = [
+  ['墨黑','#1F2329'],['深灰','#646A73'],['白色','#FFFFFF'],['红色','#DC2626'],
+  ['粉色','#DB2777'],['橙色','#EA580C'],['琥珀','#B45309'],['绿色','#15803D'],
+  ['青色','#0F766E'],['蓝色','#2563EB'],['靛蓝','#4F46E5'],['紫色','#9333EA'],
+] as const;
+
 function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}: Omit<Props, 'editable'> & {
   editor: Editor; parents: ListedTag[]; close: () => void; saved: (result: Counts | string) => void;
 }) {
@@ -59,6 +65,7 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
   const [file, setFile] = useState<File>();
   const [batch, setBatch] = useState<TagWorkbook & {preview: Preview}>();
   const input = useRef<HTMLInputElement>(null);
+  const fontColor = Form.useWatch('fontColor',form);
   const parentId = Form.useWatch('parentId', form);
   const depth = tag ? tag.path.length - 1 : parents.find(tag => tag.id === parentId)?.path.length ?? 0;
   const preview = batch?.preview;
@@ -105,7 +112,7 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
       body: JSON.stringify(kind === 'delete' ? {revision} : {
         revision, enabled, name: values?.name ?? tag.name, description: values ? values.description ?? '' : tag.description ?? '',
-        sortOrder: values ? values.sortOrder ?? 0 : tag.sortOrder, background: values?.background,
+        sortOrder: values ? values.sortOrder ?? 0 : tag.sortOrder, background: values?.background, fontColor:values?.fontColor,
       }),
     });
     const verb = kind === 'delete' ? '删除' : kind === 'edit' ? '更新' : enabled ? '启用' : '停用';
@@ -129,13 +136,14 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
     closable={!busy} cancelButtonProps={{disabled: busy}} okButtonProps={{disabled: excel && (!count || !!preview?.errors)}}
     okText={excel ? (count ? `确认导入 ${count} 个标签` : '确认导入') : '保存标签'} cancelText="取消">
     {!excel ? <Form form={form} layout="vertical" disabled={busy} className="tag-form" requiredMark={false}
-      initialValues={tag ? {name:tag.name, description:tag.description ?? '', sortOrder:tag.sortOrder, code:tag.code}
+      initialValues={tag ? {name:tag.name, description:tag.description ?? '', sortOrder:tag.sortOrder, code:tag.code,fontColor:tag.display.fontColor ?? undefined}
         : {parentId: editor.kind === 'add' ? editor.parentId ?? '' : '', sortOrder: 0}}
       onFinish={values => void run(async () => {
         const background = await imagePayload(selection);
-        if (tag) return change({...values, background});
+        const fontColor = values.fontColor || null;
+        if (tag) return change({...values, fontColor, background});
         saved(await post<Counts>('', {
-          ...values, background, parentId: values.parentId || undefined, code: values.code?.trim() || undefined, sortOrder: values.sortOrder ?? 0,
+          ...values, fontColor, background, parentId: values.parentId || undefined, code: values.code?.trim() || undefined, sortOrder: values.sortOrder ?? 0,
         }));
       })}>
       {tag ? <p className="tag-path">{tag.path.join(' / ')}</p> : <Form.Item name="parentId" label="上级标签">
@@ -156,7 +164,23 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
         <Form.Item name="sortOrder" label="同级排序"><InputNumber min={0} max={2147483647} precision={0} /></Form.Item>
       </div>
       <Form.Item name="description" label="说明（选填）"><Input.TextArea rows={3} maxLength={500} placeholder="简述这个标签涵盖的内容" /></Form.Item>
-      <BackgroundPicker existing={tag?.display?.background} value={selection} onChange={select} busy={busy} />
+      <Form.Item label="字体颜色（选填）">
+        <div className="tag-palette" role="group" aria-label="预设字体颜色">
+          {fontPalette.map(([label,hex]) => <button key={hex} type="button" disabled={busy}
+            aria-label={label+' '+hex} title={label+' '+hex} aria-pressed={fontColor?.toUpperCase()===hex}
+            style={{backgroundColor:hex}} onClick={()=>form.setFieldValue('fontColor',hex)} />)}
+        </div>
+        <Space wrap>
+          <input type="color" aria-label="选择字体颜色" disabled={busy}
+            value={fontColor && /^#[0-9a-f]{6}$/i.test(fontColor) ? fontColor : '#000000'}
+            onChange={event=>form.setFieldValue('fontColor',event.target.value.toUpperCase())} />
+          <Form.Item name="fontColor" noStyle rules={[{pattern:/^#[0-9a-f]{6}$/i,message:'请输入六位十六进制颜色，例如 #FF6600'}]}>
+            <Input aria-label="字体颜色值" placeholder="默认颜色" maxLength={7} style={{width:130}} />
+          </Form.Item>
+          <Button type="link" onClick={()=>form.setFieldValue('fontColor','')}>恢复默认</Button>
+        </Space>
+      </Form.Item>
+      <BackgroundPicker existing={tag?.display} value={selection} onChange={select} busy={busy} />
     </Form> : <div className="tag-import">
       <p>可直接选择飞书导出的《外部世界_三级标签》或使用后台模板。每行填写完整路径，缺少的上级会自动创建，已有标签保留原配置。</p>
       <div className="tag-drop">
@@ -252,6 +276,8 @@ export function SystemTagsPage(props: Props) {
   const state = (tag: ListedTag) => tag.available ? '启用' : tag.enabled ? '上级停用' : '停用';
   const columns: TableColumnsType<TagNode> = [
     {title: '标签名称', dataIndex: 'name', width: compact ? undefined : 240, render: (name, tag) => <>
+      {tag.display?.icon && <img className="tag-thumbnail" src={tag.display.icon} loading="lazy" alt="标签图标" />}
+      {tag.display?.fontColor && <span className="tag-color-dot" title={tag.display.fontColor} style={{backgroundColor:tag.display.fontColor}} />}
       {tag.display?.background.small && <img className="tag-thumbnail" src={tag.display.background.small} loading="lazy" alt="" />}
       {tag.parentId ? <span className="tag-child">{name}</span> : <strong>{name}</strong>}
       {children.has(tag.id) && <small className="tag-n">{children.get(tag.id)?.length}</small>}

@@ -55,6 +55,7 @@ async function insert(tx: pg.PoolClient, existing: SystemTag[], plan: Plan, scop
 }
 
 export interface TagChange {
+  fontColor?: string | null;
   background?: BackgroundInput;
   name: string;
   description: string;
@@ -88,7 +89,7 @@ export class SystemTags {
     const patch: BackgroundPatch = {};
     try {
       if (id && background) {
-        if (background.small || background.large) {
+        if (background.small || background.large || background.icon) {
           await transaction(this.pool, async tx => {
             await assertSuperadmin(tx, scope);
             if (expected && revision(await readTags(tx, true)) !== expected) throw new DomainError(409, 'SYSTEM_TAG_STALE');
@@ -102,7 +103,7 @@ export class SystemTags {
         return run(tx, await readTags(tx, true), patch);
       });
     } catch (error) {
-      if (id && (patch.small || patch.large)) {
+      if (id && (patch.small || patch.large || patch.icon)) {
         // COMMIT may have succeeded despite a network failure. Wait for the
         // writer and verify its outcome before discarding unreferenced keys.
         await transaction(this.pool, async tx => {
@@ -125,7 +126,7 @@ export class SystemTags {
       if (input) {
         const row = normalize({row: 1, category: input.name, description: input.description, sortOrder: String(input.sortOrder)});
         if (issue(row)) throw new DomainError(400, 'SYSTEM_TAG_INVALID');
-        after = {...before, display: withBackground(before.display, patch), name: row.category, description: row.description || null, sortOrder: input.sortOrder, enabled: input.enabled};
+        after = {...before, display: withBackground(before.display, patch, input.fontColor), name: row.category, description: row.description || null, sortOrder: input.sortOrder, enabled: input.enabled};
         if (JSON.stringify(before) === JSON.stringify(after)) return {changed: false};
         await tx.query(`UPDATE system_tags SET name=$2, description=$3, sort_order=$4, enabled=$5, display=$6::jsonb, updated_at=now()
           WHERE id=$1`, [id, after.name, after.description, after.sortOrder, after.enabled, JSON.stringify(after.display)]);
@@ -166,7 +167,7 @@ export class SystemTags {
       if (!input.name.trim() || issue(normalize(row))) throw new DomainError(400, 'SYSTEM_TAG_INVALID');
       const plan = planImport(existing, [row]);
       if (plan.preview.errors || plan.preview.skipped) throw new DomainError(409, 'SYSTEM_TAG_CONFLICT');
-      return insert(tx, existing, plan, scope, trace, 'system_tag.create', {id, display: withBackground({}, patch)});
+      return insert(tx, existing, plan, scope, trace, 'system_tag.create', {id, display: withBackground({}, patch, input.fontColor)});
     }, id, input.background);
   }
 

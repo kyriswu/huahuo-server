@@ -11,17 +11,20 @@ import type { TagDisplay, BackgroundInput } from './contracts.js';
 import { Id, Strict } from '../identity/schemas.js';
 import type { AdminRouteGuard } from '../admin/routes.js';
 
-const sizes = ['small', 'large'] as const;
+const sizes = ['small', 'large', 'icon'] as const;
 type Size = typeof sizes[number];
-const limits = { small: 2 * 1024 ** 2, large: 5 * 1024 ** 2 };
+const limits = { icon: 256 * 1024, small: 2 * 1024 ** 2, large: 5 * 1024 ** 2 };
 const filePattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(jpg|png|webp)$/u;
 const publicPath = '/system-tag-backgrounds';
 const adminPath = '/admin/api/v1/system-tags';
-export type StoredDisplay = {background?: Partial<Record<Size, string>>};
+export type StoredDisplay = {fontColor?:string; icon?:string; background?: Partial<Record<'small'|'large', string>>};
+function imageKey(display:StoredDisplay, size:Size) {
+  return size==='icon' ? display.icon : display.background?.[size];
+}
 export type BackgroundPatch = Partial<Record<Size, string | null>>;
 
 function fileFor(id: string, size: Size, display: StoredDisplay) {
-  const key = display.background?.[size];
+  const key = imageKey(display,size);
   const prefix = 'system-tags/' + id + '/' + size + '/';
   if (typeof key !== 'string' || !key.startsWith(prefix)) return;
   const file = key.slice(prefix.length);
@@ -37,14 +40,19 @@ export function tagDisplay(id: string, display: StoredDisplay, base: string | nu
     if (base === null) return adminPath + '/' + id + '/background/' + suffix;
     return new URL(PUBLIC_API_PREFIX + publicPath + '/' + id + '/' + suffix, base).href;
   };
-  return {background: {small: url('small'), large: url('large')}};
+  const fontColor = typeof display.fontColor==='string' && /^#[0-9A-Fa-f]{6}$/.test(display.fontColor) ? display.fontColor : null;
+  return {fontColor, icon:url('icon'), background: {small: url('small'), large: url('large')}};
 }
 
-export function withBackground(display: StoredDisplay, patch: BackgroundPatch): StoredDisplay {
-  if (!Object.keys(patch).length) return display;
+export function withBackground(display: StoredDisplay, patch: BackgroundPatch, fontColor?:string|null): StoredDisplay {
+  if (!Object.keys(patch).length && fontColor===undefined) return display;
   const result = {...display};
+  if (fontColor===null) delete result.fontColor;
+  else if (fontColor!==undefined) result.fontColor=fontColor.toUpperCase();
+  if (patch.icon===null) delete result.icon;
+  else if (patch.icon) result.icon=patch.icon;
   const background = {...display.background};
-  for (const size of sizes) {
+  for (const size of ['small','large'] as const) {
     const key = patch[size];
     if (key === null) delete background[size];
     else if (key) background[size] = key;
@@ -97,8 +105,8 @@ export class TagBackgrounds {
 
   async discard(id: string, before: StoredDisplay, after: StoredDisplay) {
     await Promise.allSettled(sizes.map(async size => {
-      const key = before.background?.[size];
-      if (key && fileFor(id, size, before) && key !== after.background?.[size]) await this.oss?.remove(key);
+      const key = imageKey(before,size);
+      if (key && fileFor(id, size, before) && key !== imageKey(after,size)) await this.oss?.remove(key);
     }));
   }
 
@@ -113,7 +121,7 @@ export class TagBackgrounds {
     const version = '"' + file + '"';
     if (!admin && etag === version) return reply.header('Cache-Control', 'public, no-cache').header('ETag', version).code(304).send();
     if (!this.oss) throw new DomainError(503, 'SYSTEM_TAG_STORAGE_UNAVAILABLE');
-    const stream = await this.oss.read(tag.display.background![size]!, undefined, undefined, AbortSignal.timeout(30000))
+    const stream = await this.oss.read(imageKey(tag.display,size)!, undefined, undefined, AbortSignal.timeout(30000))
       .catch(() => { throw new DomainError(503, 'SYSTEM_TAG_STORAGE_UNAVAILABLE'); });
     const format = file.split('.')[1] as keyof typeof rasterImageMime;
     return reply.header('Cache-Control', admin ? 'private, no-store' : 'public, no-cache').header('ETag', version)
@@ -121,13 +129,13 @@ export class TagBackgrounds {
   }
 }
 
-const target = Type.Object({id: Id, size: Type.Union([Type.Literal('small'), Type.Literal('large')]),
+const target = Type.Object({id: Id, size: Type.Union([Type.Literal('small'), Type.Literal('large'), Type.Literal('icon')]),
   file: Type.String({pattern: filePattern.source})}, Strict);
 
 export function registerTagFiles(app: FastifyInstance, files: TagBackgrounds, guard?: AdminRouteGuard) {
   const path = guard ? adminPath + '/:id/background' : publicPath + '/:id';
   app.get<{Params: Static<typeof target>}>(path + '/:size/:file', {
     ...(guard ? {onRequest: guard.auth} : {}),
-    schema: {params: target, summary: '读取系统标签背景图', tags: ['News']},
+    schema: {params: target, summary: '读取系统标签背景图或图标', tags: ['News']},
   }, (req, reply) => files.send(req.params, !!guard, req.headers['if-none-match'], reply));
 }
