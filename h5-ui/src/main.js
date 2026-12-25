@@ -5,7 +5,7 @@ import terms from './terms.html?raw';
 const { location, document } = globalThis;
 const path = location.pathname.replace(/\/$/, '');
 
-if (path === '/home') {
+if (location.pathname === '/') {
   document.title = '无限花火 · 你的 AI 创作搭档';
   document.querySelector('meta[name="viewport"]').content = 'width=device-width, initial-scale=1, viewport-fit=cover';
   document.documentElement.classList.add('product-page');
