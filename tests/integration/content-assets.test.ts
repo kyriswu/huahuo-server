@@ -34,6 +34,54 @@ async function fixture(){
 }
 async function makeContentAsset(u:Awaited<ReturnType<typeof fixture>>){return contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title:'素材',parts:{raw:'正文 alpha'}},randomUUID());}
 describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>migrate(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl})));afterAll(async()=>{await Promise.all([pool.end(),root.end(),worker.end()]);});
+ it('aggregates active assets by account, local creation date and source without pagination', async () => {
+  const a = await fixture(), b = await fixture();
+  const api = await buildApiServer({ config: cfg, dependencies: createDependencies(cfg) });
+  const read = (bearer: string, payload: object) => api.inject({
+   method:'POST', url:'/internal/v1/content-assets/activity', headers:fixtureScopeHeaders(bearer), payload,
+  });
+  try {
+   const zone = 'America/New_York';
+   await root.query('UPDATE users SET time_zone=$1 WHERE id=$2',[zone,a.userId]);
+   const {rows:[window]} = await root.query<{day:string;offset:number}>(`
+    SELECT day::text AS day, (now() AT TIME ZONE $1)::date-day-1 AS "offset"
+    FROM (SELECT (now() AT TIME ZONE $1)::date-i AS day FROM generate_series(1,62) i) dates
+    ORDER BY abs(extract(epoch FROM ((day+1)::timestamp AT TIME ZONE $1) -
+      (day::timestamp AT TIME ZONE $1))-86400) DESC, day DESC LIMIT 1`, [zone]);
+   const {day, offset} = window!;
+   const add = (owner:string, kind:string, source:string, n:number, at:string, state='active', preset=false) =>
+    root.query(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,
+     asset_kind,source_kind,created_at,state,default_asset_unedited,processing_status)
+     SELECT gen_random_uuid(),$1,'private',gen_random_uuid(),'etag',$2,$3,
+       ($4::date + $5::interval) AT TIME ZONE $6,$7,$8,'processing' FROM generate_series(1,$9::int)`,
+     [owner,kind,source,day,at,zone,state,preset,n]);
+   await add(a.userId,'audio','recorder_card',23,'0 hours');
+   await add(a.userId,'audio','home_upload',1,'23 hours 59 minutes');
+   await add(a.userId,'creative','ai_chat',2,'12 hours');
+   await add(a.userId,'creative','free_create',1,'12 hours','deleted');
+   await add(a.userId,'creative','home_upload',1,'12 hours','active',true);
+   await add(a.userId,'audio','home_upload',1,'-1 microsecond');
+   await add(a.userId,'audio','home_upload',1,'1 day');
+   await add(b.userId,'audio','home_upload',1,'12 hours');
+   const request = {days:1,offsetDays:offset};
+   const res = await read(a.bearer,request);
+   expect(res.statusCode,res.body).toBe(200);
+   expect(res.json().data).toEqual({
+    fromDate:day, toDateExclusive:new Date(Date.parse(day)+86400000).toISOString().slice(0,10),
+    timeZone:zone, asOf:expect.any(String), complete:true,
+    rows:[
+     {date:day,assetKind:'audio',sourceKind:'home_upload',count:1},
+     {date:day,assetKind:'audio',sourceKind:'recorder_card',count:23},
+     {date:day,assetKind:'creative',sourceKind:'ai_chat',count:2},
+    ],
+   });
+   expect((await read(b.bearer,{days:1})).json().data.rows).toEqual([]);
+   await root.query("UPDATE content_assets SET state='active' WHERE user_id=$1 AND state='deleted'",[a.userId]);
+   expect((await read(a.bearer,request)).json().data.rows.at(-1)).toMatchObject({sourceKind:'free_create',count:1});
+   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[a.scope.sessionId]);
+   expect((await read(a.bearer,request)).statusCode).toBe(401);
+  } finally { await api.close(); }
+ });
  it('reads only the current raw prefix of an authorized asset, counting Unicode code points', async () => {
   const account = await fixture(), other = await fixture();
   const asset = await contentAssets.createContentAsset(account.scope, {sourceKind:'home_upload',

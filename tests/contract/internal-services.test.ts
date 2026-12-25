@@ -22,7 +22,7 @@ async function fixture() {
   registerInternalRoutes(app, {
     jev: { evaluate: vi.fn() } as unknown as JevService,
     digitalTwin: { read: vi.fn(), save: vi.fn() },
-    assets: { readForChat: vi.fn(), queryMessageAssets: vi.fn() },
+    assets: { readForChat: vi.fn(), queryMessageAssets: vi.fn(), assetActivity: vi.fn() },
     templateImages: { resolve: vi.fn() },
     identity: { config: cfg } as IdentityService, callbacks: callback as unknown as DocumentCallbacks,
     ragQuery: service, settings: { enter: async (done: () => void) => done() } as RuntimeSettings,
@@ -33,6 +33,22 @@ async function fixture() {
 }
 
 describe('Server internal service contract with explicit business substitutes', () => {
+  it('requires trusted headers and a bounded integer window for asset activity', async () => {
+    const { app, headers } = await fixture();
+    const url = '/internal/v1/content-assets/activity';
+    const post = (payload: object, auth: Record<string, string> = headers) =>
+      app.inject({ method: 'POST', url, payload, headers: auth });
+    expect((await post({ days: 1 }, {})).statusCode).toBe(401);
+    for (const payload of [{}, { days: 0 }, { days: 63 }, { days: 1.1 }, { days: '7' },
+      { days: 1, offsetDays: -1 }, { days: 62, offsetDays: 1 }, { days: 1, userId: randomUUID() },
+      { days: 1, code: 'return 0' }, { days: 1, offsetDays: null }]) {
+      expect((await post(payload)).statusCode).toBe(400);
+    }
+    expect((await post({ days: 1 }, { ...headers, 'x-huahuo-chat-run-id': randomUUID() })).statusCode).toBe(401);
+    expect(app.hasRoute({ method: 'POST', url: '/api/v1/content-assets/activity' })).toBe(false);
+    expect(JSON.stringify(app.swagger())).not.toContain('/content-assets/activity');
+  });
+
   it('registers the business modules under one prefix and keeps their routes out of public OpenAPI', async () => {
     const { app } = await fixture();
     await app.ready();

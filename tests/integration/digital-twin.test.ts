@@ -69,6 +69,9 @@ it.each(['cancel','delete'] as const)('checks the committed %s before persisting
   const f=await claimedTurn(), input={...position,sourceThreadId:f.thread};
   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[f.session]);
   expect((await post(f.capability,'save',input)).statusCode).toBe(200);
+  const activity = () => app.inject({method:'POST',url:'/internal/v1/content-assets/activity',
+    headers:f.capability,payload:{days:7}});
+  expect((await activity()).statusCode).toBe(200);
   const blocker=await root.connect();
   let pending:ReturnType<typeof post>|undefined;
   try {
@@ -79,6 +82,7 @@ it.each(['cancel','delete'] as const)('checks the committed %s before persisting
     await waitForLock(stop==='cancel'?'SELECT id FROM tasks':'FOR SHARE OF u,c');
     await blocker.query('COMMIT');
     expect((await pending).statusCode).toBe(401);
+    expect((await activity()).statusCode).toBe(401);
     const {rows:[row]}=await blocker.query('SELECT deep_positioning_markdown,deep_positioning_version FROM user_digital_twins WHERE user_id=$1',[f.owner]);
     expect(row).toEqual({deep_positioning_markdown:input.markdown,deep_positioning_version:1});
     const record=await app.inject({method:'POST',url:'/internal/v1/chat/conversations/record',headers:f.capability,

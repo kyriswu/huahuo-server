@@ -1,4 +1,6 @@
 import { Type, type Static } from '@sinclair/typebox';
+import { Value } from '@sinclair/typebox/value';
+import { activityWindow, type ActivityWindow } from './activity.js';
 import type { FastifyInstance } from 'fastify';
 import { success } from '../../contracts/envelope.js';
 import { Id, Strict } from '../identity/schemas.js';
@@ -11,7 +13,20 @@ import { withRequestCancellation } from '../../http/request-cancellation.js';
 
 const chatAssetBody = Type.Object({ contentAssetId: Id, ...FileReadProperties }, Strict);
 
-export function registerInternalContentAssetRoutes(app: FastifyInstance, assets: Pick<ContentAssetService, 'readForChat' | 'queryMessageAssets'>, images: Pick<AssetTemplateImages, 'resolve'>) {
+export function registerInternalContentAssetRoutes(app: FastifyInstance, assets: Pick<ContentAssetService, 'readForChat' | 'queryMessageAssets' | 'assetActivity'>, images: Pick<AssetTemplateImages, 'resolve'>) {
+  app.post<{ Body: ActivityWindow }>('/content-assets/activity', {
+    config: { internalApi: { auth: 'trusted-scope', chatExecution: true } },
+    schema: { body: activityWindow, querystring: Type.Object({}, Strict) },
+    preValidation: async request => {
+      if (!Value.Check(activityWindow, request.body) || request.body.days + (request.body.offsetDays ?? 0) > 62)
+        throw new DomainError(400, 'ASSET_ACTIVITY_WINDOW_INVALID');
+    },
+  }, async (request, reply) => {
+    const scope = request.authScope;
+    if (!scope) throw new DomainError(401, 'UNAUTHORIZED');
+    return withRequestCancellation(reply, async signal =>
+      success(await assets.assetActivity(scope, request.body, signal), request.id));
+  });
   app.post<{ Body: MessageAssetsQuery }>('/chat/message-assets/query', {
     config: { internalApi: { auth: 'trusted-scope' } },
     schema: { body: MessageAssetsQuery, querystring: Type.Object({}, Strict) },

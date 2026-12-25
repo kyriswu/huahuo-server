@@ -22,6 +22,7 @@ import { assetSources, type AssetSource, type SourceFor } from '../../contracts/
 import { chatSourceId, chatSourcePrefix, type ChatSource, type MessageAssetsQuery } from './chat-source.js';
 import { verifyHuoxReply } from '../chat/agent.js';
 import { assetKindForCreate } from './asset-source-kind.js';
+import { readAssetActivity, type ActivityWindow } from './activity.js';
 import { assetSourceReferenceKind } from '../../contracts/asset-source-kind.js';
 import type { AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
@@ -274,6 +275,10 @@ export class ContentAssetService {
   return toFolderDto(folder, String(cursor?.next_cursor ?? 0));
  }
  async getFolder(scope:Scope,id:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);const f=await tx.query('SELECT 1 FROM asset_folders WHERE folder_id=$1 AND user_id=$2',[id,scope.userId]);if(!f.rowCount)throw new DomainError(404,'FOLDER_NOT_FOUND');return this.folderDto(tx,id);});}
+ assetActivity(scope: Scope, input: ActivityWindow, signal: AbortSignal) {
+  return readAssetActivity(this.pool, scope, input, signal);
+ }
+
  async listFolders(scope: Scope) {
   return transaction(this.pool, async tx => {
    await assertScope(tx, scope);
