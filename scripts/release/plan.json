@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261225-featured-domains",
-  "baseRevision": "67f1fe2e8da72a6a37cb3cdda8330995a98d4bab",
+  "id": "20261225-h5-cost-editor",
+  "baseRevision": "023da9c7b96e05691851ec2bc3252c0fc0e2d9fd",
   "services": [
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用 system_tags.display 存储 featured，存量未配置按 false 返回，省略更新字段时保持原值。无迁移或回填。"
+      "reason": "仅更新 H5 独立成本页及公开汇总。单价改动、核对状态和备注留在浏览器，无业务数据库读写。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 为标签树、领域页和领域文章列表增加 display.featured 字段。Admin 支持独立设置及清除精选标志。关注、匹配、打标与采集规则不变。保留现有 Worker、Scheduler、H5 和 Web。",
-    "steps": "依次滚动 API、Admin。确认服务就绪、认证冒烟和公网入口通过。待后台全量就绪后开始维护精选。无需新增配置或手动数据处理。",
-    "recovery": "部分更新失败时暂停精选编辑，保留已有 JSON 字段。旧版忽略未知展示字段，按实际回执修复受影响服务后复验。"
+    "impact": "仅 /costs 静态页面和对应资源变化。保留原有路径、锚点和本机核对数据。首页、会员演示和 App 内页面不加载本次资源。无 API、后台、定时任务、消息队列或独立 Web 变更。",
+    "steps": "通过标准测试发布流程只滚动 H5。核对就绪、首页、会员页、成本页直达与刷新，验证单价联动、实测原值、恢复默认与导出。",
+    "recovery": "如该入口或既有页面异常，按实际 H5 回执恢复上一成功镜像，复查就绪、首页与演示入口。旧版忽略新增试算存储，无服务端数据恢复和补跑。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }
