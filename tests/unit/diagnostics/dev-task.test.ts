@@ -20,7 +20,8 @@ const env = { HARNESS_DEV_SIGNING_KEY: 's'.repeat(32), DIAGNOSTICS_DEV_ORIGIN: '
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 it('requires a separate key and a test Feishu identity', () => {
-  expect(devTarget(settings, scope, env)).toBeDefined();
+  expect(devTarget(settings, scope, env)?.serviceOrigin).toBe(env.DIAGNOSTICS_DEV_ORIGIN);
+  expect(devTarget(settings, scope, { ...env, DIAGNOSTICS_DEV_SERVICE_ORIGIN: 'http://other.example' })).toBeUndefined();
   expect(devTarget(settings, { ...scope, feishuSubject: undefined }, env)).toBeUndefined();
   expect(devTarget({ ...settings, environment: 'production' }, scope, env)).toBeUndefined();
   expect(devTarget(settings, scope, { ...env, HARNESS_DEV_SIGNING_KEY: settings.signingKey })).toBeUndefined();
@@ -42,7 +43,8 @@ it('exports only bounded redacted excerpts and stable evidence references', () =
 
 it('signs the exact JSON body and constructs the link from the configured origin', async () => {
   const taskId = randomUUID();
-  const target = devTarget(settings, scope, env)!;
+  const service = 'http://huahuo-harness.ns-applications.svc.cluster.local:4111';
+  const target = devTarget(settings, scope, { ...env, DIAGNOSTICS_DEV_SERVICE_ORIGIN: service })!;
   const payload = taskForTurn(target.owner, randomUUID(), { id: randomUUID(), question: '同步', answer: '已定位' }, []);
   const request = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
     .mockResolvedValue(Response.json({ taskId, url: 'https://other.example' }));
@@ -54,7 +56,7 @@ it('signs the exact JSON body and constructs the link from the configured origin
   const digest = createHash('sha256').update(String(init.body)).digest('hex');
   const signed = ['POST', path, headers.get('x-dev-timestamp'), digest].join('\n');
   expect(headers.get('x-dev-signature')).toBe(createHmac('sha256', target.key).update(signed).digest('hex'));
-  expect(url).toBe(target.origin + path);
+  expect(url).toBe(service + path);
   expect(result.url).toBe(target.origin + '/admin#dev/' + taskId);
   expect(init.redirect).toBe('error');
   request.mockResolvedValueOnce(Response.json({ taskId: 'invalid' }));

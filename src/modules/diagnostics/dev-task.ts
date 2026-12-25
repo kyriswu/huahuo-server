@@ -17,7 +17,9 @@ export function devTarget(settings: DiagnosticSettings | undefined, scope: Admin
   const origin = URL.parse(raw);
   if (!origin || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash
       || !(origin.protocol === 'https:' || (origin.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)))) return;
-  return { key, origin: origin.origin, owner: hash(scope.feishuSubject) };
+  const serviceOrigin = env.DIAGNOSTICS_DEV_SERVICE_ORIGIN;
+  if (serviceOrigin && serviceOrigin !== 'http://huahuo-harness.ns-applications.svc.cluster.local:4111') return;
+  return { key, origin: origin.origin, serviceOrigin: serviceOrigin || origin.origin, owner: hash(scope.feishuSubject) };
 }
 
 type Turn = ThreadView['turns'][number];
@@ -50,7 +52,7 @@ export async function sendDevTask(target: NonNullable<ReturnType<typeof devTarge
   const timestamp = String(Date.now());
   const signature = createHmac('sha256', target.key).update(['POST', path, timestamp, hash(body)].join('\n')).digest('hex');
   try {
-    const response = await fetch(target.origin + path, {
+    const response = await fetch(target.serviceOrigin + path, {
       method: 'POST', body, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), redirect: 'error',
       headers: { 'Content-Type': 'application/json', 'x-dev-timestamp': timestamp, 'x-dev-signature': signature },
     });

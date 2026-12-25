@@ -26,6 +26,15 @@
         "hasDefault": true
       },
       {
+        "key": "DIAGNOSTICS_DEV_SERVICE_ORIGIN",
+        "operation": "add",
+        "roles": [
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
         "key": "HARNESS_DEV_SIGNING_KEY",
         "operation": "add",
         "roles": [
@@ -36,7 +45,8 @@
       }
     ],
     "reviewedFiles": [
-      "src/modules/diagnostics/dev-task.ts"
+      "src/modules/diagnostics/dev-task.ts",
+      "deploy/k8s/config/admin.env.example"
     ]
   },
   "dependencies": [],
@@ -53,7 +63,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "仅更新 Admin 的排障回答操作、权限复核和签名转交接口。API、Worker、Scheduler、H5 和 Web 沿用当前版本。",
-    "steps": "复用现有配置，核对 Admin 就绪及认证冒烟。缺少研发配置时保持入口关闭。测试环境启用前先核对 Harness 任务接口和独立签名密钥，再用测试会话核验创建、去重、审批及模拟报告。",
+    "steps": "复用测试 Admin 配置，核对 Admin 就绪及认证冒烟。内网转交使用指定的 Harness Service，浏览器链接使用后台 HTTPS 地址。缺少研发配置时保持入口关闭。测试环境启用前先核对 Harness 任务接口和独立签名密钥，再用测试会话核验创建、去重、审批及模拟报告。",
     "recovery": "关闭研发转交配置，复验原有诊断会话。需要回退时恢复前一 Admin 镜像，已创建的任务由 Harness 保留。"
   },
   "smoke": "authenticated"

@@ -22,6 +22,7 @@ Admin 校验登记记录、当前账号权限、设备日期和 OSS 对象版本
 | DIAGNOSTICS_DATABASE_URL | 专用 PostgreSQL 登录 DSN，数据库目标与本环境业务库一致 |
 | DIAGNOSTICS_HARNESS_ORIGIN | 测试 ACK 内网 Harness 诊断 Service |
 | DIAGNOSTICS_DEV_ORIGIN | 可选，测试 Harness 管理后台的 HTTPS 源地址，本机可用回环 HTTP |
+| DIAGNOSTICS_DEV_SERVICE_ORIGIN | 可选，测试 ACK 内部转交地址，仅允许 `http://huahuo-harness.ns-applications.svc.cluster.local:4111`。浏览器链接仍使用管理后台地址。 |
 | HARNESS_DEV_SIGNING_KEY | 可选，研发任务专用密钥，32 至 256 个非空白字符，与诊断密钥分开 |
 | DIAGNOSTICS_SIGNING_KEY | 此环境的独立签名密钥 |
 | DIAGNOSTICS_LOKI_ORIGIN | 本环境可访问的 Loki 内网查询地址 |
