@@ -1,46 +1,22 @@
 {
   "version": 1,
-  "id": "20261224-world-asr",
-  "baseRevision": "06cda1897c48a318251382fa4d01b82933927bae",
+  "id": "20261225-h5-product-home",
+  "baseRevision": "3675d896e63a79ee6571963d4cb5ea901305bf4a",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0089_world_asr.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261224-world-asr/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/world-schema.test.ts",
-      "caseName": "world ingestion tables and runtime grants preserves legacy discovery and lease writes across audio handoff"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新增分 P 明细和可空来源字段，旧任务沿用用户调度规则，无需回填。"
+      "reason": "仅在 H5 增加静态产品官网和前端路由。沿用现有页面回退，无数据库读写、迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {
-        "key": "WORLD_ASR_MAX_WAIT_MS",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      "compose.yaml",
-      "src/config/config.ts",
-      "src/config/funasr.ts"
-    ]
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -54,10 +30,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "公共音频由统一 ASR 池派发，API 接收回调，Scheduler 负责入库补偿。",
-    "steps": "核对 0089 账本和校验和，已执行时只同步权限。按测试库共享登录及迁移角色继承关系验收，拒绝管理账号和 PUBLIC 的直接授权。暂停远程采集，待原采集租约结束后更新 API、Scheduler 和全部 Worker。确认共享 OSS 和 GPU 池配置后恢复采集。",
-    "recovery": "暂停新增采集，保留新版本处理在途回调和入库，待公共转写清空后恢复旧镜像。"
+    "mode": "automatic",
+    "impact": "仅 H5 需要加载新的 /home 页面及同源静态资源。根路径、协议、帮助及图谱保留原入口。API、管理后台、异步任务、调度和独立 Web 的代码、接口、依赖及配置均不变。",
+    "steps": "只滚动测试服 H5。检查就绪状态、根页和同源脚本，再分别在电脑和手机宽度直达及刷新 /home、/home/，验证标题、图片、下载与客服入口，回归协议、帮助和图谱。",
+    "recovery": "如官网白屏、资源异常或原入口受影响，按标准流程仅恢复 H5 上一个已验收镜像，复核就绪状态、根页与原有页面。无需恢复数据或配置。"
   },
   "smoke": "health"
 }
