@@ -4,7 +4,7 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import type { AdminRouteGuard } from '../admin/routes.js';
 import { Envelope, Id, Nullable, Strict, Text } from '../identity/schemas.js';
 import type { SystemTags } from './service.js';
-import { Display, BackgroundChange } from './contracts.js';
+import { Display, BackgroundChange, FontColor } from './contracts.js';
 import { registerTagFiles } from './backgrounds.js';
 import { maxTagImportRows } from './plan.js';
 
@@ -14,7 +14,7 @@ const Tag = Type.Object({
   sortOrder: Type.Integer(), enabled: Type.Boolean(),
 });
 const Manual = Type.Object({
-  background: BackgroundChange,
+  fontColor: FontColor, background: BackgroundChange,
   parentId: Type.Optional(Id), name: Text(80), description: Type.Optional(Type.String({maxLength: 500})),
   code: Type.Optional(Type.String({pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'})),
   sortOrder: Type.Optional(Type.Integer({minimum: 0, maximum: 2147483647})),
@@ -36,7 +36,7 @@ const Planned = Type.Object({
 });
 const Target = Type.Object({id: Id}, Strict);
 const Change = Type.Object({
-  background: BackgroundChange,
+  fontColor: FontColor, background: BackgroundChange,
   revision: Revision, name: Text(80), description: Type.String({maxLength: 500}), enabled: Type.Boolean(),
   sortOrder: Type.Integer({minimum: 0, maximum: 2147483647}),
 }, Strict);

@@ -9,7 +9,8 @@ describe('HTTP routes and response envelope (no Dart runtime)',()=>{
   try {
    await app.ready();
    const paths=app.swagger().paths ?? {};
-   for(const [path,method] of [['tags','get'],['follows/{tagId}','put'],['follows/{tagId}','delete'],
+   for(const [path,method] of [['domains','get'],['domains/{tagId}/articles','get'],
+     ['domains/{tagId}/articles/{articleId}','get'],['tags','get'],['follows/{tagId}','put'],['follows/{tagId}','delete'],
      ['feed','get'],['articles/{articleId}','get']] as const) {
     const operation=paths['/api/v1/news/'+path]?.[method];
     expect(operation?.security).toEqual([{bearerAuth:[]}]);

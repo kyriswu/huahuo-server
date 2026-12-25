@@ -1,10 +1,10 @@
-## P11 系统标签背景图
+## P11 系统标签图片与字体颜色
 
-只读核对 App 535fcb2，lib/features/home/presentation/cd_home_recommendations.dart 仍使用 cdRecommendationSamples。未发现对资讯标签树或背景图路由的调用。未修改 App。[维护与验证](acceptance/system-tags.md#大小背景图)
+按用户提供的领域标签及外部世界截图补充独立图标和字体颜色。未改 App，未做客户端联调。[维护与验证](acceptance/system-tags.md#大小背景图)
 
-## P11 三级标签关注和两日资讯推荐
+## P11 二级主题关注和两日资讯推荐
 
-只读核对 App `535fcb2`，工作区干净。`lib/features/home/presentation/cd_home_recommendations.dart` 使用 `cdRecommendationSamples`。同功能的 `data/cd_recommendation.dart` 和 `data/cd_recommendation_samples.dart` 仍为样例模型和数据。三份文件 SHA-256 前 16 位依次为 `016e9177f7dc911c`、`f3e91b03a0a3dc14`、`b109eb08ab0bc2fb`。未改 App，尚未联调。[接口与验证](acceptance/news-feed.md)
+领域页按用户提供的「领域标签」和「旅行探索」截图设计，未接入 App。只读核对 App `535fcb2`，工作区干净。`lib/features/home/presentation/cd_home_recommendations.dart` 使用 `cdRecommendationSamples`。同功能的 `data/cd_recommendation.dart` 和 `data/cd_recommendation_samples.dart` 仍为样例模型和数据。三份文件 SHA-256 前 16 位依次为 `016e9177f7dc911c`、`f3e91b03a0a3dc14`、`b109eb08ab0bc2fb`。未改 App，尚未联调。[接口与验证](acceptance/news-feed.md)
 
 ## P11 外部世界采集 P0
 

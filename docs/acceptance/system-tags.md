@@ -4,12 +4,13 @@
 
 ## 大小背景图
 
-一级、二级、三级均可独立配置，两张图都选填，不自动继承。点「手动添加」或「编辑」后选择本地文件，支持 JPG、PNG、WebP。小图上限 2 MiB，大图上限 5 MiB。可预览、替换、移除或恢复原图。取消弹窗不会上传。保存前浏览器检查能否解码，服务端独立检查文件大小、Base64、扩展名和格式特征。
+一级、二级、三级均可独立配置，图标、背景图和字体颜色都选填，不自动继承。点「手动添加」或「编辑」后选择本地文件，支持 JPG、PNG、WebP。图标上限 256 KiB，小图上限 2 MiB，大图上限 5 MiB。可预览、替换、移除或恢复原图。取消弹窗不会上传。保存前浏览器检查能否解码，服务端独立检查文件大小、Base64、扩展名和格式特征。
 
-- 管理端 `POST /admin/api/v1/system-tags` 及 `PUT /admin/api/v1/system-tags/{id}` 可附带 `background`。其中 `small`、`large` 各自可取 `{filename,fileBase64}`，文件内容为不带前缀的 Base64。省略表示保留该图，显式传 `null` 表示移除。两条路由请求体上限 10 MiB。普通编辑、启停和 Excel 跳过已有行均保留图片。后台列表的 `display.background` 为管理员会话可读的相对路径，停用后仍可预览。
-- [0091](../../migrations/0091_system_tag_display.sql) 授予 Admin 更新、API 读取 `system_tags.display` 的列权限。沿用 JSONB 空对象默认值，只存 `background.small` 和 `background.large` 的相对对象键，保留其他展示属性。每次上传生成新的 `system-tags/{tagId}/{size}/{uuid}.{ext}`，不存文件内容或签名。图片不进入采集配置版本、打标条件或推荐匹配。
-- 先检查超级管理员身份，再向私有 OSS 写入新对象。入库时锁定标签字典，复核会话及编辑版本，一次提交两张图片的变更。冲突或失败后先确认数据库没有引用新对象，再尝试清理。替换、移除或删除仅在提交后尝试清理旧对象。清理失败或进程异常退出可能留下无引用对象，公开读图接口不会返回这些对象。
-- 保持 Admin 与 API 的 OSS 桶及前缀一致。上线前验证 Admin 可写、读、删，API 可读。确认实际对象前缀没有自动过期或转入不可即时读的归档策略，`APP_PUBLIC_BASE_URL` 为可长期访问的公开域名。发布后实测从后台保存两张图，匿名读取[标签树中的地址](news-feed.md#标签图片)，替换一张后核对另一张地址不变。无需公开桶或新增环境变量。
+- 字体颜色支持 12 个预设色块、系统取色器和手动输入。管理端请求顶层 `fontColor` 接受 `#RRGGBB`，保存时统一大写。省略保留原值，恢复默认发送 null。读取时返回 `display.fontColor` 和 `display.icon`，未配置项为 null。
+- 管理端 `POST /admin/api/v1/system-tags` 及 `PUT /admin/api/v1/system-tags/{id}` 可附带 `background`。其中 `icon`、`small`、`large` 各自可取 `{filename,fileBase64}`，文件内容为不带前缀的 Base64。省略表示保留该图，显式传 `null` 表示移除。两条路由请求体上限 10 MiB。普通编辑、启停和 Excel 跳过已有行均保留图片。后台列表的 `display.background` 为管理员会话可读的相对路径，停用后仍可预览。
+- [0091](../../migrations/0091_system_tag_display.sql) 授予 Admin 更新、API 读取 `system_tags.display` 的列权限。沿用 JSONB 空对象默认值，存储 `fontColor` 和 `icon`、`background.small`、`background.large` 的相对对象键，保留其他展示属性。每次上传生成新的 `system-tags/{tagId}/{size}/{uuid}.{ext}`，不存文件内容或签名。图片不进入采集配置版本、打标条件或推荐匹配。
+- 先检查超级管理员身份，再向私有 OSS 写入新对象。入库时锁定标签字典，复核会话及编辑版本，一次提交所有图片和字体颜色的变更。冲突或失败后先确认数据库没有引用新对象，再尝试清理。替换、移除或删除仅在提交后尝试清理旧对象。清理失败或进程异常退出可能留下无引用对象，公开读图接口不会返回这些对象。
+- 保持 Admin 与 API 的 OSS 桶及前缀一致。上线前验证 Admin 可写、读、删，API 可读。确认实际对象前缀没有自动过期或转入不可即时读的归档策略，`APP_PUBLIC_BASE_URL` 为可长期访问的公开域名。发布后实测从后台保存图标和两张背景图，匿名读取[标签树中的地址](news-feed.md#标签图片)，替换一张后核对另一张地址不变。无需公开桶或新增环境变量。
 
 ### 本地验证
 

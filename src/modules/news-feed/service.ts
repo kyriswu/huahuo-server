@@ -38,13 +38,14 @@ export class NewsFeed {
   constructor(private readonly pool: pg.Pool, private readonly reader: WorldReader | undefined,
     private readonly secret: string) {}
 
-  async list(scope: Scope, limit: number, cursor?: string) {
-    const key = 'news-feed:' + scope.userId + ':' + this.secret;
+  async list(scope: Scope, limit: number, cursor?: string, topicId?:string) {
+    const prefix = topicId===undefined ? 'news-feed:' : 'news-domain:'+topicId+':';
+    const key = prefix + scope.userId + ':' + this.secret;
     const before = cursor === undefined ? undefined : pagePosition(cursor,key);
     // One head plus one withdrawal marker per article, up to 64 directory keys per call.
     const batch = 32;
     const budget = Math.max(batch,limit*3);
-    const {rows,hasFollows} = await candidates(this.pool,scope,budget+1,before);
+    const {rows,hasFollows} = await candidates(this.pool,scope,budget+1,before,topicId);
     const signal = AbortSignal.timeout(4000);
     const items: NonNullable<ReturnType<typeof card>>[] = [];
     let last: Position | undefined;
@@ -55,7 +56,7 @@ export class NewsFeed {
       const slice = rows.slice(start,Math.min(start+batch,budget));
       const heads = await readIndex(this.reader, store => visibleHeads(store,slice.map(row=>Number(row.id)),signal));
       if (!heads.size) continue;
-      const matches = await currentMatches(this.pool,scope,[...heads.keys()].map(String));
+      const matches = await currentMatches(this.pool,scope,[...heads.keys()].map(String),topicId);
       for (const row of slice) {
         const head = heads.get(Number(row.id));
         const match = matches.get(row.id);
@@ -70,15 +71,15 @@ export class NewsFeed {
     return page(rows.length > budget ? rows[budget-1] : undefined);
   }
 
-  async article(scope: Scope, articleId: string) {
+  async article(scope: Scope, articleId: string, topicId?:string) {
     const missing = () => new DomainError(404,'NEWS_ARTICLE_NOT_FOUND');
     if (Number(articleId)>maxArticleId) throw new DomainError(400,'NEWS_ARTICLE_INVALID');
-    const candidate = (await currentMatches(this.pool,scope,[articleId])).get(articleId);
+    const candidate = (await currentMatches(this.pool,scope,[articleId],topicId)).get(articleId);
     if (!candidate) throw missing();
     const article = await readIndex(this.reader, store =>
       readWorldArticle(store,Number(articleId),AbortSignal.timeout(5000),platforms,candidate.hash));
     if (!article) throw missing();
-    const match = (await currentMatches(this.pool,scope,[articleId])).get(articleId);
+    const match = (await currentMatches(this.pool,scope,[articleId],topicId)).get(articleId);
     const item = match && card(article.head,match);
     if (!item) throw missing();
     return {...item, parts:article.parts};
