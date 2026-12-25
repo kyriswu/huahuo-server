@@ -1,26 +1,16 @@
 {
   "version": 1,
-  "id": "20261225-news-feed",
-  "baseRevision": "83ef9c21cdb2a9697f6ba406bb33b94e565810c0",
+  "id": "20261225-h5-product-filings",
+  "baseRevision": "9638528b5a888f013547b9ce3c616f641d7777b2",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0090_news_tag_follows.sql",
-      "0091_system_tag_display.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261225-news-feed/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/world-schema.test.ts",
-      "caseName": "world ingestion tables and runtime grants preserves legacy discovery and lease writes across audio handoff"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "建立关注关系及索引，已有文章按首次采集时间查询。背景图复用 system_tags.display，仅增列权限。无需回填。"
+      "reason": "仅更新产品官网页脚静态内容、备案图标和样式，无数据库读写、迁移或回填。"
     }
   },
   "configuration": {
@@ -40,10 +30,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "API 增加三级关注、近两个北京时间自然日的推荐流、详情及三级标签图片读取。Admin 支持图片维护及标签删除保护。0090、0091 仅增表、视图、普通索引及列授权。旧版仍可读写，任务与配置不变。保留已验收的 H5、Web。",
-    "steps": "已核对部署回执、各服务镜像和 0089 账本。测试采集表约 320 KiB，检查时无写锁，索引在迁移锁和 SQL 超时内执行。Manticore 目录与原文读取通过，Admin 与 API 的 OSS 桶、前缀一致，公开域名已核对。依次迁移并验证授权，滚动 Worker、Scheduler、API、Admin。新版 Admin 就绪前不删除系统标签，全部就绪后验收推荐及读图。应用身份不能读取桶生命周期，首次使用长期图片前由存储管理侧核实 system-tags/ 不自动到期或归档。",
-    "recovery": "锁超时则保留已提交迁移并按账本重试。部分滚动失败时保留关注表和图片键，避免旧 Admin 删除已关注标签，优先向前修复。旧客户端保持兼容，图片未配置时返回空值。"
+    "mode": "automatic",
+    "impact": "只更新 H5 根页的 ICP 和公安备案链接、图标及窄屏排版。接口、后台、异步任务、调度、独立 Web 和入口域名均无变化。",
+    "steps": "只滚动测试服 H5。核对就绪状态，桌面和手机宽度直达并刷新根页，滚动至页脚检查两项备案号、链接和图标，复查原有 H5 入口。",
+    "recovery": "页脚或首页异常时按标准流程仅恢复上一版已验收的 H5 镜像，复查根页和就绪状态，无需恢复数据或配置。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }
