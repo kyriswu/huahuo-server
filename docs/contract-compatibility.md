@@ -1,3 +1,7 @@
+## P11 领域精选
+
+标签树、领域页及领域文章列表的 display 均增加布尔值 featured，默认 false。Apifox 三个既有条目已更新并回读，16 个响应示例通过校验。[精选领域](acceptance/news-feed.md#精选领域)
+
 ## P11 系统标签图片与字体颜色
 
 标签树、领域页、领域文章列表新增 `display.icon` 和 `display.fontColor`。公开读图路径的 size 增加 icon。Apifox 花火AI 主分支四个既有条目均已同步并回读。[维护与验证](acceptance/system-tags.md#大小背景图)

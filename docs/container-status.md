@@ -1,3 +1,7 @@
+## P11 领域精选
+
+仅 Admin 和 API 读取或编辑精选标记，复用已有 JSONB 字段，无迁移。本次尚未部署。[精选领域](acceptance/news-feed.md#精选领域)
+
 ## P11 系统标签图片与字体颜色
 
 本次改动涉及 Admin 的表单和上传、API 的展示字段和读图。复用现有 0091 授权，无新增数据库迁移。[维护与验证](acceptance/system-tags.md#大小背景图)

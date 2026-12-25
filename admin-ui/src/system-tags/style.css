@@ -57,3 +57,4 @@
 .tag-palette button:focus-visible { outline: 3px solid #1677ff; }
 .tag-palette button:disabled { cursor: wait; }
 .tag-form input[type="color"] { width: 36px; height: 32px; cursor: pointer; border: 1px solid var(--control-line); border-radius: 6px; }
+.tag-featured { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; color: #92400e; background: #fef3c7; }

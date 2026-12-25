@@ -102,7 +102,7 @@ describe.skipIf(!url)('personal news feed', () => {
     const root = (await get('/tags')).json().data.items.find((row:{id:string})=>row.id===category);
     const sports = root.children.find((row:{id:string})=>row.id===topic);
     expect(sports).toMatchObject({followed:true,available:true});
-    expect(sports.children).toContainEqual({id:leaf,name:'网球',display:{icon:null,fontColor:null,background:{small:null,large:null}}});
+    expect(sports.children).toContainEqual({id:leaf,name:'网球',display:{featured:false,icon:null,fontColor:null,background:{small:null,large:null}}});
     expect(root.children).toContainEqual(expect.objectContaining({id:second,available:true,followed:false}));
   });
 
@@ -114,7 +114,7 @@ describe.skipIf(!url)('personal news feed', () => {
       await follow(topic,b);
       const read = async () => (await get('/domains',b)).json().data;
       const page = await read();
-      const mine = {id:topic,name:'运动',followed:true,available:true,display:{icon:null,fontColor:null,background:{small:null,large:null}}};
+      const mine = {id:topic,name:'运动',followed:true,available:true,display:{featured:false,icon:null,fontColor:null,background:{small:null,large:null}}};
       expect(page.myDomains).toEqual([mine]);
       const group = page.recommendedDomains.find((r:{id:string})=>r.id===category);
       expect(group.children).toHaveLength(4);
@@ -145,7 +145,7 @@ describe.skipIf(!url)('personal news feed', () => {
     expect((await get(path(empty),b)).json().data.items).toEqual([]);
     const first = (await get(url+'?limit=1',b)).json().data;
     const matchedTags = [{tagId:topic,name:'运动'}];
-    expect(first).toMatchObject({domain:{id:topic,name:'运动',followed:false,display:{icon:null,fontColor:null,background:{large:null,small:null}}},
+    expect(first).toMatchObject({domain:{id:topic,name:'运动',followed:false,display:{featured:false,icon:null,fontColor:null,background:{large:null,small:null}}},
       items:[{articleId:String(base+5),matchedTags}],hasMore:true});
     expect(first).not.toHaveProperty('hasFollows');
     const query = '?cursor='+first.nextCursor;
@@ -264,7 +264,7 @@ describe.skipIf(!url)('personal news feed', () => {
       expect((await get('/feed')).json().data.items).toEqual([]);
       expect((await get('/articles/'+(base+5))).statusCode).toBe(404);
       const tree = (await get('/tags')).json().data.items.find((row:{id:string})=>row.id===category);
-      expect(tree.children).toEqual([{id:second,name:'文艺',available:false,followed:true,children:[],display:{icon:null,fontColor:null,background:{small:null,large:null}}}]);
+      expect(tree.children).toEqual([{id:second,name:'文艺',available:false,followed:true,children:[],display:{featured:false,icon:null,fontColor:null,background:{small:null,large:null}}}]);
       expect((await follow(second,a,'DELETE')).statusCode).toBe(200);
     } finally {
       await db.query('UPDATE system_tags SET enabled=true WHERE id=$1',[category]);

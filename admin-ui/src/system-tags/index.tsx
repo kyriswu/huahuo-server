@@ -1,4 +1,4 @@
-import { Alert, Button, Dropdown, Empty, Form, Grid, Input, InputNumber, Modal, Select, Space, Table, type TableColumnsType } from 'antd';
+import { Alert, Button, Checkbox, Dropdown, Empty, Form, Grid, Input, InputNumber, Modal, Select, Space, Table, type TableColumnsType } from 'antd';
 import { useRef, useState } from 'react';
 import { maxTagImportRows, type SystemTag, type planImport } from '../../../src/modules/system-tags/plan';
 import type { TagWorkbook } from './workbook';
@@ -112,7 +112,7 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
       body: JSON.stringify(kind === 'delete' ? {revision} : {
         revision, enabled, name: values?.name ?? tag.name, description: values ? values.description ?? '' : tag.description ?? '',
-        sortOrder: values ? values.sortOrder ?? 0 : tag.sortOrder, background: values?.background, fontColor:values?.fontColor,
+        sortOrder: values ? values.sortOrder ?? 0 : tag.sortOrder, background: values?.background, featured:values?.featured, fontColor:values?.fontColor,
       }),
     });
     const verb = kind === 'delete' ? '删除' : kind === 'edit' ? '更新' : enabled ? '启用' : '停用';
@@ -136,8 +136,8 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
     closable={!busy} cancelButtonProps={{disabled: busy}} okButtonProps={{disabled: excel && (!count || !!preview?.errors)}}
     okText={excel ? (count ? `确认导入 ${count} 个标签` : '确认导入') : '保存标签'} cancelText="取消">
     {!excel ? <Form form={form} layout="vertical" disabled={busy} className="tag-form" requiredMark={false}
-      initialValues={tag ? {name:tag.name, description:tag.description ?? '', sortOrder:tag.sortOrder, code:tag.code,fontColor:tag.display.fontColor ?? undefined}
-        : {parentId: editor.kind === 'add' ? editor.parentId ?? '' : '', sortOrder: 0}}
+      initialValues={tag ? {name:tag.name, description:tag.description ?? '', sortOrder:tag.sortOrder, code:tag.code,featured:tag.display.featured ?? false,fontColor:tag.display.fontColor ?? undefined}
+        : {featured:false, parentId: editor.kind === 'add' ? editor.parentId ?? '' : '', sortOrder: 0}}
       onFinish={values => void run(async () => {
         const background = await imagePayload(selection);
         const fontColor = values.fontColor || null;
@@ -164,6 +164,9 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
         <Form.Item name="sortOrder" label="同级排序"><InputNumber min={0} max={2147483647} precision={0} /></Form.Item>
       </div>
       <Form.Item name="description" label="说明（选填）"><Input.TextArea rows={3} maxLength={500} placeholder="简述这个标签涵盖的内容" /></Form.Item>
+      <Form.Item name="featured" valuePropName="checked">
+        <Checkbox>设为精选</Checkbox>
+      </Form.Item>
       <Form.Item label="字体颜色（选填）">
         <div className="tag-palette" role="group" aria-label="预设字体颜色">
           {fontPalette.map(([label,hex]) => <button key={hex} type="button" disabled={busy}
@@ -280,6 +283,7 @@ export function SystemTagsPage(props: Props) {
       {tag.display?.fontColor && <span className="tag-color-dot" title={tag.display.fontColor} style={{backgroundColor:tag.display.fontColor}} />}
       {tag.display?.background.small && <img className="tag-thumbnail" src={tag.display.background.small} loading="lazy" alt="" />}
       {tag.parentId ? <span className="tag-child">{name}</span> : <strong>{name}</strong>}
+      {tag.display?.featured && <small className="tag-featured">精选</small>}
       {children.has(tag.id) && <small className="tag-n">{children.get(tag.id)?.length}</small>}
       {compact && <small className="tag-code">{tag.available ? '' : state(tag) + ' · '}{tag.code}</small>}
     </>},

@@ -1,3 +1,7 @@
+## P11 领域精选
+
+App 基线 535fcb2 只读核对。客户端可从 recommendedDomains 的 children 筛选 display.featured 为 true 的二级主题。未修改 App。[精选领域](acceptance/news-feed.md#精选领域)
+
 ## P11 系统标签图片与字体颜色
 
 按用户提供的领域标签及外部世界截图补充独立图标和字体颜色。未改 App，未做客户端联调。[维护与验证](acceptance/system-tags.md#大小背景图)

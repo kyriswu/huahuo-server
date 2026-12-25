@@ -38,6 +38,10 @@ App 主动拉取。用户按账号关注二级主题。文章仍只打三级标�
 
 Apifox 花火AI 主分支已更新并回读[标签树](https://app.apifox.com/project/8965877/apis/api-551996883)、[关注](https://app.apifox.com/project/8965877/apis/api-551996912)、[取消关注](https://app.apifox.com/project/8965877/apis/api-551996913)、[推荐流](https://app.apifox.com/project/8965877/apis/api-551996916)、[详情](https://app.apifox.com/project/8965877/apis/api-551996917)。另新增并回读[领域标签页](https://app.apifox.com/project/8965877/apis/api-552006849)。另已创建并回读[领域文章列表](https://app.apifox.com/project/8965877/apis/api-552010188)及[领域文章详情](https://app.apifox.com/project/8965877/apis/api-552010189)。共 45 个响应示例通过服务端 Schema 校验。公开读图接口保持原样。
 
+## 精选领域
+
+从 `GET /api/v1/news/domains` 的 `data.recommendedDomains` 依次读取各分类的 `children`，筛选 `display.featured === true` 的二级主题。无需合并 `myDomains`，已关注的可用项仍在目录内。没有精选时结果为空，不自动改用热度排序。标签树和领域文章列表的 `domain` 也返回此标记。
+
 ## 标签图片
 
 `GET /api/v1/news/tags` 仍需登录。标签树、领域页和领域文章列表的 display 均含大小背景图、图标地址及字体颜色。颜色使用 `#RRGGBB`，各项未配置时为 null。图标路径中的 size 为 icon。下例为配置字体颜色和小图的三级节点。
@@ -47,6 +51,7 @@ Apifox 花火AI 主分支已更新并回读[标签树](https://app.apifox.com/pr
   "id": "75ed3cee-ebcf-4aad-b50d-b142c80580bb",
   "name": "网球",
   "display": {
+    "featured": false,
     "fontColor": "#2563EB",
     "icon": null,
     "background": {
