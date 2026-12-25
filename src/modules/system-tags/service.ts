@@ -30,17 +30,22 @@ function revision(existing: SystemTag[], rows: ImportRow[] = []) {
   return createHash('sha256').update(JSON.stringify([existing, rows.map(normalize)])).digest('hex');
 }
 
-async function insert(tx: pg.PoolClient, existing: SystemTag[], plan: Plan, scope: AdminScope, trace: string, action: string,
+async function insert(tx: pg.PoolClient, existing: StoredTag[], plan: Plan, scope: AdminScope, trace: string, action: string,
   manual?: {id: string; display: StoredDisplay}) {
   const parents = new Map(pathsFor(existing).filter(tag => tag.available && tag.path.length < 3)
     .map(tag => [JSON.stringify(tag.path), tag.id]));
+  const colors = new Map(existing.map(tag => [tag.id, tag.display.fontColor]));
   const records = plan.ordered.map(item => {
     const id = manual?.id ?? randomUUID();
     const path = tagPath(item);
     const parentId = path.length === 1 ? null : parents.get(JSON.stringify(path.slice(0, -1)));
     if (parentId === undefined) throw new DomainError(409, 'SYSTEM_TAG_PARENT_INVALID');
     if (path.length < 3) parents.set(JSON.stringify(path), id);
-    return {id, display: manual?.display ?? {}, parent_id: parentId, name: path.at(-1)!, code: item.code || 'tag_' + id.replaceAll('-', ''),
+    const display = {...manual?.display};
+    const inherited = parentId && colors.get(parentId);
+    if (!display.fontColor && inherited) display.fontColor = inherited;
+    colors.set(id, display.fontColor);
+    return {id, display, parent_id: parentId, name: path.at(-1)!, code: item.code || 'tag_' + id.replaceAll('-', ''),
       description: item.description || null, sort_order: Number(item.sortOrder)};
   });
   if (records.length) {
@@ -123,6 +128,7 @@ export class SystemTags {
       if (revision(tags) !== expected) throw new DomainError(409, 'SYSTEM_TAG_STALE');
       const before = tags.find(tag => tag.id === id);
       if (!before) throw new DomainError(404, 'SYSTEM_TAG_NOT_FOUND');
+      let colorUpdates = 0;
       let after: StoredTag | null = null;
       if (input) {
         const row = normalize({row: 1, category: input.name, description: input.description, sortOrder: String(input.sortOrder)});
@@ -131,6 +137,16 @@ export class SystemTags {
         if (JSON.stringify(before) === JSON.stringify(after)) return {changed: false};
         await tx.query(`UPDATE system_tags SET name=$2, description=$3, sort_order=$4, enabled=$5, display=$6::jsonb, updated_at=now()
           WHERE id=$1`, [id, after.name, after.description, after.sortOrder, after.enabled, JSON.stringify(after.display)]);
+        if (before.display.fontColor !== after.display.fontColor) {
+          // A tag tree has at most three levels. Include disabled descendants too.
+          const updated = await tx.query(`UPDATE system_tags SET
+            display = CASE WHEN $2::text IS NULL THEN display - 'fontColor'
+                           ELSE jsonb_set(display, '{fontColor}', to_jsonb($2::text)) END,
+            updated_at = now()
+            WHERE (parent_id = $1 OR parent_id IN (SELECT id FROM system_tags WHERE parent_id = $1))
+              AND display->>'fontColor' IS DISTINCT FROM $2::text`, [id, after.display.fontColor ?? null]);
+          colorUpdates = updated.rowCount ?? 0;
+        }
         // Invalidate the collection projection in the same transaction. Changes
         // to unrelated tags, descriptions and sort order do not affect discovery.
         if (before.enabled!==after.enabled || before.name!==after.name) {
@@ -151,7 +167,7 @@ export class SystemTags {
       }
       const action = !after ? 'delete' : after.enabled === before.enabled ? 'update' : after.enabled ? 'enable' : 'disable';
       await tx.query(`INSERT INTO admin_audit_events(id,admin_id,action,target_id,reason,trace_id)
-        VALUES ($1,$2,$3,$4,$5,$6)`, [randomUUID(), scope.adminId, 'system_tag.' + action, id, JSON.stringify({before, after}), trace]);
+        VALUES ($1,$2,$3,$4,$5,$6)`, [randomUUID(), scope.adminId, 'system_tag.' + action, id, JSON.stringify({before, after, colorUpdates}), trace]);
       afterCommit(tx, () => this.files.discard(id, before.display, after?.display ?? {}));
       return {changed: true};
     }, id, input?.background, expected);
