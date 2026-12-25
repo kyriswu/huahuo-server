@@ -28,6 +28,7 @@ interface Thread extends ThreadView {
 }
 const progress: Record<ReadCall['tool'], string> = {
   searchFile: '正在读附件…',
+  analyzeEvidence: '正在核对事件和计算结果…',
   searchCode: '正在查代码…',
   readCode: '正在读代码…',
   exploreCode: '正在核对代码关系…',
@@ -243,6 +244,7 @@ export class InvestigationThreads {
               codeGraph: true,
               webTools: true,
               ...(this.tools.runtime && { runtimeTools: true }),
+              ...(this.tools.model.evidence && state.sources.some(source => source.kind !== 'image') && { evidenceTools: true }),
               visualAnswer: true,
               question: turn.question,
               history: state.turns
