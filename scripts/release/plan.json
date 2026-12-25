@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261225-featured-domains",
-  "baseRevision": "67f1fe2e8da72a6a37cb3cdda8330995a98d4bab",
+  "id": "20261225-huox-asset-activity",
+  "baseRevision": "023da9c7b96e05691851ec2bc3252c0fc0e2d9fd",
   "services": [
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用 system_tags.display 存储 featured，存量未配置按 false 返回，省略更新字段时保持原值。无迁移或回填。"
+      "reason": "通过现有用户时区和资产创建时间只读聚合，无迁移或回填。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 为标签树、领域页和领域文章列表增加 display.featured 字段。Admin 支持独立设置及清除精选标志。关注、匹配、打标与采集规则不变。保留现有 Worker、Scheduler、H5 和 Web。",
-    "steps": "依次滚动 API、Admin。确认服务就绪、认证冒烟和公网入口通过。待后台全量就绪后开始维护精选。无需新增配置或手动数据处理。",
-    "recovery": "部分更新失败时暂停精选编辑，保留已有 JSON 字段。旧版忽略未知展示字段，按实际回执修复受影响服务后复验。"
+    "impact": "仅 API 注册 HuoX 个人资产统计内部接口。Admin、Worker、Scheduler 和 H5 无相关调用，继续使用现有版本。",
+    "steps": "先滚动 API，核对就绪状态、认证冒烟和公网入口。确认内部聚合结果后，再由 Agent 按账号启用统计功能。",
+    "recovery": "统计异常时关闭 Agent 统计开关，按成功回执恢复 API 镜像并复验。"
   },
   "smoke": "authenticated"
 }
