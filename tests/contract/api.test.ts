@@ -4,6 +4,20 @@ import { buildAdminServer } from '../../src/apps/admin.js';
 import { buildBase } from '../../src/apps/base.js';
 import { config, dependencies } from '../helpers.js';
 describe('HTTP routes and response envelope (no Dart runtime)',()=>{
+ it('publishes only authenticated pull endpoints for news, with no user ID in the request',async()=>{
+  const app=await buildApiServer({config:config(),dependencies:dependencies()});
+  try {
+   await app.ready();
+   const paths=app.swagger().paths ?? {};
+   for(const [path,method] of [['tags','get'],['follows/{tagId}','put'],['follows/{tagId}','delete'],
+     ['feed','get'],['articles/{articleId}','get']] as const) {
+    const operation=paths['/api/v1/news/'+path]?.[method];
+    expect(operation?.security).toEqual([{bearerAuth:[]}]);
+    expect(operation?.responses).toHaveProperty('401');
+    expect(operation?.parameters ?? []).not.toContainEqual(expect.objectContaining({name:'userId'}));
+   }
+  } finally {await app.close();}
+ });
  it('trusts only the adjacent proxy hop when explicitly configured',async()=>{
   for(const hops of [0,1]){
    const app=await buildBase({config:{...config(),httpTrustProxyHops:hops},dependencies:dependencies()});

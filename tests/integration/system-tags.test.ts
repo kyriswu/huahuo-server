@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Readable } from 'node:stream';
+import { buildApiServer } from '../../src/apps/api-server.js';
+import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/aliyun-oss.js';
+import type { BackgroundInput, TagDisplay } from '../../src/modules/system-tags/contracts.js';
+import { mockOssUploadConfig } from '../support/oss-upload.js';
+import { loadTestConfig } from '../sms-fixture.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
@@ -8,7 +14,7 @@ import { hashPassword } from '../../src/modules/identity/crypto.js';
 import type { SystemTag } from '../../src/modules/system-tags/plan.js';
 import type { Plan, Settings } from '../../src/modules/collection-config/plan.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
-import { testJwtEnv } from './jwt-fixture.js';
+import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 
 const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL;
 if (!migrationUrl || !/^huahuo_test_[a-z0-9_]+$/.test(new URL(migrationUrl).pathname.slice(1))) {
@@ -29,7 +35,7 @@ let app: FastifyInstance;
 
 beforeAll(async () => {
   await migrate(owner);
-  app = await buildAdminServer({config});
+  app = await buildAdminServer({config:mockOssUploadConfig(config)});
   const password = randomUUID();
   for (const [i,id] of admins.entries()) {
     const username = 'tags-'+id;
@@ -145,9 +151,9 @@ const save = (revision: string, plan: Plan, role = 0) => app.inject({
 });
 async function tagState() {
   const response = await app.inject({url: path, headers: headers[0]!});
-  return response.json().data as {revision: string; items: (SystemTag & {available: boolean; path: string[]})[]};
+  return response.json().data as {revision: string; items: (SystemTag & {display: TagDisplay; available: boolean; path: string[]})[]};
 }
-function change(tag: SystemTag, revision: string, patch: Partial<SystemTag> | null, role = 0) {
+function change(tag: SystemTag, revision: string, patch: (Partial<SystemTag> & {background?: BackgroundInput}) | null, role = 0) {
   const payload = patch ? {revision, name: tag.name, description: tag.description ?? '', sortOrder: tag.sortOrder,
     enabled: tag.enabled, ...patch} : {revision};
   return app.inject({method: patch ? 'PUT' : 'DELETE', url: path + '/' + tag.id, headers: headers[role]!, payload});
@@ -185,6 +191,20 @@ describe('external world configuration', () => {
     expect(resumed.items.find(t=>t.id===leaf.id)?.available).toBe(false);
     expect((await change(leaf,resumed.revision,{})).statusCode).toBe(200);
     expect((await change(leaf,(await tagState()).revision,{description:'更新说明'})).statusCode).toBe(200);
+  });
+
+  it('protects a followed third-level tag from deletion even without an article', async () => {
+    const {leaf,revision} = await setup();
+    const user = randomUUID();
+    await root.query('INSERT INTO users(id) VALUES($1)',[user]);
+    try {
+      await root.query('INSERT INTO news_tag_follows(user_id,tag_id) VALUES($1,$2)',[user,leaf.id]);
+      const result = await change(leaf,revision,null);
+      expect(result.statusCode).toBe(409);
+      expect(result.json().error.code).toBe('SYSTEM_TAG_IN_USE');
+    } finally {
+      await root.query('DELETE FROM news_tag_follows WHERE user_id=$1',[user]);
+    }
   });
 
   it('validates every platform, rejects unavailable or topics outside level two and enforces access checks', async () => {
@@ -322,5 +342,114 @@ describe('external world configuration', () => {
     expect(retained).toBe(add.statusCode===200);
     expect(after.plan.platforms[0]!.topics.some(t=>t.tagId===topic.id)).toBe(retained);
     if (retained) expect((await save(after.revision,current.plan)).statusCode).toBe(200);
+  });
+});
+
+describe('system tag backgrounds with private OSS test double', () => {
+  const png = {filename:'背景.PNG',fileBase64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='};
+  const objects = new Map<string,Buffer>();
+  const storage = AliyunOssStorageAdapter.prototype;
+  const store = async (key:string, bytes:Buffer) => { objects.set(key,bytes); };
+  const put = vi.spyOn(storage,'putBuffer');
+  const read = vi.spyOn(storage,'read');
+  let api: FastifyInstance;
+  let session: Record<string,string>;
+  beforeAll(async () => {
+    put.mockImplementation(store);
+    read.mockImplementation(async key => Readable.from([objects.get(key)!]));
+    vi.spyOn(storage,'remove').mockImplementation(async key => { objects.delete(key); });
+    const cfg = loadTestConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',
+      DATABASE_URL:process.env.TEST_DATABASE_API_URL,APP_TOKEN_SECRET:'app-test-'.repeat(8),
+      APP_PUBLIC_BASE_URL:'https://images.test',LOG_LEVEL:'silent'});
+    api = await buildApiServer({config:mockOssUploadConfig(cfg)});
+    session = fixtureScopeHeaders(await insertFixtureSession(root,await insertFixtureUser(root)));
+  });
+  afterAll(async () => { await api?.close(); vi.restoreAllMocks(); });
+
+  it('rejects unauthorized, invalid, oversized and partially failed uploads before changing the dictionary', async () => {
+    const name = prefix + '测试图片';
+    expect((await post('',{name,background:{small:png}},1)).statusCode).toBe(403);
+    expect((await post('',{name,background:{small:{...png,filename:'bad.jpg'}}})).statusCode).toBe(400);
+    expect((await post('',{name,background:{small:{...png,fileBase64:'PGh0bWw+'}}})).statusCode).toBe(400);
+    const truncated = Buffer.from(png.fileBase64,'base64').subarray(0,40).toString('base64');
+    expect((await post('',{name,background:{small:{...png,fileBase64:truncated}}})).statusCode).toBe(400);
+    expect((await post('',{name,background:{large:'https://invalid.test/'}})).statusCode).toBe(400);
+    expect((await post('',{name,background:{small:{...png,fileBase64:Buffer.alloc(2097153).toString('base64')}}})).statusCode).toBe(413);
+    expect(put).not.toHaveBeenCalled();
+    put.mockImplementationOnce(store).mockRejectedValueOnce(new Error('storage failure'));
+    expect((await post('',{name,background:{small:png,large:png}})).statusCode).toBe(503);
+    expect((await list()).find(t => t.name===name)).toBeUndefined();
+    expect(objects.size).toBe(0);
+  });
+
+  it('serves both sizes at all three levels without a signed URL and revalidates visibility, keys and revisions', async () => {
+    const ids: string[] = [];
+    for (const level of [1,2,3]) {
+      const name = prefix+'图片'+level;
+      expect((await post('',{name,parentId:ids.at(-1),background:{small:png,large:png}})).statusCode).toBe(200);
+      ids.push((await list()).find(t => t.name===name)!.id);
+    }
+    expect(objects.size).toBe(6);
+    const [category,,leafId] = ids;
+    const leaf = (await tagState()).items.find(t => t.id===leafId)!;
+    const preview = leaf.display.background.small!;
+    expect((await app.inject({url:preview})).statusCode).toBe(401);
+    expect((await app.inject({url:preview,headers:headers[1]!})).rawPayload.toString('base64')).toBe(png.fileBase64);
+    type Node = {id:string;display:TagDisplay;children:Node[]};
+    async function tree() {
+      const res = await api.inject({url:'/api/v1/news/tags',headers:session});
+      expect(res.statusCode).toBe(200);
+      const parent = (res.json().data.items as Node[]).find(t => t.id===category)!;
+      return [parent,parent.children[0]!,parent.children[0]!.children[0]!];
+    }
+    const get = (url:string, etag?:string) => api.inject({url:new URL(url).pathname,headers:etag ? {'if-none-match':etag} : {}});
+    const nodes = await tree();
+    for (const [index,node] of nodes.entries()) {
+      for (const size of ['small','large'] as const) {
+        const url = node.display.background[size]!;
+        expect(url).toMatch(new RegExp('^https://images[.]test/api/v1/public/system-tag-backgrounds/'+ids[index]+'/'+size+'/[a-f0-9-]+[.]png$'));
+        const res = await get(url);
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['content-type']).toBe('image/png');
+        expect(res.headers.location).toBeUndefined();
+        expect(res.rawPayload.toString('base64')).toBe(png.fileBase64);
+      }
+    }
+    const {small,large} = nodes[2]!.display.background;
+    const etag = (await get(small!)).headers.etag as string;
+    read.mockClear();
+    expect((await get(small!,etag)).statusCode).toBe(304);
+    expect((await get(small!.replace('/small/','/large/'))).statusCode).toBe(404);
+    expect((await get(small!.replace(leaf.id,category!))).statusCode).toBe(404);
+    expect(read).not.toHaveBeenCalled();
+    const parent = (await tagState()).items.find(t => t.id===category)!;
+    expect((await change(parent,(await tagState()).revision,{enabled:false})).statusCode).toBe(200);
+    expect((await get(small!,etag)).statusCode).toBe(404);
+    expect((await app.inject({url:preview,headers:headers[1]!})).statusCode).toBe(200);
+    expect((await change(parent,(await tagState()).revision,{enabled:true})).statusCode).toBe(200);
+    expect((await get(small!)).statusCode).toBe(200);
+    expect((await change(leaf,(await tagState()).revision,{description:'只改文字'})).statusCode).toBe(200);
+    expect((await tree())[2]!.display).toEqual(nodes[2]!.display);
+    await root.query(`UPDATE system_tags SET display=display||'{"color":"green"}'::jsonb WHERE id=$1`,[leaf.id]);
+    const state = await tagState();
+    const previous = state.items.find(t => t.id===leaf.id)!;
+    const cfg = (await settings()).revision;
+    const races = await Promise.all([1,2].map(() => change(previous,state.revision,{background:{small:png}})));
+    expect(races.map(r=>r.statusCode).sort()).toEqual([200,409]);
+    expect(objects.size).toBe(6);
+    expect((await settings()).revision).toBe(cfg);
+    const updated = (await tree())[2]!.display.background;
+    expect(updated.large).toBe(large);
+    expect(updated.small).not.toBe(small);
+    expect((await get(small!,etag)).statusCode).toBe(404);
+    expect((await get(updated.small!)).statusCode).toBe(200);
+    expect((await change(previous,(await tagState()).revision,{background:{large:null}})).statusCode).toBe(200);
+    expect((await get(large!)).statusCode).toBe(404);
+    expect((await tree())[2]!.display.background).toEqual({small:updated.small,large:null});
+    const {rows:[saved]} = await root.query('SELECT display FROM system_tags WHERE id=$1',[leaf.id]);
+    expect(saved.display).toEqual({color:'green',background:{small:'system-tags/'+leaf.id+'/small/'+updated.small!.split('/').at(-1)}});
+    expect((await change(leaf,(await tagState()).revision,null)).statusCode).toBe(200);
+    expect((await get(updated.small!)).statusCode).toBe(404);
+    expect(objects.size).toBe(4);
   });
 });

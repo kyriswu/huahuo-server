@@ -19,6 +19,7 @@ import { registerAppConfigAdminRoutes } from '../app-configs/routes.js';
 import type { AppConfigs } from '../app-configs/service.js';
 import { registerRedemptionCodeAdminRoutes } from '../membership-redemption/admin-routes.js';
 import { registerSystemTagAdminRoutes } from '../system-tags/admin-routes.js';
+import { TagBackgrounds } from '../system-tags/backgrounds.js';
 import { SystemTags } from '../system-tags/service.js';
 import { registerCollectionConfigRoutes } from '../collection-config/admin-routes.js';
 import { CollectionConfig } from '../collection-config/service.js';
@@ -71,7 +72,7 @@ export function registerAdminRoutes(
  registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
  registerDefaultAssetAdminRoutes(app,new DefaultAssetAdmin(tasks.pool),{auth,csrf,scope});
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
- registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool),{auth,csrf,scope});
+ registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool,new TagBackgrounds(tasks.pool,config.storageAliyunOss)),{auth,csrf,scope});
  registerCollectionConfigRoutes(app,new CollectionConfig(tasks.pool),{auth,csrf,scope});
  registerClientLogAdmin(app,tasks.pool,config,{auth,scope});
  registerDiagnosticRoutes(app,{auth,csrf,scope},config,configuration.diagnostics,configuration.threads);

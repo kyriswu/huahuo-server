@@ -65,9 +65,11 @@ export function matchesChunkMetadata(head:WorldArticle, hit:WorldChunk) {
 }
 
 async function readVisibleMaterial(store:WorldReader, articleId:number, signal?:AbortSignal,
-  allowed?:readonly string[], quote?:Pick<WorldCitation,'part'|'end'>) {
+  allowed?:readonly string[], quote?:Pick<WorldCitation,'part'|'end'>, expectedInputHash?:string) {
   const head = (await visibleHeads(store,[articleId],signal)).get(articleId);
   if (!head || (allowed && !allowed.includes(head.platform))) return;
+  if (expectedInputHash !== undefined &&
+      (head.material_state !== 'complete' || head.input_hash !== expectedInputHash)) return;
   const parts = manifest(head);
   // Keep whole-part verification even for a short quote. No other part is required.
   const selected = quote ? parts.filter(p=>p.part===quote.part && quote.end<=p.length_utf16) : parts;
@@ -79,8 +81,9 @@ async function readVisibleMaterial(store:WorldReader, articleId:number, signal?:
   return {head,parts:partsText.map(({info,text})=>({part:info.part,origin:info.origin,text}))};
 }
 
-export function readWorldArticle(store:WorldReader, articleId:number, signal?:AbortSignal, allowed?:readonly string[]) {
-  return readVisibleMaterial(store,articleId,signal,allowed);
+export function readWorldArticle(store:WorldReader, articleId:number, signal?:AbortSignal, allowed?:readonly string[],
+  expectedInputHash?:string) {
+  return readVisibleMaterial(store,articleId,signal,allowed,undefined,expectedInputHash);
 }
 
 export interface WorldCitation {
