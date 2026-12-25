@@ -8,7 +8,7 @@
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261225-news-domains/verify-db.sql",
     "dataChange": {
       "mode": "none",
       "reason": "复用 0090 关注表和 0091 已授权的展示字段。无历史关注需迁移，无数据回填。"
