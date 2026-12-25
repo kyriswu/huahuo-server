@@ -1,4 +1,5 @@
 import { createTestTaskEngine } from '../support/task-engine.js';
+import { buildApiServer } from '../../src/apps/api-server.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
@@ -65,6 +66,27 @@ async function claimReady(engine: ReturnType<typeof createTestTaskEngine>, taskI
   }, { timeout: 2000, interval: 25 });
 }
 
+it('lets HuoX read a recording before transcription without exposing tasks or changing state', async () => {
+  const { scope, asset, status } = await fixture('');
+  const other = await fixture('');
+  const app = await buildApiServer({ config: apiConfig });
+  const read = (owner: typeof scope) => app.inject({
+    method: 'POST', url: '/internal/v1/content-assets/recording-status',
+    headers: { 'x-huahuo-user-id': owner.userId, 'x-huahuo-session-id': owner.sessionId, 'x-huahuo-auth-method': owner.authMethod },
+    payload: { contentAssetId: asset.contentAssetId },
+  });
+  try {
+    const before = await status();
+    const result = await read(scope);
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json().data).toEqual({ stage: 'pending', failedStage: null, retryable: false });
+    expect(await status()).toEqual(before);
+    expect((await read(other.scope)).statusCode).toBe(404);
+    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [scope.sessionId]);
+    expect((await read(scope)).statusCode).toBe(401);
+  } finally { await app.close(); }
+});
+
 it('reuses an in-flight outline, finishes the accepted retry after logout without a replacement session',async () => {
   const {scope,asset,service,status} = await fixture('可读的转写正文');
   const submit = (action:'start'|'retry') => service.submit(scope,asset.contentAssetId,action,randomUUID());
@@ -75,6 +97,8 @@ it('reuses an in-flight outline, finishes the accepted retry after logout withou
   await expect(engine.execute(unavailable)).rejects.toMatchObject({code:'RECORDING_OUTLINE_PROVIDER_UNAVAILABLE'});
   await engine.fail(unavailable,'RECORDING_OUTLINE_PROVIDER_UNAVAILABLE',false);
   expect(await status()).toMatchObject({stage:'failed',failedStage:'outline',allowedActions:['retry']});
+  expect(await apiAssets.recordingStatusForChat(scope, asset.contentAssetId))
+    .toEqual({ stage: 'failed', failedStage: 'outline', retryable: true });
   // Previously queued recordings have a revision snapshot but no originating session.
   await root.query("UPDATE task_inputs SET body=(body::jsonb - 'sessionId' - 'authMethod')::text WHERE id=$1",[first.taskId]);
   const retried=await submit('retry');

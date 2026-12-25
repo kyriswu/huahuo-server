@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261225-h5-cost-editor",
-  "baseRevision": "023da9c7b96e05691851ec2bc3252c0fc0e2d9fd",
+  "baseRevision": "d9621f5b808905c00149adbbff091fd18104866c",
   "services": [
     "h5"
   ],
