@@ -58,6 +58,8 @@ export const worldIngestItems = pgTable('world_ingest_items', {
   unique('world_ingest_items_platform_platform_item_id_key').on(t.platform, t.platformItemId),
   index('world_ingest_ready').on(t.dueAt, t.articleId).where(sql`${t.nextAction} NOT IN ('idle','blocked')`),
   index('world_ingest_source').on(t.sourceKey, t.lastSeenAt.desc(), t.articleId),
+  index('world_ingest_feed_time').on(t.firstSeenAt.desc(), t.articleId.desc())
+    .where(sql`${t.revokedAt} IS NULL AND ${t.inputHash} IS NOT NULL`),
   check('world_ingest_items_article_id_check', sql`${t.articleId} BETWEEN 1 AND ${articleMax}`),
   check('world_ingest_items_platform_check', sql`btrim(${t.platform}) <> ''`),
   check('world_ingest_items_platform_item_id_check', sql`btrim(${t.platformItemId}) <> ''`),
@@ -157,6 +159,15 @@ export const newsTaggingJobs = pgTable('news_tagging_jobs', {
   check('news_tagging_jobs_attempts_check',sql`${t.attempts} >= 0`),
   check('news_tagging_jobs_scores_check',sql`jsonb_typeof(${t.scores})='array'`),
   check('news_tagging_jobs_check',sql`(${t.state}='running') = (${t.leaseToken} IS NOT NULL)`),
+]);
+
+export const newsTagFollows = pgTable('news_tag_follows', {
+  userId: uuid('user_id').notNull(),
+  tagId: uuid('tag_id').notNull(),
+  createdAt: instant('created_at').notNull().defaultNow(),
+}, t => [
+  primaryKey({columns:[t.userId,t.tagId]}),
+  index('news_tag_follows_by_tag').on(t.tagId,t.userId),
 ]);
 
 export const newsArticleTags = pgTable('news_article_tags', {

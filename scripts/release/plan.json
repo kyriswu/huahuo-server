@@ -1,16 +1,26 @@
 {
   "version": 1,
-  "id": "20261225-h5-product-root",
-  "baseRevision": "3f3c8037cb14770b0bc14c249c40276ac506d356",
+  "id": "20261225-news-feed",
+  "baseRevision": "83ef9c21cdb2a9697f6ba406bb33b94e565810c0",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0090_news_tag_follows.sql",
+      "0091_system_tag_display.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261225-news-feed/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/world-schema.test.ts",
+      "caseName": "world ingestion tables and runtime grants preserves legacy discovery and lease writes across audio handoff"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 H5 浏览器端路径匹配。无数据库读写、迁移或回填。"
+      "reason": "建立关注关系及索引，已有文章按首次采集时间查询。背景图复用 system_tags.display，仅增列权限。无需回填。"
     }
   },
   "configuration": {
@@ -30,10 +40,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "仅 H5 的前端入口更改。根地址直接显示官网，/home 和 /home/ 回退到默认页面。保留协议、隐私、帮助、图谱、会员和成本页。接口、管理后台、异步任务、调度和独立 Web 均无变化。",
-    "steps": "只滚动测试服 H5。检查就绪状态和入口脚本，在桌面和手机宽度直达并刷新根地址，核对官网、下载与客服，确认 /home 和 /home/ 不再展示官网，回归其他页面。",
-    "recovery": "如根地址白屏、资源异常或其他入口受影响，按标准流程仅恢复 H5 上一个已验收的镜像，复核就绪接口及原有入口，无需数据或配置恢复。"
+    "mode": "staged",
+    "impact": "API 增加三级关注、近两个北京时间自然日的推荐流、详情及三级标签图片读取。Admin 支持图片维护及标签删除保护。0090、0091 仅增表、视图、普通索引及列授权。旧版仍可读写，任务与配置不变。保留已验收的 H5、Web。",
+    "steps": "已核对部署回执、各服务镜像和 0089 账本。测试采集表约 320 KiB，检查时无写锁，索引在迁移锁和 SQL 超时内执行。Manticore 目录与原文读取通过，Admin 与 API 的 OSS 桶、前缀一致，公开域名已核对。依次迁移并验证授权，滚动 Worker、Scheduler、API、Admin。新版 Admin 就绪前不删除系统标签，全部就绪后验收推荐及读图。应用身份不能读取桶生命周期，首次使用长期图片前由存储管理侧核实 system-tags/ 不自动到期或归档。",
+    "recovery": "锁超时则保留已提交迁移并按账本重试。部分滚动失败时保留关注表和图片键，避免旧 Admin 删除已关注标签，优先向前修复。旧客户端保持兼容，图片未配置时返回空值。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }

@@ -1,3 +1,11 @@
+## P11 系统标签背景图
+
+0091 仅增加列权限，覆盖四个数据库运行角色。Admin 保存和预览，API 返回长期地址和图片流。Worker、Scheduler 无采集或打标逻辑变化。H5 不受影响。[维护与验证](acceptance/system-tags.md#大小背景图)
+
+## P11 三级标签关注和两日资讯推荐
+
+API 增加五个登录接口，Admin 增加标签删除保护。迁移 0090 覆盖 Worker、Scheduler、API、Admin，前两个角色无业务逻辑改动。H5、Web 保持不动。隔离容器测试通过，无业务环境变更。[接口与验证](acceptance/news-feed.md)
+
 ## P11 按二级主题采集
 
 隔离副本完成 PG 0080 到 0081 升级、Redis 和 Manticore 验证。无新增容器或环境变量。已回收本轮临时容器，未操作共享环境。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
