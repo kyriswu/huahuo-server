@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261225-diagnostics-code-mode",
-  "baseRevision": "5f191e16da91877aaaf9556f13baaf3ff567ef6e",
+  "id": "20261225-h5-cost-editor",
+  "baseRevision": "d9621f5b808905c00149adbbff091fd18104866c",
   "services": [
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有只读查询和短期附件缓存，新增结构化字段随解析生成。"
+      "reason": "仅更新 H5 独立成本页及公开汇总。单价改动、核对状态和备注留在浏览器，无业务数据库读写。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 排障助手通过签名接口提交脱敏事件和任务样本。旧缓存仍可全文检索，旧诊断服务可回退到既有工具。",
-    "steps": "先发布 Harness diagnostics，随后滚动更新 Admin，核对就绪、工具调用和原始行号。",
-    "recovery": "恢复上一成功 Admin 镜像，核对排障日志查询和服务就绪。"
+    "impact": "仅 /costs 静态页面和对应资源变化。保留原有路径、锚点和本机核对数据。首页、会员演示和 App 内页面不加载本次资源。无 API、后台、定时任务、消息队列或独立 Web 变更。",
+    "steps": "通过标准测试发布流程只滚动 H5。核对就绪、首页、会员页、成本页直达与刷新，验证单价联动、实测原值、恢复默认与导出。",
+    "recovery": "如该入口或既有页面异常，按实际 H5 回执恢复上一成功镜像，复查就绪、首页与演示入口。旧版忽略新增试算存储，无服务端数据恢复和补跑。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }

@@ -55,3 +55,280 @@ dialog{padding:0;width:min(600px,calc(100% - 24px));max-height:90dvh;overflow:au
 #twin{scroll-margin-top:420px}.twinLine{display:grid;grid-template-columns:minmax(170px,1fr) 2fr minmax(165px,1fr);gap:24px;align-items:center;padding:22px 0;border-top:1px solid var(--rule)}.twinLine small{display:block;color:var(--faint);margin-top:4px}.twinLine .field{min-width:0}.twinLine input{background:#fbfdfc}.twinLine input:invalid{border-color:#b84022}.twinLine label{font-weight:500}.twinLine h3{color:var(--green);font-size:16px}.twinLine p{font-size:14px;margin:0}.twinLine .muted{font-size:13px}.twinLine .num{display:block;margin-bottom:2px}.held{color:var(--green);background:var(--soft);font-weight:600;padding:10px 13px;border-radius:10px;margin:12px 0}.twinInfo{border-top:1px solid var(--rule);padding-top:12px;color:var(--faint);font-size:13px}.budgetpair{display:flex;gap:12px;flex-wrap:wrap;padding:10px 0 12px;margin-bottom:8px;border-bottom:1px solid var(--rule);color:var(--green);font-weight:600}.budgetpair b{font-size:18px;white-space:nowrap}.budgetpair span{white-space:nowrap}.toTwin{margin-top:8px;color:var(--green);text-decoration:underline}
 @media(max-width:890px){nav{gap:12px}.bar{gap:14px}.twinLine{gap:15px}}
 @media(max-width:730px){nav{gap:4px;overflow:auto}nav button{font-size:clamp(11px,3.3vw,13px)}.twinLine{grid-template-columns:1fr;gap:8px;padding:16px 0}.twinLine .num{display:inline}.twinLine .field{margin-top:2px}.twinLine p{font-size:13px}.twinLine small{display:inline;margin-left:8px}.budgetpair{font-size:13px}}
+
+/* Common price editor. A monthly budget can be blank even if the supplier has a rate. */
+:root{--blue:#285e9b;--ice:#f0f6fd;--amber:#875010}
+.shell{max-width:1376px}
+.bar,.bar button{white-space:nowrap}
+.bar nav{overflow-x:auto;min-width:0}
+.bar nav button{flex:none}
+button:disabled{cursor:default;color:#81918a;background:#f7f9f8}
+button:not(:disabled):active{transform:translateY(1px)}
+.linkBtn,#changedPrices,.undo{font-weight:550;color:var(--green);text-underline-offset:4px}
+.linkBtn:hover,#changedPrices:hover,.undo:hover,.metricLink:hover,.metricActual button:hover,.itemName:hover b{text-decoration:underline}
+.priceTools,.priceTools>div,.sectionHead,.metricLink,.numberLine,.editState,.numberBox,.metricEditor{display:flex;align-items:center;gap:10px}
+.priceTools,.sectionHead,.metricLink{justify-content:space-between}
+.priceTools{flex-wrap:wrap;margin:0 0 15px;font-size:13px;color:var(--faint)}
+.priceTools>div{flex-wrap:wrap;gap:14px}
+.priceTools .outline{padding:6px 12px;border-radius:8px}
+.priceTools button:enabled{color:var(--green)}
+#saveState:before{content:'';display:inline-block;width:7px;height:7px;margin:0 7px 2px 0;border-radius:50%;background:#46a97b}
+#saveState.alert,#saveState.alert:before{color:#963a26}
+#saveState.alert:before{background:currentColor}
+#changedPrices{background:#e5f3eb;padding:3px 9px;border-radius:7px}
+.rateField,.numberBox,.rateField input,.quantity,.field,.calc>*,.unitRow>*,.itemCost,.itemName,.itemResult,.metric,.rate{min-width:0}
+.editLabel{display:block;font-size:13px;font-weight:550;line-height:1.6;margin:0 0 6px}
+.numberLine{align-items:center;gap:6px;flex-wrap:wrap}
+.numberLine small,.editState,.unitRow small{color:var(--faint);font-size:12px;line-height:1.5}
+.numberBox{gap:5px;border:1px solid #a6cbba;background:#f8fcf9;border-radius:9px;color:var(--green);padding:0 10px;flex:1 1 99px;max-width:185px;cursor:text}
+.numberBox>span{font-size:13px}
+.numberBox input{font-size:15px;width:100%;padding:7px 0;line-height:1.55;background:transparent;border:0;outline:none;appearance:textfield;font-weight:590;font-variant-numeric:tabular-nums}
+.numberBox input::placeholder{color:#6c8177;font-size:13px;font-weight:400}
+input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.numberBox:focus-within{border-color:#248063;box-shadow:0 0 0 3px #2d896525;background:#fff}
+.edited .numberBox{background:#fffaef;border-color:#d8b16c;color:var(--amber)}
+.numberBox:has([aria-invalid=true]),.quantity input:invalid{border-color:#ba4c3d;background:#fff5ef}
+.rateField:has([aria-invalid=true]) .editState small{color:#ad392b}
+.editState{gap:1px 7px;flex-wrap:wrap}
+.editState small:not(:empty){display:block;padding-top:4px}
+.editState:has(small:empty):has(.undo[hidden]),.editState small:empty{display:none}
+.undo{padding:4px 0 1px;white-space:nowrap}
+.editGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));align-items:end;gap:14px 20px;margin:13px 0 18px}
+.editGrid .rateField:only-child{max-width:340px}
+.editGrid .numberBox{flex-basis:117px}
+.related{margin:16px 0 4px;border-top:1px solid var(--rule)}
+.related summary,#observations summary{color:var(--green);font-weight:550;padding:12px 0 4px}
+#toast{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:#153e31;color:white;padding:10px 18px;border-radius:10px;max-width:calc(100% - 24px);width:max-content;box-shadow:0 6px 25px #002d241c;z-index:8;pointer-events:none}
+#resetDialog{width:min(430px,calc(100% - 24px))}
+#resetDialog .body p:last-child{color:var(--faint);margin:0;font-size:13px}
+#item{width:min(700px,calc(100% - 24px));scroll-padding-block:75px}
+#item .actions{box-shadow:0 -6px 22px #11382206}
+#item .body{overflow-wrap:anywhere}
+#item .itemRates{margin:14px 0 22px;padding:15px 18px;border:1px solid #d6e9e0;background:#f6faf8;border-radius:12px}
+#item .itemRates .editGrid{margin-bottom:9px}
+#item [data-example]{font-size:13px;color:var(--green);margin-bottom:0}
+#item [data-example]:empty{display:none}
+body:has(dialog[open]){overflow:hidden}
+.blockTitle{padding-top:22px;margin-top:22px;border-top:1px solid var(--rule)}
+.notice,.actualBox{color:#355774;background:var(--ice);border-radius:12px;padding:13px 16px;font-size:13px}
+.actualBox .linkBtn{color:var(--blue)}
+#item .actualBox p{margin:5px 0 8px}
+.actualBox h3{color:var(--blue)}
+.measureValue,.flowActual,.metricActual b{color:var(--blue);font-weight:600}
+.mobileOnly{display:none}
+
+/* Working estimates and the untouched amounts appear side by side. */
+.metrics{margin-bottom:13px}
+.metric{padding:16px 19px 14px;display:flex;flex-direction:column}
+.metric .metricLink{display:flex;width:100%;font-size:16px;font-weight:600;text-align:left}
+.metricLink>span:last-child{font-size:17px;font-weight:400;opacity:.7}
+.metricEditor{margin:15px 0 12px;align-items:flex-start}
+.metricEditor>span{padding-top:11px;font-size:12px;color:#52665d}
+.metricEditor .rateField{flex:1}
+.metricEditor .numberBox{background:white;max-width:none}
+.metricEditor .numberBox input{font-size:20px;line-height:1.45;padding-block:5px}
+.metricEditor .edited .numberBox{background:#fffbf4}
+.metricActual{margin-top:auto;font-size:12px;color:#52665d}
+.metricActual button{text-align:left}
+.metric.totalCard{border-color:#0f5743;color:white;background:linear-gradient(120deg,#0d543e,#166c55)}
+.totalCard small,.totalCard .metricActual{color:#d4ede3}
+.totalCard .metricActual b{color:#fff}
+.totalCard .metricActual b,.metricActual b{white-space:nowrap}
+.metric #audioTotal{margin:11px 0 9px;line-height:1.6;letter-spacing:0;font-size:28px;overflow-wrap:anywhere}
+.totalCard button:focus-visible{outline-color:#fff}
+.examples{display:grid;grid-template-columns:repeat(6,1fr);border:1px solid var(--rule);border-radius:13px;background:white;margin-bottom:24px;overflow:hidden}
+.examples button{display:flex;gap:3px;flex-direction:column;text-align:left;padding:13px 15px;border-left:1px solid var(--rule);font-size:13px}
+.examples button:first-child{border:0}
+.examples button:hover{background:#f2f8f4}
+.examples b{font-size:14px;overflow-wrap:anywhere}
+.examples small{margin-top:auto;color:var(--faint)}
+.labelrow,.entry{grid-template-columns:minmax(235px,1.53fr) minmax(178px,1fr) minmax(148px,.86fr) 20px;gap:16px}
+.entry .itemName,.entry .itemResult{text-align:left}
+.itemResult{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.itemResult small,.itemCost>small,.emptyValue{color:var(--faint);line-height:1.5}
+.itemCost>small{display:block;margin-bottom:5px}
+.emptyValue{font-size:13px}
+.itemResult:hover .measureValue{border-color:currentColor}
+.itemResult .measureValue{font-size:16px;line-height:1.45;border-bottom:1px solid transparent}
+.itemName .work{display:block;margin:4px 0}
+.entry b{font-weight:600;font-size:15px}
+.entry .numberBox{max-width:140px}
+.arrow{min-height:42px}
+aside .hint{line-height:1.9}
+
+/* Per-unit worksheet, observations and calculators. */
+.sectionHead{flex-wrap:wrap}
+.sectionHead .outline{font-size:13px;padding:6px 12px}
+.sheet .opt{margin:19px 0 13px}
+#priceRows{border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+#priceRows .group{margin-top:-1px;font-size:15px}
+.unitRow{display:grid;grid-template-columns:minmax(185px,1.65fr) 1fr 1.32fr .81fr 1.16fr;align-items:center;padding:13px 18px;gap:17px;border-top:1px solid #edf0ef;overflow-wrap:anywhere}
+.unitRow small,.subtotal small,#routeTable small{display:block}
+.unitRow:not(.unitHead):hover{background:#f9fbfa}
+.unitRow:has(.edited){background:#fffcf5}
+.unitHead{background:#f8faf8;font-size:12px;color:var(--faint);padding-block:8px}
+.unitRow>div:first-child b{font-weight:550}
+.unitRow .numberBox,.quantity input{max-width:100%;width:100%}
+.quantity input{appearance:textfield;min-width:0;border:1px solid #d4e0d9;border-radius:9px;background:white;padding:7px 10px;font-size:14px;line-height:1.65}
+.basePrice{color:var(--faint)}
+.subtotal{font-size:15px;color:var(--green);font-weight:600}
+.subtotal small{font-weight:400}
+.rate .linkBtn{margin:0 0 8px}
+.rate a{display:inline-block}
+.rate .mark{color:var(--green)}
+#evidence .rate{overflow-wrap:anywhere}
+.factRow{display:grid;grid-template-columns:repeat(4,1fr);margin:18px 0 14px;gap:12px}
+.factRow>div{background:#f3f7fc;border:1px solid #e2eaf6;border-radius:12px;padding:14px 16px;font-size:13px;color:#355774}
+.factRow b{display:block;color:#214f86;font-size:24px;margin:2px 0}
+.factRow small{color:#56677f}
+#sampleRows .breakdown td:first-child{min-width:186px}
+#sampleRows .breakdown td .rateField{width:125px;max-width:100%;margin-left:auto}
+#sampleRows .breakdown td .numberBox input{text-align:right;padding-block:4px;font-size:14px}
+#sampleRows .breakdown td .editState{justify-content:flex-end;white-space:normal}
+#sampleRows .breakdown td:has(.rateField){padding-top:7px}
+#sampleRows .breakdown summary{color:var(--ink)}
+#sampleRows .breakdown summary:hover{color:var(--green)}
+#sampleRows .breakdown details p{font-size:12px;line-height:1.55;color:var(--faint)}
+#sampleRows .measureValue{background:#f4f8fd}
+#sampleRows .breakdown th:nth-child(4){color:var(--blue);background:#e9f1fb}
+#observations .breakdown td:first-child{max-width:360px}
+#observations .breakdown tr:last-child{font-weight:550}
+#observations>details{padding:0 0 10px}
+#agents .flowActual{font-size:13px;padding:7px 0 3px}
+#agentBudgets,.flowtile{min-width:0;overflow-wrap:anywhere}
+#routeTable .linkBtn{text-align:left}
+#routeTable small{white-space:normal;color:var(--faint)}
+#restoreUsage{font-size:13px;margin-top:6px}
+#inputs .muted,#calcNotes .muted,#result p{font-size:13px}
+#result .flex{flex-wrap:wrap;align-items:baseline;gap:2px 6px}
+#result .flex b{overflow-wrap:anywhere}
+#inputs .fields{align-items:end}
+#inputs select{width:100%}
+#calcRates .related,#agentBudgets .related{margin-top:20px}
+#calcRates .editGrid,#experiment .editGrid,#agentBudgets .editGrid{background:#f7faf8;padding:15px;border-radius:12px}
+.ascroll{scrollbar-color:#a9bfba #eff6f2}
+footer{text-align:center}
+@media(max-width:1160px){
+  .metric{padding:15px}
+  .examples{grid-template-columns:repeat(3,1fr)}
+  .examples button:nth-child(4){border-left:0}
+  .examples button:nth-child(n+4){border-top:1px solid var(--rule)}
+  .layout{grid-template-columns:180px minmax(0,1fr);gap:12px}
+  .labelrow,.entry{grid-template-columns:minmax(205px,1.3fr) minmax(150px,1fr) minmax(135px,.9fr) 15px;gap:10px}
+  aside button{padding-inline:7px;gap:6px}
+}
+@media(max-width:980px){
+  .bar{height:auto;flex-wrap:wrap;padding-top:10px;gap:7px}
+  .bar nav{order:3;width:100%;height:45px;gap:20px}
+  .layout{display:block}
+  .metricEditor{margin:10px 0 7px}
+  .factRow{grid-template-columns:repeat(2,1fr);gap:9px}
+  .unitRow{gap:12px;padding-inline:12px;grid-template-columns:minmax(138px,1.4fr) .98fr 1.4fr .83fr 1.02fr}
+}
+@media(max-width:730px){
+  .hero{padding:17px 0 12px}
+  .bar nav{gap:6px;justify-content:space-between;scrollbar-width:none}
+  .bar nav button{font-size:clamp(11px,3.15vw,14px);padding-inline:0}
+  .progress{margin-top:8px;display:flex;align-items:center;gap:14px}
+  .progress .flex{gap:8px;font-size:12px}
+  .progress .track{flex:1;margin:0;height:5px}
+  .priceTools{row-gap:6px;font-size:12px;margin-bottom:10px}
+  .priceTools>div{gap:10px}
+  .priceTools>div:nth-child(2){margin-left:auto}
+  .priceTools .outline{padding:5px 9px}
+  .metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px;padding:0;overflow:visible}
+  .metric{min-width:0;padding:12px;border-radius:13px}
+  .metric .metricLink{font-size:14px;gap:1px;line-height:1.5}
+  .metric small{font-size:11px}
+  .metric #audioTotal{font-size:23px;margin:8px 0 5px}
+  .metricEditor{margin:9px 0 7px;gap:4px}
+  .metricEditor>span{font-size:11px;padding-top:9px}
+  .metricEditor .numberBox input{font-size:17px}
+  .metricEditor .numberBox{padding:0 6px;gap:3px}
+  .metricActual{font-size:11px;line-height:1.45}
+  .examples{grid-template-columns:repeat(2,1fr);margin-bottom:16px}
+  .examples button{padding:9px 11px;gap:0;font-size:12px}
+  .examples button:nth-child(odd){border-left:0}
+  .examples button:nth-child(4){border-left:1px solid var(--rule)}
+  .examples button:nth-child(3){border-top:1px solid var(--rule)}
+  .examples button b{font-size:13px}
+  .examples button small{font-size:11px}
+  .opt label{margin-left:0}
+  .opt .push{margin-left:auto}
+  .entry{grid-template-columns:minmax(0,1.16fr) minmax(0,1fr) 16px;gap:10px 7px;align-items:start}
+  .itemName{grid-column:1/3}
+  .entry .arrow{grid-area:1/3;line-height:1}
+  .itemCost{grid-column:1}
+  .itemResult{grid-column:2/4;font-size:12px;padding-left:10px;border-left:1px solid var(--rule)}
+  .itemResult .measureValue{font-size:15px}
+  .itemResult .mobileOnly{color:var(--blue)}
+  .mobileOnly{display:inline}
+  .entry .numberLine small{font-size:11px}
+  .entry .numberBox{flex-basis:80px}
+  .sheet .opt{margin:14px 0 10px}
+  .sheet h2{font-size:17px}
+  .sectionHead .outline{padding:6px 9px;font-size:12px}
+  .numberBox input,.quantity input,.field input,.opt input,textarea{font-size:16px}
+  .editGrid{grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:14px}
+  .factRow>div{padding:11px;font-size:12px}
+  .factRow b{font-size:20px}
+  .factRow small,.factRow>div{line-height:1.5}
+  .factRow small{font-size:11px}
+  .unitHead{display:none}
+  .unitRow{grid-template-columns:1.12fr 1fr;gap:8px 10px;padding:14px 12px;align-items:start}
+  .unitRow>div:first-child{grid-column:1/3}
+  .unitRow>div:first-child small{display:inline;margin-left:5px}
+  .unitRow .rateField{grid-area:2/1/3/2}
+  .unitRow .basePrice{grid-area:3/1;font-size:12px}
+  .unitRow .subtotal{grid-area:3/2;text-align:right;font-size:14px}
+  .subtotal:before{content:'合计 ';color:var(--faint);font-size:12px;font-weight:400}
+  .unitRow .quantity{display:flex;align-items:center;gap:5px}
+  .quantity input{flex:1;line-height:1.55;min-width:0}
+  .quantity span{color:var(--faint);font-size:12px;flex-shrink:0}
+  .unitRow .editState small:not(:empty){display:none}
+  .unitRow .rateField:has([aria-invalid=true]) .editState small{display:block}
+  #item .itemRates{padding:12px}
+  #calcRates .editGrid,#experiment .editGrid,#agentBudgets .editGrid{padding:12px}
+  .breakdown td,.breakdown th{font-size:13px;padding:8px 7px}
+  #sampleRows .breakdown{display:block;margin:0}
+  #sampleRows .breakdown thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  #sampleRows .breakdown tbody{display:block}
+  #sampleRows .breakdown tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:9px 12px;border-top:1px solid var(--rule);padding:13px 0}
+  #sampleRows .breakdown td{min-width:0;max-width:none;white-space:normal;text-align:left;border:0;padding:0;overflow-wrap:anywhere}
+  #sampleRows .breakdown td:first-child{grid-column:1/-1;min-width:0}
+  #sampleRows .breakdown td:not(:first-child)::before{content:attr(data-label);display:block;color:var(--faint);font-weight:400;font-size:12px}
+  #sampleRows .breakdown td.measureValue{background:none;color:var(--blue);grid-area:2/2;font-size:16px}
+  #sampleRows .breakdown td:nth-child(3){grid-area:2/1}
+  #sampleRows .breakdown td:nth-child(5){grid-area:3/2}
+  #sampleRows .breakdown td:nth-child(2){grid-area:3/1}
+  #sampleRows .breakdown td:nth-child(6){grid-area:4/1}
+  #sampleRows .breakdown td:nth-child(7){grid-area:4/2}
+  #sampleRows .breakdown td .numberBox{margin-top:3px}
+  #sampleRows .breakdown td .numberBox input{text-align:left;font-size:16px}
+  #sampleRows .breakdown td .rateField{margin-left:0;width:100%}
+  #sampleRows .breakdown td .editState{justify-content:flex-start}
+  #sampleRows .breakdown td:has(.rateField){padding-top:0}
+  #inputs .fields{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .asrbar,.tabs{gap:5px}
+  .tabs button{padding:5px 9px;font-size:13px}
+  .related>summary,.notice{font-size:13px}
+  .twinLine .rateField small{margin:0}
+  .twinLine .numberLine{justify-content:flex-start}
+  .mobileOnly + .emptyValue{display:block}
+}
+@media(max-width:375px){
+  .bar nav{gap:2px}
+  .metric{padding:10px}
+  .metricEditor>span{display:none}
+  .metric .metricLink{font-size:13px}
+  .metric .metricLink>span:last-child{font-size:12px}
+  .actions,.dhead{padding:10px;gap:5px}
+  .actions button{padding:8px;font-size:12px}
+  .sheet{padding:12px}
+}
+
+#toTop{position:fixed;z-index:2;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));font-size:12px;color:var(--green);box-shadow:0 4px 18px #0a342116;background:#ffffffee}
+@media(max-width:730px){
+  #toTop{right:8px;padding:6px 10px}
+  #toast{bottom:calc(62px + env(safe-area-inset-bottom))}
+}
