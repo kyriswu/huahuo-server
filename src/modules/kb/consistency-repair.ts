@@ -12,6 +12,7 @@ import { persistedPlanState,sourceContent,sourceState } from './repository.js';
 import { selectedBuild,type KbSourceSelector } from './source-status.js';
 import { withKbSourceLock,type KbSourceLock } from './source-lock.js';
 import { splitKnowledgeContent } from './split.js';
+import { CHUNK_RULE_VERSION } from '../../lib/document-processing/source-spans.js';
 import { writeKnowledgePoints } from './write-points.js';
 
 type Selection = { buildId: string; revision: string };
@@ -33,13 +34,14 @@ export async function repairKbSource(pool:pg.Pool,config:AppConfig,source:KbSour
   };
   const run=async (signal:AbortSignal,lock?:KbSourceLock)=>{
     const initial=await publishedBuild(pool);
-    const canonical=await sourceContent(pool,config,initial,signal).catch(error=>{
+    const canonical=await sourceContent(pool,initial,signal).catch(error=>{
       if(error instanceof DomainError&&error.code==='KB_SOURCE_SUPERSEDED')throw new DomainError(409,'KB_REPAIR_PUBLICATION_CHANGED');
       throw error;
     });
-    const tokenizer=initial.snapshot.mode==='hybrid'?await kbTokenizer(initial.snapshot):undefined;
+    if(initial.snapshot.rules.version!==CHUNK_RULE_VERSION||canonical.assetMetadata?.assetKind==='file')throw new DomainError(409,'KB_REPAIR_PLAN_INVALID');
+    const tokenizer=await kbTokenizer(initial.snapshot);
     const {chunks}=await splitKnowledgeContent(canonical.content,initial.snapshot.mode,
-      {format:canonical.format,signal,...(tokenizer?{tokenizer}:{})});
+      {format:canonical.format,assetKind:canonical.assetMetadata?.assetKind,signal,rules:initial.snapshot.rules,tokenizer});
     const plan=identifyChunks(initial,chunks);
     const persisted=await persistedPlanState(pool,source.type,initial.id);
     if(!persisted?.planned||persisted.chunk_count!==plan.length||persisted.total!==plan.length||persisted.ready!==plan.length
@@ -54,7 +56,7 @@ export async function repairKbSource(pool:pg.Pool,config:AppConfig,source:KbSour
       const remote=pointMap(await options.inspect.lookup(points.map(point=>point.point_id)));
       for(const point of points){
         const expected=plan[point.ordinal];
-        if(!expected||!matchesStoredChunk(point,expected,initial.snapshot.mode==='hybrid'))
+        if(!expected||!matchesStoredChunk(point,expected))
           throw new DomainError(409,'KB_REPAIR_PLAN_INVALID');
         const row=remote.get(point.point_id);
         const fields=row?mismatchedPointFields(target,point,row):undefined;
@@ -81,7 +83,7 @@ export async function repairKbSource(pool:pg.Pool,config:AppConfig,source:KbSour
     const checkPublication=async(tx:pg.Client)=>{
       const build=await publishedBuild(tx);
       const state=await sourceState(tx,build,true,'status');
-      if(state.deleted||state.revision!==selection.revision||build.content_hash!==initial.content_hash)
+      if(state.deleted||state.assetMetadata?.assetKind==='file'||state.revision!==selection.revision||build.content_hash!==initial.content_hash)
         throw new DomainError(409,'KB_REPAIR_PUBLICATION_CHANGED');
       return state;
     };

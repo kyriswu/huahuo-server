@@ -1,7 +1,7 @@
 import './mock.css';
 import mockNavigationStyles from './mock-navigation.css?url&no-inline';
 import { parseSafeArea } from '../app-bridge.js';
-import { createMockFixture, failure, graphPage } from './mock-data.js';
+import { createMockFixture, failure, graphPage, mockTopology, mockGraphAssets } from './mock-data.js';
 
 const { Response, Headers, URL, setTimeout, clearTimeout } = globalThis;
 function openOriginal({ assets, notes }, asset, onReturn) {
@@ -236,6 +236,8 @@ export function installMock(mode, onBack) {
         failedOnce = true;
         return failure(503, 'UNAVAILABLE');
       }
+      if(searchParams.get('view')==='topology')return mockTopology(data);
+      if(searchParams.get('view')==='assets')return mockGraphAssets(data,searchParams);
       return graphPage(data, searchParams);
     },
     dispose() {

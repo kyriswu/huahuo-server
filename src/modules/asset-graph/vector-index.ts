@@ -3,7 +3,9 @@ import { BailianEmbeddingClient } from '../../integrations/embedding.js';
 import { ManticoreClient } from '../../integrations/search-index/manticore.js';
 import { CONTENT_ASSET_EMBEDDING_MODEL } from '../../lib/search-index/model-profile.js';
 import { WorkGate } from '../../lib/work-gate.js';
+import { MAX_ASSET_GRAPH_CONCURRENCY } from '../tasks/task-policy.js';
 import { evidenceSnippets, type SemanticItem } from './matcher.js';
+import { graphKeywordRecallLimit, graphVectorRecallRows } from './limits.js';
 
 const table = 'huahuo_asset_graph_slots_v1';
 const dimensions = 512;
@@ -46,7 +48,7 @@ function hitIdentity(source: IndexSource, {_id, _source: row}: Hit): IndexHit {
 }
 
 export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
-  const gate = new WorkGate(2, Math.max(16,config.assetGraphConcurrency + 4));
+  const gate = new WorkGate(2, MAX_ASSET_GRAPH_CONCURRENCY + 4);
   const client = config.manticore && new ManticoreClient(config.manticore, 'GRAPH_VECTOR');
   const store = () => {
     if (!client) throw new GraphVectorError('GRAPH_MANTICORE_NOT_CONFIGURED');
@@ -92,8 +94,9 @@ export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
       return rows.length === size ? {vectors, keywordsIndexed} : {vectors: [], keywordsIndexed: false};
     },
     async nearest(source, vector, signal) {
-      // Three rows per live asset. Only return up to eight distinct eligible assets downstream.
-      const limit = 24;
+      // Preserve the existing recall window for the independent deep direction
+      // and keyword supplement. Each asset can occupy up to three rows.
+      const limit = graphVectorRecallRows;
       const rows = await search({knn: {field: 'embedding', query: vector, k: limit, prefilter: true, rescore: true, oversampling: 3},
         query: {bool: {must: [{equals: {user_id: source.userId}}], must_not: [{equals: {asset_id: source.assetId}}]}},
         _source: hitFields}, limit, signal);
@@ -105,20 +108,17 @@ export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
     },
     async keywords(source, terms, signal) {
       if (!terms.length) return [];
-      // Phrase matching also preserves contiguous CJK words in the n-gram
-      // index. The terms come from the server's bounded word segmentation.
+      // The bounded, normalized terms come from graphKeywordTerms.
       const query = '@search_text (' + terms.map(term => '"' + term + '"').join(' | ') + ')';
       const rows = await search({
         query: {bool: {must: [{equals: {user_id: source.userId}}, {equals: {slot: 0}}, {query_string: query}],
           must_not: [{equals: {asset_id: source.assetId}}]}},
         _source: [...hitFields, 'search_text'],
-      }, 12, signal);
+      }, graphKeywordRecallLimit, signal);
       return rows.flatMap(row => {
         const match = hitIdentity(source, row);
         if (match.slot !== 0) throw invalid();
         const text = row._source.search_text;
-        // Pre-upgrade rows do not yet have keyword content. On an old disk
-        // chunk a CJK phrase can produce an empty full-text query.
         if (text === undefined || text === null || text === '') return [];
         if (typeof text !== 'string') throw invalid();
         return [match];

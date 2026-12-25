@@ -10,17 +10,13 @@
 
 只读核对 App `535fcb2` 的录音卡配对与绑定请求，确认 `deviceId` 对应 SN。[源码和哈希](acceptance/admin-users.md#录音卡-sn2026-12-23)
 
-## 图片与录音卡默认标题
+## 腾讯云实时语音识别参照（2026-12-23）
 
-只读核对 App 535fcb2：图片上传发送“图片笔记”，录音卡归档默认用设备端 file.filename 作为 recordingKey 和标题，上传原文件时按实际音频格式补齐或替换扩展名。后端在各自内容处理完成后生成标题，App 沿用现有非空请求，无需省略标题。本次未修改 App。[源码依据](acceptance/content-asset-titles.md#app-与调用图证据)
+用户确认使用实时 SDK。本机 App `535fcb20` 的听写入口仍为 `speech_to_text`，未发现腾讯云代码；此次只读并记录文件哈希，未修改 App，不宣称真机接通。[参照与新接口](acceptance/tencent-realtime-speech.md#源码参照与调用链)
 
 ## 聊天回复沉淀
 
 本地 App 缺少聊天实现，已只读核对远端 `13333cd3`。保存按钮需要传递 HuoX 的 `chatSource`，历史按钮读取 `assetSave`。[App 调用与源码](acceptance/chat-history-management.md#app-接入)
-
-## P08 会话摘要
-
-本地 App `535fcb2` 的 `lib/features/chat/data` 和 `domain` 仍为占位，`lib` 未找到会话列表调用。App 可在标题下展示 `summary`，为空时隐藏摘要行。[联调契约](acceptance/chat-history-management.md#会话摘要联调)
 
 ## P11 公共检索 P6（2026-12-22）
 
@@ -42,10 +38,6 @@
 
 只读复查 App `535fcb2`，工作树干净。`lib/core/network/cd_api_client.dart` 第 422、453 行限制客户端路径为 `/api/v1/`，SHA-256 为 `2d62cdaf3416d70033486b93bc1f234447c811ae1c268462eec6a5ad31addfa8`。在 `lib/` 未发现 `/internal/v1/world` 调用。本期只在服务端提供内部能力，未修改 App 或公开接口。[验收记录](acceptance/external-world-retrieval.md)
 
-## 资产来源和列表筛选（2026-12-21）
-
-只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart` 第 525–597 和 1053–1098 行。现有创建请求可能省略来源，录音、导入使用 `recording`、`import`。客户端切换时按[入口表](content-assets.md#创建资产时提交来源)提交来源。列表当前只传类型集合，增加来源筛选时读取 `sourceKinds[].kind` 数组判断可选组合。未修改或运行 App。
-
 ## P11 外部世界数据层
 
 2026-12-22 只读复核 App `535fcb2`，工作树干净。下表的 `cd_content_asset_repository.dart` 第 1192–1220 行读取 `parts[].contentMarkdown`。`lib/features/home/presentation/cd_remote_asset_page.dart` 第 640–647 行展示正文，文件 SHA-256 为 `9227d90dbd4183271163fb6f6b4a7b833e472636464f148bb175fec33bf9e49c`。公共切片器只在服务端运行，客户端仍读取重建后的正文。本次未运行或修改 App。
@@ -56,21 +48,13 @@
 
 | App 相对路径 | 实际参照 | SHA-256 |
 | --- | --- | --- |
-| `lib/features/home/presentation/cd_home_page.dart` | StreamSubscription 为页面事件监听，未确认资讯订阅请求 | `1ba1c32ebccaa83b86e803508658f6ace3b5b6f154b0cc83938afe3ced8ee639` |
-| `lib/features/home/presentation/cd_paste_asset_link_sheet.dart` | 个人导入支持平台提示包含公众号、小宇宙与 B 站，公共库独立校验允许的来源 | `e2c32d32dfa62e2f1c05f8a9663533ef3944f96c94f430dec4d6b8a88ed7d682` |
-| `lib/features/home/data/cd_content_asset_repository.dart` | `/api/v1/asset-tags` 为个人资产标签，采集主题使用管理端系统标签 | `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481` |
+## 资产来源和列表筛选（2026-12-21）
 
-## 外部世界管理后台
+只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart` 第 525–597 和 1053–1098 行。现有创建请求可能省略来源，录音、导入使用 `recording`、`import`。客户端切换时按[入口表](content-assets.md#创建资产时提交来源)提交来源。列表当前只传类型集合，增加来源筛选时读取 `sourceKinds[].kind` 数组判断可选组合。未修改或运行 App。
 
-0073 只影响采集平台。只读核对同一 App 提交的 `lib/features/home/presentation/cd_paste_asset_link_sheet.dart` 第 473 行，链接导入仍包含微信公众号和 B 站。文件 SHA-256 为 `e2c32d32dfa62e2f1c05f8a9663533ef3944f96c94f430dec4d6b8a88ed7d682`。
+## 外部世界管理后台（2026-12-21）
 
-只读复核 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，工作树干净。下述 `accountTags` 调用和文件摘要保持一致。未在 App 的 lib 中找到这两个管理页面的客户端调用。本次仅增加独立管理端能力，未修改用户标签、订阅或阅读接口。
-
-## 系统标签录入
-
-飞书 Excel 导入适配时再次核对下述 App 源码，提交与文件摘要不变。此次扩展仅影响管理端的工作簿读取和批量行数上限，个人资产标签契约保持原样。
-
-只读核对本地 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，核对时工作树干净。`lib/features/home/data/cd_content_asset_repository.dart` 的 `accountTags` 调用 `/api/v1/asset-tags` 读取个人资产标签，文件 SHA-256 为 `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481`。三级系统标签只在管理端提供，未改该接口、App 或个人标签逻辑。[验收记录](acceptance/system-tags.md)
+只读核对 App 提交 `535fcb20` 的 `lib/features/home/data/cd_content_asset_repository.dart`，`accountTags` 继续访问 `/api/v1/asset-tags`。App 的 lib 目录未调用本次新增的两个管理端路径。 [验收说明](acceptance/system-tags.md)
 
 ## 声纹匹配结算与音频详情（2026-12-18）
 
@@ -634,3 +618,9 @@ App HEAD `20f61b78887f9288d1fd3227f326e6374d516f27`，原基线差异为空；�
 | `Flutter/src/lib/features/ui_v3/data/graph_repository.dart` | 当前图谱注入与加载边界 | `f4d2353747641f895c8140123d464974ac3b4b3e2a10296787184846d6077f9d` |
 
 请求和解析器另核对 domain_clients.dart:1372/1387、contract_models.dart 的 Search/ownerRef/relative path/敏感字段白名单，后端真实 Fastify + PG 的 tags CRUD、search、navigation 测试覆盖这些数据形状；没有执行 Dart runtime 或手机联调。
+
+本地只读核对 `lib/features/home/data/cd_content_asset_repository.dart` 第 1084 行，列表仍将每个选项直接传给 `CDContentAssetKind.fromWire(value)`。联调时需要读取选项对象的 `kind`，例如 `image`。缺少图标时仍显示类型。没有修改或运行 App。
+
+## 录音卡默认标题（2026-12-24）
+
+App 535fcb2 上传音频时按文件格式补齐扩展名，归档时默认沿用录音卡记录名。转写成功且原音有效时，标题与原文件名或该录音的 `recordingKey` 完全一致才参与自动命名。[调用链与验收](acceptance/content-asset-titles.md#录音卡原始名称2026-12-24)

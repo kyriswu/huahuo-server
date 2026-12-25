@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import OSS from 'ali-oss';
+import { Redis } from 'ioredis';
+import { releaseCachePrefix } from '../../src/lib/cache-namespace.js';
+import { PgEvents } from '../../src/lib/pg-events.js';
+import { HomeModules } from '../../src/modules/app-configs/home-modules.js';
+import { AppConfigs } from '../../src/modules/app-configs/service.js';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { saveConfigRecords } from '../../admin-ui/src/config-api.js';
@@ -23,6 +28,7 @@ const appPath = '/api/v1/public/app-config',
   adminPath = '/admin/api/v1/app-configs';
 const testKeys = new Set<string>();
 const templateIds = new Set<string>();
+let apiConfig: ReturnType<typeof loadTestConfig>;
 let api: Awaited<ReturnType<typeof buildApiServer>>;
 let admin: Awaited<ReturnType<typeof buildAdminServer>>;
 let auth: Record<string, string>;
@@ -44,9 +50,8 @@ beforeAll(async () => {
     ALIYUN_RAM_ACCESS_KEY_ID: 'fixture-id',
     ALIYUN_RAM_ACCESS_KEY_SECRET: 'fixture-secret',
   };
-  api = await buildApiServer({
-    config: loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL }),
-  });
+  apiConfig = loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL });
+  api = await buildApiServer({ config: apiConfig });
   admin = await buildAdminServer({
     config: loadTestConfig('admin', { ...env, DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL }),
   });
@@ -761,6 +766,8 @@ it('accepts the pre-template admin writes and public reads during the rolling up
        WHERE app_configs.deleted_at IS NOT NULL RETURNING ${columns}`, [key, '旧版', 'false']
     );
     expect(inserted.rows[0]).toMatchObject({ key, value: false, revision: 1 });
+    const metadata = await previousApi.query('SELECT random_fields FROM app_configs WHERE key=$1', [key]);
+    expect(metadata.rows[0].random_fields).toBeNull();
     const updated = await previousAdmin.query(
       `UPDATE app_configs SET label=$2, value=$3::jsonb, published=true,
        revision=revision+1, updated_at=now() WHERE key=$1 AND revision=$4 AND deleted_at IS NULL RETURNING ${columns}`,
@@ -841,8 +848,7 @@ it('limits table privileges to the API and admin roles and retains a foreign-key
   expect(foreignKeys.rows).toEqual([]);
 });
 
-it('stages a grouped random field until republish and merges independent draws into one flat array', async () => {
-  const key = 'ai_chat_tag';
+it.each(['ai_chat_tag', 'home_filter'])('stages grouped rules until republish and merges independent draws for %s', async key => {
   const url = '/admin/api/v1/app-config-templates/t_' + randomUUID();
   const field = { component: 'random', label: '推荐', required: true };
   const options = ['x', 'y'].map(value => ({ value, label: value }));
@@ -906,7 +912,10 @@ it('stages a grouped random field until republish and merges independent draws i
   expect((await save(5, 4, {})).json().data.value.learn_one_step).toEqual(['only', expect.stringMatching(/^b/)]);
 });
 
-it('publishes random fields as arrays and bypasses caching only for responses containing them', async () => {
+it.each([
+  ['randomPicks', 'randomList'],
+  ['home_filter', 'homeBanner'],
+])('publishes random arrays and redraws on each request for %s and %s', async (key, gated) => {
   const options = ['audio', 'link', 'image'].map(value => ({ label: value.toUpperCase(), value }));
   const field = { key: 'content', component: 'random', label: '推荐', options, required: true };
   const create = (mode: string) => admin.inject({
@@ -921,7 +930,6 @@ it('publishes random fields as arrays and bypasses caching only for responses co
   expect(scalar.statusCode, scalar.body).toBe(200);
   const id = scalar.json().data.id;
   templateIds.add(id);
-  const key = 'randomPicks';
   expect((await bind(key, id)).statusCode).toBe(200);
   for (const value of [0, 1.5, 4, ['audio']]) {
     expect((await saveValue(key, value, 1)).statusCode).toBe(400);
@@ -938,12 +946,12 @@ it('publishes random fields as arrays and bypasses caching only for responses co
   const oldRead = await pool.query('SELECT value FROM app_configs WHERE key=$1', [key]);
   checkPair(oldRead.rows[0].value);
   expect((await publish('constantExample', await scalarTemplate(), false)).statusCode).toBe(200);
-  for (const suffix of ['', '/' + key, '?keys=randomPicks,constantExample']) {
+  for (const suffix of ['', '/' + key, '?keys=' + key, '?keys=' + key + ',constantExample']) {
     const response = await api.inject(appPath + suffix);
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
     checkPair(response.json().data[key]);
-    if (!suffix.startsWith('/')) expect(response.json().data.constantExample).toBe(false);
+    if (!suffix || suffix.includes('constantExample')) expect(response.json().data.constantExample).toBe(false);
   }
   const random = vi.spyOn(Math, 'random').mockReturnValue(0);
   try {
@@ -957,7 +965,6 @@ it('publishes random fields as arrays and bypasses caching only for responses co
   const list = await create('list');
   const listId = list.json().data.id;
   templateIds.add(listId);
-  const gated = 'randomList';
   expect((await bind(gated, listId, { accessScope: 'authenticated' })).statusCode).toBe(200);
   const rows = [1, 2, 3].map(content => ({ id: randomUUID(), data: { content, internal: 2 }, enabled: content !== 3 }));
   const result = await admin.inject({
@@ -977,6 +984,14 @@ it('publishes random fields as arrays and bypasses caching only for responses co
     expect(Object.keys(items[0])).toEqual(['content']);
     expect(items[0].content).toHaveLength(1);
     checkPair(items[1].content);
+    const draw = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      expect((await api.inject({ url, headers })).json().data[gated][0].content).toEqual(['audio']);
+      draw.mockReturnValue(0.99);
+      expect((await api.inject({ url, headers })).json().data[gated][0].content).toEqual(['image']);
+    } finally {
+      draw.mockRestore();
+    }
   } finally {
     await pool.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
     await pool.query('DELETE FROM users WHERE id=$1', [userId]);
@@ -1231,5 +1246,103 @@ it.each(['scalar', 'object'])('preserves typed %s data and validates nested uplo
     await pool.query('DELETE FROM app_config_items WHERE config_key=$1', [key]);
     await pool.query('DELETE FROM app_configs WHERE key=$1', [key]);
     await pool.query('DELETE FROM app_config_templates WHERE id=$1', [templateId]);
+  }
+});
+
+it('invalidates shared home modules after committed legacy writes and recovers after losing the listener', async () => {
+  const key = 'homeBanner', name = 'home_listener_' + randomUUID();
+  testKeys.add(key);
+  const readPool = poolFor(apiConfig);
+  const listenerPool = new pg.Pool({connectionString: apiConfig.databaseUrl, application_name: name, max: 1});
+  const legacyAdmin = new pg.Pool({connectionString: process.env.TEST_DATABASE_ADMIN_URL});
+  const redis = new Redis(apiConfig.redisCacheUrl);
+  const events = new PgEvents(listenerPool, ['home_module_changes']);
+  const modules = new HomeModules(readPool, apiConfig, redis, events);
+  const configs = new AppConfigs(readPool, apiConfig, modules);
+  const users: string[] = [];
+  try {
+    await redis.ping();
+    await legacyAdmin.query(`INSERT INTO app_configs(key,value,published,access_scope)
+      VALUES($1, '"first"', true, 'authenticated')`, [key]);
+    await modules.listen();
+    let changes = 0;
+    await events.subscribe('home_module_changes', key, () => { changes++; });
+    const query = vi.spyOn(readPool, 'query');
+    const configReads = () => query.mock.calls.filter(([statement]) => String(statement).includes('FROM app_configs')).length;
+    const scopes = [];
+    for (let i = 0; i < 2; i++) {
+      const userId = await insertFixtureUser(pool), sessionId = randomUUID();
+      users.push(userId);
+      await insertFixtureSession(pool, userId, sessionId);
+      scopes.push({userId, sessionId, traceId: randomUUID()});
+    }
+    for (const scope of scopes) expect(await configs.templates.readAuthenticated(scope, key)).toEqual({[key]: 'first'});
+    expect(configReads()).toBe(1);
+    await expect(configs.publicByKey(key)).rejects.toMatchObject({code: 'APP_CONFIG_NOT_FOUND'});
+    expect(configReads()).toBe(1);
+    await pool.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [scopes[1]!.sessionId]);
+    await expect(configs.templates.readAuthenticated(scopes[1]!, key)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
+
+    const writer = await legacyAdmin.connect();
+    try {
+      await writer.query('BEGIN');
+      await writer.query("UPDATE app_configs SET published=false WHERE key=$1", [key]);
+      expect(await modules.read(key, 'authenticated')).toEqual({[key]: 'first'});
+      await writer.query('ROLLBACK');
+    } finally { writer.release(); }
+    expect(changes).toBe(0);
+    // Older writers may change the published document without bumping the application revision.
+    await legacyAdmin.query(`UPDATE app_configs SET value='"second"' WHERE key=$1`, [key]);
+    await vi.waitFor(() => expect(changes).toBeGreaterThan(0));
+    expect(await modules.read(key, 'authenticated')).toEqual({[key]: 'second'});
+    expect(configReads()).toBe(2);
+
+    // Only terminate this test's own dedicated LISTEN session, as its unprivileged owner.
+    const stopped = await readPool.query(`SELECT pg_terminate_backend(pid) AS stopped FROM pg_stat_activity
+      WHERE datname=current_database() AND usename=current_user AND application_name=$1`, [name]);
+    expect(stopped.rows).toEqual([{stopped:true}]);
+    await vi.waitFor(() => expect(events.listening).toBe(false));
+    await legacyAdmin.query("UPDATE app_configs SET access_scope='public' WHERE key=$1", [key]);
+    await expect(modules.read(key, 'authenticated')).rejects.toMatchObject({code:'APP_CONFIG_NOT_FOUND'});
+    await vi.waitFor(() => expect(events.listening).toBe(true), {timeout:6500});
+    expect(await modules.read(key, 'public')).toEqual({[key]: 'second'});
+    const beforeHit = configReads();
+    expect(await modules.read(key, 'public')).toEqual({[key]: 'second'});
+    expect(configReads()).toBe(beforeHit);
+    const outage = vi.spyOn(redis, 'get').mockRejectedValue(new Error('cache offline'));
+    expect(await modules.read(key, 'public')).toEqual({[key]: 'second'});
+    expect(configReads()).toBe(beforeHit + 1);
+    outage.mockRestore();
+  } finally {
+    await events.close();
+    redis.disconnect();
+    await Promise.all([listenerPool.end(), readPool.end(), legacyAdmin.end()]);
+    await pool.query('DELETE FROM user_sessions WHERE user_id=ANY($1::uuid[])', [users]);
+    await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [users]);
+  }
+}, 15_000);
+
+it('rejects a late refill of an older home module immediately after an admin save', async () => {
+  const key = 'home_filter', redisKey = releaseCachePrefix(apiConfig) + ':home-module:v2:' + key;
+  const readers = poolFor(apiConfig), redis = new Redis(apiConfig.redisCacheUrl);
+  const events = new PgEvents(readers, ['home_module_changes']);
+  const modules = new HomeModules(readers, apiConfig, redis, events);
+  try {
+    // Keep the real listener connected but withhold delivery to this reader. This
+    // models the interval after an admin response and before the API handles NOTIFY.
+    await events.subscribe('home_module_changes', null, () => undefined);
+    const first = await publish(key, await scalarTemplate(), 'before');
+    expect(first.statusCode, first.body).toBe(200);
+    expect(await modules.read(key, 'public')).toEqual({[key]: 'before'});
+    const delayed = await redis.get(redisKey);
+    expect(delayed).toEqual(expect.any(String));
+    const saved = await saveValue(key, 'after', first.json().data.revision);
+    expect(saved.statusCode, saved.body).toBe(200);
+    await redis.set(redisKey, delayed!, 'EX', 86_400);
+    expect(await modules.read(key, 'public')).toEqual({[key]: 'after'});
+  } finally {
+    await events.close();
+    redis.disconnect();
+    await readers.end();
   }
 });

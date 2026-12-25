@@ -17,7 +17,7 @@ export function mockKnowledgeIndex():HybridIndex & {points:Map<string,IndexPoint
   &&(!options.filter?.sourceTypes||options.filter.sourceTypes.includes(p.sourceType))
   &&(!options.filter?.assetKinds||(p.assetMetadata&&options.filter.assetKinds.includes(p.assetMetadata.assetKind)))
   &&(!options.filter?.time||(p.assetMetadata&&withinTime(p.assetMetadata,options.filter.time)))
-  &&p.content.toLowerCase().includes(query.split(/\s/u)[0]!.toLowerCase())).slice(0,options.limit).map(p=>({chunkKey:p.id,content:p.content,score:1}));
+  &&(p.sparseText??p.content).toLowerCase().includes(query.split(/\s/u)[0]!.toLowerCase())).slice(0,options.limit).map(p=>({chunkKey:p.id,content:p.content,score:1}));
  const common={points,ensureReady:async()=>{},upsert:async(rows:readonly IndexPoint[])=>{for(const p of rows)points.set(p.id,p);},deletePoints:async(ids:readonly string[])=>{for(const id of ids)points.delete(id);},close:async()=>{},searchKeyword:search};
  return {...common,kind:'hybrid',updateAssetMetadata:async(ids,assetMetadata)=>{for(const id of ids){const point=points.get(id);if(point)points.set(id,{...point,assetMetadata});}},keyword:{...common,kind:'keyword'},search:async(_v,o)=>search('',o),hybridSearch:async(_v,q,o)=>search(q,o)};
 }

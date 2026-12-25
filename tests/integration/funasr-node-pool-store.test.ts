@@ -4,6 +4,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
 import { FunAsrNodePoolStore, type FunAsrNodePoolState } from '../../src/modules/funasr/node-pool-store.js';
 import { AckNodePoolStore } from '../../src/modules/processing-nodes/ack-pool-store.js';
+import { DocumentAckNodePoolStore } from '../../src/modules/processing-nodes/document-ack.js';
+import { loadDocumentAckConfig } from '../../src/config/document-ack.js';
+import { documentAckNode } from '../../src/modules/processing-nodes/model.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -29,6 +32,60 @@ beforeAll(() => migrate(migrationConfig), 20_000);
 afterAll(() => Promise.all([migrator.end(), worker.end(), replica.end(), admin.end()]));
 
 describe('FunASR node pool coordination', () => {
+  it('keeps the old ACK coordinator SQL writable after adding the physical binding fields', async () => {
+    const store = new AckNodePoolStore(worker, target());
+    const observed = new Date();
+    const endpoints = [randomUUID()];
+    // The deployed coordinator's column list excludes both new fields.
+    await worker.query(`INSERT INTO public.funasr_ack_node_pools
+      (pool_key, started_at, ready_at, max_concurrency, document_ready_endpoints, document_observed_at)
+      VALUES ($1,$2,$2,4,$3,$2)`, [store.key, observed, endpoints]);
+    const { rows } = await worker.query(`SELECT max_concurrency, document_ready_endpoints, document_observed_at
+      FROM public.funasr_ack_node_pools WHERE pool_key=$1`, [store.key]);
+    expect(rows).toEqual([{ max_concurrency: 4, document_ready_endpoints: endpoints, document_observed_at: observed }]);
+    await worker.query('UPDATE public.funasr_ack_node_pools SET idle_since=$2 WHERE pool_key=$1', [store.key, observed]);
+    const read = await store.read();
+    expect(read).toMatchObject({ idleSince: observed, documentReadiness: { endpointIds: endpoints, bindings: {} } });
+    expect(read.documentRemoval).toBeUndefined();
+  });
+
+  it('uses physical assignment history and protects legacy and reserved work when selecting idle nodes', async () => {
+    const ack = loadDocumentAckConfig({
+      APP_ENV: 'test', PROCESSING_NODE_DOCUMENT_ACK_ENABLED: 'true',
+      PROCESSING_NODE_DOCUMENT_ACK_REGION_ID: 'cn-beijing',
+      PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID: 'c' + randomUUID().replaceAll('-', ''),
+      PROCESSING_NODE_DOCUMENT_ACK_POOL_ID: 'np' + randomUUID().replaceAll('-', ''),
+      PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS: [0, 1, 2].map(i => `http://docling-${i}.headless.test.svc:8000`).join(','),
+    })!;
+    const store = new DocumentAckNodePoolStore(worker, ack);
+    const now = Date.now();
+    const members = [0, 1, 2].map(i => ({ instanceId: 'i-fixture' + i, nodeName: 'node-' + i, createdAt: now - 600_000 }));
+    const ids = await Promise.all(ack.endpoints.map(async (endpoint, i) => {
+      const id = randomUUID();
+      const binding = i === 2 ? undefined : { instanceId: members[i]!.instanceId, nodeName: members[i]!.nodeName, podUid: randomUUID() };
+      await worker.query(`INSERT INTO public.processing_node_assignments(request_id,node_id,capability,snapshot,started)
+        VALUES ($1,$2,'document',$3,$4)`, [id, endpoint.nodeId, JSON.stringify(documentAckNode(ack, endpoint, binding)), i === 0]);
+      return id;
+    }));
+    try {
+      await store.withLock(async (_state, _save, client) => {
+        expect(await store.idleInstances(client, now, members)).toEqual([]);
+        await client.query('UPDATE public.processing_node_assignments SET settled=true,settled_at=$2 WHERE request_id=$1',
+          [ids[2], new Date(now - 100_001)]);
+        // A reserved, unstarted slot and the unreachable active assignment are still protected.
+        expect(await store.idleInstances(client, now, members)).toEqual(['i-fixture2']);
+        await client.query('UPDATE public.processing_node_assignments SET settled=true,settled_at=$2 WHERE request_id=$1',
+          [ids[1], new Date(now - 10_000)]);
+        expect(await store.idleInstances(client, now, members)).toEqual(['i-fixture2']);
+        expect(await store.idleInstances(client, now + 90_001, members)).toEqual(['i-fixture1', 'i-fixture2']);
+        const reusedName = [{ ...members[0]!, instanceId: 'i-reused' }, ...members.slice(1)];
+        expect(await store.idleInstances(client, now + 90_001, reusedName)).toEqual(['i-fixture1', 'i-fixture2']);
+      });
+    } finally {
+      await migrator.query('DELETE FROM public.processing_node_assignments WHERE request_id=ANY($1::text[])', [ids]);
+    }
+  });
+
   it('serializes one pool across replicas and persists intent before the lock is released', async () => {
     const poolTarget = target();
     const first = new FunAsrNodePoolStore(worker, poolTarget);

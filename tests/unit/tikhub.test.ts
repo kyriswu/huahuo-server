@@ -68,7 +68,7 @@ describe('TikHub protocol using synthetic responses',()=>{
     const {extractor,url,fetchImpl}=fixture({data:{items:[{id,note_card:{note_id:id,type:'normal',title:'笔记',
       image_list:[{url_default:'https://img.example/a.jpg',url:''},{url:'https://img.example/b.jpg'}]}}]}});
     const result=await extractor.extract(note+'?xsec_token=test%2Bvalue%3D&source=other',signal());
-    expect(result).toMatchObject({imageOnly:true,platform:'xiaohongshu'});
+    expect(result).toMatchObject({contentType:'article',platform:'xiaohongshu'});
     expect(result.markdown).toMatch(/a\.jpg[\s\S]*b\.jpg/u);
     expect(url().pathname).toBe('/api/v1/xiaohongshu/web_v3/fetch_note_detail');
     expect(Object.fromEntries(url().searchParams)).toEqual({note_id:id,xsec_token:'test+value='});

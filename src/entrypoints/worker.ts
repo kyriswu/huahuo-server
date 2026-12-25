@@ -7,6 +7,7 @@ import { serve } from './runtime.js';
 import { buildBase } from '../apps/base.js';
 import { ApplicationMetrics } from '../plugins/metrics.js';
 import { createConfiguredJevClient, JevService } from '../modules/jev/service.js';
+import { ProcessingNodes } from '../modules/processing-nodes/service.js';
 
 if (process.argv[2] === '--prepare-audio') {
   const { runAudioPreparation } = await import('./worker-audio.js');
@@ -25,6 +26,12 @@ if (process.argv[2] === '--prepare-audio') {
   }
 } else {
   const config=loadConfig('worker');const dependencies=createDependencies(config);
+  const processingNodes = new ProcessingNodes(dependencies.pool!, config);
+  try {
+    await processingNodes.prepareDocumentAckCapacity();
+  } finally {
+    await processingNodes.close();
+  }
   const metrics=new ApplicationMetrics(config);
   const background:{workers?:ReturnType<typeof createTaskWorkers>;graph?:ReturnType<typeof startGraphWorker>;
     tagging?:ReturnType<typeof startNewsTagging>}={};

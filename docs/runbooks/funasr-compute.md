@@ -1,6 +1,6 @@
 # FunASR 算力适配器
 
-测试环境的转写使用 Fun-ASR-Nano-2512。Worker 为首次执行的转写任务扩容时先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 转写使用 FunASR 专用池 `nodepool-funasr-elastic`。各路使用同一版本的 Nano。新环境默认关闭异步转写。
+测试环境的转写使用 Fun-ASR-Nano-2512。Worker 为首次执行的转写任务扩容时先并行申请已配置的单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 转写使用 FunASR 专用池 `nodepool-funasr-elastic`。各路使用同一版本的 Nano。新环境默认关闭异步转写。
 
 ## 管理后台的 ASR 状态和调度
 
@@ -98,7 +98,7 @@ ACS Worker 通过 `FUNASR_COMPUTE_MAX_PODS` 启用按槽派发，可设为 1–5
 
 每轮先并行申请 BestEffort GPU，再用同一名单申请 Default GPU。两批均失败且清理完成后，若配置了 `FUNASR_COMPUTE_CPU_IMAGE`，提交一台 4 vCPU、16 GiB 的通用型 ACS CPU Pod。同一个配置的下一轮从 BestEffort GPU 重新开始。各实例使用独立的 Job、Pod UID 与私网地址，确认 Nano 模型、运行设备和并发容量后参与派发。[ACS 算力类型与实例规格](https://help.aliyun.com/en/cs/user-guide/acs-pod-instance-overview)
 
-自动任务共用原业务队列。按音频长度、实例类型和正在执行的任务估算完成时间，优先用已有空位。CPU 暂以音频秒数除以 8、GPU 除以 15 估算，另加 5 秒固定开销，实际并发以服务报告为准。配置了 ACK CPU 时也可以使用它的就绪槽位。已配置 ACK 回退的环境，整轮 ACS 容量申请失败后按积压启动原 ACK 池。若配置了 ACS CPU，先尝试该候选，整轮失败后才进入 ACK 冷启动。等待 ACK 就绪的自动任务仍可使用之后恢复的 ACS 容量。显式选择「仅用 ACK CPU」的任务按创建时保存的策略运行。
+自动任务共用原业务队列。按音频长度、实例类型和正在执行的任务估算完成时间，优先用已有空位。就绪 GPU 的型号、主机和推理参数与下表的实测组合一致时，按短音频或持续负载整卡吞吐的一半估算每路速度，并加 5 秒交付开销。普通任务优先使用预计更快的空位，恢复任务仍优先使用非抢占式空位。实际容量以服务报告为准。配置了 ACK CPU 时也可以使用它的就绪槽位。已配置 ACK 回退的环境，整轮 ACS 容量申请失败后按积压启动原 ACK 池。若配置了 ACS CPU，先尝试该候选，整轮失败后才进入 ACK 冷启动。等待 ACK 就绪的自动任务仍可使用之后恢复的 ACS 容量。显式选择「仅用 ACK CPU」的任务按创建时保存的策略运行。
 
 PostgreSQL 在同一事务内占用槽位并登记原 Outbox。空闲待命的 ACS 调度每分钟查一次原待派索引，收到 Redis 提示则提前检查。明确拒单退回原队列并遵守退避。接单回执未知时固定原实例和提交键。确认原实例消失后，只恢复原来绑定到它的任务，最多重投一次。已取消任务直接收尾，已入库的结果继续交付。各 ACS 实例独立计算空闲时间并回收。超过算力等待期限仍未派发的任务退出队列并释放积分预留。
 
@@ -177,11 +177,39 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，使用测试环境的 FunASR 专用 ACK CPU 池。 |
 | `FUNASR_ACK_CALLBACK_ORIGIN` | 启用 ACK 回退时的 CPU 私网回调 origin，沿用 ACK 集群内的 API Service |
 | `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批等待 Pod 调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限。 |
-| `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）。同一机型、可用区和主机规格算一个候选，最多 10 个。每个候选参与两批申请，可用 `qos` 为某一批指定不同驱动，省略 `qos` 的配置供默认型使用，并在没有专属配置时供 BestEffort 使用。 |
+| `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）和实测 `inference`（`workers` 1–2、`cpuThreads`、可选 `nanoBatchSize` 1–32）。每路 CPU 线程乘实例数不得超过主机核数。配置了候选推理参数时覆盖全局 GPU 实例数，实际接单容量以 `/readyz` 为准。同一机型、可用区和主机规格算一个候选，最多 10 个。两档算力可分别指定参数，缺少专属配置时复用另一档。 |
 | `FUNASR_COMPUTE_BATCH_SIZE` | 旧申请的每批并行候选数，默认 3，支持 1–8。新申请每批并行尝试名单中的所有候选。 |
 | `FUNASR_COMPUTE_KUBE_REQUEST_TIMEOUT_MS` | 单次 Kubernetes 请求超时，默认 10000 毫秒 |
 | `FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS` | 每批启动期限，默认 600 秒 |
 | `FUNASR_COMPUTE_LIFETIME_SECONDS` | 候选 Job 自启动起的最长运行时间，默认 3600 秒 |
+
+### GPU 代表规格基准
+
+2026-12-21 在代表性显存档位比较同一组 300 秒混合公开音频，得到以下候选配置。表中的吞吐为整张卡每秒处理的音频秒数，包含异步提交、结果领取和 ACK。
+
+| GPU / 标称显存 | 主机 vCPU / 主存 | 推理实例 | 每实例 CPU 线程 | Nano 合批 | 实测吞吐 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| T4 / 16 GB | 8 / 32 GiB | 2 | 4 | 16 | 32.8 |
+| A10 / 24 GB | 6 / 24 GiB | 2 | 3 | 16 | 65.1 |
+| L20 / 48 GB | 6 / 24 GiB | 2 | 3 | 16 | 105.6 |
+
+T4 的合批比较使用 ECI 真机，A10 和 L20 使用 ACS。单卡 GPU 推理实例数继续限制为 1–2。增加到 3 个或更多实例的对照测试显示吞吐下降、显存峰值上升。6 核主机与相同卡型的 8 核主机在合批 16 时的吞吐差异约 0–2%。对于暂时未获得库存的 32 GB 档 G59，可从 A10 的 6 核、24 GiB 主存、2 实例、3 线程、合批 16 推算初始候选，实际可用容量和吞吐由该卡的就绪回执和运行数据确认。
+
+按组合记录的实际 GPU/CPU 资源、持续负载与长录音指标，以及 GPU 费率临界比例和弹性预测依据见 [2026-12-21 算力基准归档](../benchmarks/2026-12-21-compute/README.md)。
+
+无可用实例时按原流程冷启动。已有容量时，Worker 按派发顺序模拟继续排队和多申请一台两种情况。并行申请按配置中预计最先就绪的实测组合做乐观预测，T4、A10、L20 分别按约 186、74、55 秒模型启动时间另加 15 秒预留，按双路估算。库存不足时实际胜出的机型可能不同，后续使用真实就绪结果。无匹配组合按原 90 秒单路估计。任务排队满 15 秒且预计可提前完成至少 60 秒时扩容。全池任务均已超出预计处理时间且队首等待满 120 秒时保留扩容兜底。排队预测不延后已有机器可以立即接手的任务。
+
+未匹配实测配置时，CPU 按 8 倍速估算，GPU 对 600 秒以内的音频按 15 倍速、超过 600 秒按 10 倍速估算。实例剩余寿命判断始终沿用保守估算与 60 秒交付余量。单任务实际执行期限由 Worker 的 `FUNASR_TASK_TIMEOUT_MS` 配置。
+
+### 腾讯天籁兜底
+
+仅 ACS 池的 Worker 读取 `TENCENT_TIANLAI_ENABLED`，默认关闭。开启时配置 `TENCENT_TIANLAI_SECRET_ID`、`TENCENT_TIANLAI_SECRET_KEY`，授予录音文件提交和结果查询权限。可选 `TENCENT_TIANLAI_HOTWORDS` 按 `花火|5,语音识别|5` 格式传入，最多 128 个词。Worker 使用标准 HTTPS 代理环境。实时语音临时凭据仍由 API 单独签发。
+
+每次派发先填满已就绪实例的空闲槽位。剩余任务按队列顺序预计完成时间，从任务创建起算，录音 2 分钟以内目标 1 分钟，2 至 30 分钟目标 5 分钟，超过 30 分钟目标 9 分钟，未知时长按 5 分钟。已有实例预计能按时完成时留在原队列。超出目标的首次音频资产转写，按 A10 BestEffort 每小时 3.192 元、启动 89 秒、双槽处理和配置的空闲时长，和天籁每音频小时 0.8 元比较。预计新开 GPU 能按时完成且更省时沿用原扩容逻辑，其余由天籁兜底。费用和耗时为调度估算，实际机型、抢占、计费区间和任务到达间隔会影响结果。
+
+天籁使用 `16k_zh_en_meeting`，单声道、自动说话人分离，直接上传不超过 5,000,000 字节的支持格式，按句保存正文、发言人和毫秒时间戳。服务端沿用现有声纹和转写入库。Worker 持久化任务号后轮询，超时、拒绝或缺少必要字段时回退原算力池，同一提交只调用一次天籁。明确选择 ACK CPU 的任务沿用其指定策略。回退后以最终处理引擎记录日志，前次发起计入上传次数。
+
+停用时关闭 Worker 开关，先确认天籁在途任务已经结束或回退，再回退旧镜像。价格和传输限制见 [腾讯云录音文件 API](https://cloud.tencent.com/document/product/1093/37823)、[腾讯云计费](https://cloud.tencent.com/document/product/1093/35686)、[ACS 计费](https://help.aliyun.com/zh/cs/product-overview/product-billing-rules)。
 
 ### ACS GPU 优先，ACK CPU 接管
 

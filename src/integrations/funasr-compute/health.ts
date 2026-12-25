@@ -33,6 +33,11 @@ function readyCapacity(body: Record<string, unknown> | null) {
     ? capacity : null;
 }
 
+export async function fixedGpuCapacity(baseUrl:string, signal?:AbortSignal) {
+  const body = await readReadyResponse(baseUrl,'cuda:0',signal);
+  return body && {slots:readyCapacity(body) ?? undefined};
+}
+
 export async function checkFunAsrReady(baseUrl: string, signal?: AbortSignal, device: FunAsrDevice = 'cuda:0'): Promise<boolean> {
   return device === 'cpu'
     ? (await readFunAsrCpuCapacity(baseUrl, signal)) !== null

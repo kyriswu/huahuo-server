@@ -16,8 +16,9 @@ function fixture(existing=false){
  let otpHash='',session:SessionFixture|undefined;
  const result=(rows:unknown[]=[])=>({rows,rowCount:rows.length});
  const client=Object.assign(new EventEmitter(),{
-  async query(sql:string,values:unknown[]=[]){
-   sql=sql.trimStart();
+  async query(input:string|{text:string;values:unknown[]},values:unknown[]=[]){
+   const sql=(typeof input==='string'?input:input.text).trimStart();
+   if(typeof input!=='string')values=input.values;
    calls.push({sql,values});
    if(/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory)/.test(sql))return result();
    if(sql.startsWith('INSERT INTO auth_rate_limits'))return result([{hits:1}]);
@@ -36,6 +37,7 @@ function fixture(existing=false){
    if(sql.startsWith('INSERT INTO user_sessions')){session={id:String(values[0]),user_id:String(values[1]),accessJti:String(values[4]),accessHash:String(values[5]),revoked:false};state.sessionExpiresAt=values[7] as Date;return result();}
    if(sql.startsWith('INSERT INTO refresh_tokens')){refreshes.set(String(values[0]),{session_id:String(values[1]),consumed_at:null,valid:true});return result();}
    if(sql.startsWith('INSERT INTO user_agreement_acceptances')||sql.startsWith('INSERT INTO user_audit_events'))return result();
+   if(sql.startsWith('WITH templates AS MATERIALIZED')&&sql.includes('FROM default_content_assets'))return result();
    if(sql.startsWith('SELECT u.id,u.display_name'))return result([{id:state.userId,display_name:'测试用户',time_zone:'UTC',phoneMasked:'138****0001'}]);
    if(sql.startsWith('SELECT id,updated_at FROM workspaces'))return result([{id:'11111111-1111-4111-8111-111111111111',updated_at:new Date()}]);
    if(sql.startsWith('SELECT p.id,p.name'))return result();

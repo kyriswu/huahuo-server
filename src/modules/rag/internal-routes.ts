@@ -7,7 +7,7 @@ export function registerInternalRagRoutes(app: FastifyInstance, query: RagQueryS
   const {route,handler}=createRagQueryRoute(query,async request=>{
     if(!request.authScope)throw new DomainError(401,'UNAUTHORIZED');
   });
-  app.post('/rag/query',{...route,config:{internalApi:{auth:'trusted-scope',runtimeSettings:true}}},
+  app.post('/rag/query',{...route,config:{internalApi:{auth:'trusted-scope', chatExecution: true,runtimeSettings:true}}},
     (request, reply) => {
       request.body = { assetMode: 'links', ...(request.body as RagQueryInput) };
       return handler(request, reply);

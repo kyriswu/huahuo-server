@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config/config.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { queues, worldQueues } from '../modules/tasks/task-policy.js';
+import { queues, worldAsrQueue, worldQueues } from '../modules/tasks/task-policy.js';
 import { telemetryIdentity } from '../observability/identity.js';
 import type { WorldSearchResult } from '../modules/external-world/search/contracts.js';
 import type { DecisionStats } from '../modules/external-world/search/decision.js';
@@ -11,18 +11,18 @@ import type { Platform } from '../modules/collection-config/plan.js';
 
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
 const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'storage.delete',
-  'kb.content-asset-index', 'kb.content-asset-cleanup', 'rag.document-ingest', 'rag.toc-refresh', 'rag.document-cleanup',
-  'text.ingest', 'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
+  'kb.content-asset-index', 'kb.content-asset-cleanup',
+  'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
 const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 3600];
-const taskQueues = [...queues, 'voiceprint', 'asset-graph', ...worldQueues] as const;
+const taskQueues = [...queues, 'voiceprint', 'asset-graph', worldAsrQueue, ...worldQueues] as const;
 export type TaskResult = 'success' | 'failure';
 export type TaskStage = 'outbox' | 'redis_wait' | 'execution';
 export type DocumentStage = 'probe' | 'node_admission' | 'job_queue' | 'chunk_queue_max' |
   'parse_wall' | 'pipeline_total' | 'image_publish' | 'write_back';
 export type TaskDispatchResult = 'success' | 'publish_failed' | 'confirm_failed' | 'confirm_stale';
 export type ClientOutcome = 'success' | 'http_error' | 'business_error' | 'network_error' | 'timeout' | 'cancelled' | 'response_error';
-export type GraphReadView = 'overview' | 'focus';
+export type GraphReadView = 'overview' | 'focus' | 'topology';
 export type GraphReadOutcome = 'success' | 'busy' | 'failure' | 'cancelled';
 export type GraphJobOutcome = 'completed' | 'empty' | 'superseded' | 'authorization_lost' | 'failed' | 'retry' | 'lease_lost' | 'contended';
 export interface ClientObservation { dependency: string; operation: string; method: string; status?: number; outcome: ClientOutcome; seconds: number; }
@@ -252,7 +252,7 @@ export class ApplicationMetrics implements TaskMetrics {
     this.graphJobDuration.observe({ outcome }, Math.max(0, seconds));
   }
   recordStream(kind: string, outcome: string, durationSeconds: number, firstEventSeconds?: number, eventCount = 0) {
-    const labels = { kind: known(kind, ['node_status', 'document_trial', 'state']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
+    const labels = { kind: known(kind, ['node_status', 'state', 'app_events']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
     this.streams.inc(labels); this.streamDuration.observe(labels, Math.max(0, durationSeconds));
     if (firstEventSeconds !== undefined) this.streamFirstEvent.observe({ kind: labels.kind }, Math.max(0, firstEventSeconds));
     this.streamEvents.inc({ kind: labels.kind }, Math.max(0, eventCount));

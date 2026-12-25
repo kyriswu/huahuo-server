@@ -1,9 +1,6 @@
 import { createTestTaskEngine } from '../support/task-engine.js';
-import {DocumentAckNodePoolStore} from '../../src/modules/processing-nodes/document-ack.js';
-import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
 import {createHash,randomUUID} from 'node:crypto';
-import {Readable} from 'node:stream';
 import pg from 'pg';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -19,14 +16,12 @@ import {uuidFor} from '../../src/modules/kb/repository.js';
 import {snapshotForSource,kbEmbedding,kbTokenizer} from '../../src/modules/kb/profile.js';
 import {splitKnowledgeContent} from '../../src/modules/kb/split.js';
 import {mockKnowledgeIndex} from '../support/kb-index.js';
-import {mockOssUploadConfig,testOssConfig} from '../support/oss-upload.js';
+import {mockOssUploadConfig} from '../support/oss-upload.js';
 import type {KbBuild,KbSnapshot} from '../../src/modules/kb/types.js';
 import {RagQueryService,ragImageKey,type RagImageRequest} from '../../src/modules/rag/query-service.js';
 import {RagImageLinks} from '../../src/modules/rag/image-links.js';
 import {StorageService} from '../../src/modules/storage/service.js';
-import {RagIngestionRepository} from '../../src/modules/rag/repository.js';
-import {RagIngestionJobs} from '../../src/modules/rag/jobs.js';
-import {LocalStorageAdapter,storageFor} from '../../src/modules/storage/port.js';
+import {storageFor} from '../../src/modules/storage/port.js';
 import {transaction} from '../../src/modules/identity/store.js';
 import {auditKbPage,type AuditCursor,type ExternalPoint} from '../../src/modules/kb/consistency.js';
 import {createMilvusInspection} from '../../src/integrations/search-index/milvus-inspection.js';
@@ -34,15 +29,13 @@ import {repairKbSource} from '../../src/modules/kb/consistency-repair.js';
 import {kbSourceProgress,kbTaskBacklog} from '../../src/modules/kb/source-status.js';
 import {listPublishedBuilds} from '../../src/modules/kb/read.js';
 import {SearchQueryTiming} from '../../src/modules/rag/query-timing.js';
-import {TextIngestionService} from '../../src/modules/text-ingestion/service.js';
-import {TextIngestionJobs} from '../../src/modules/text-ingestion/jobs.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import {QueuePublisher} from '../../src/modules/tasks/publisher.js';
 import {createTaskWorkers} from '../../src/apps/worker.js';
 import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
 import {knowledgeIndex,type IndexFactory} from '../../src/modules/kb/profile.js';
 import {requireIndexKind} from '../../src/lib/search-index/factory.js';
-import type {HybridIndex,KeywordIndex,KeywordPoint,RecallHit,SearchOptions} from '../../src/lib/search-index/types.js';
+import type {HybridIndex,SearchOptions} from '../../src/lib/search-index/types.js';
 import {buildApiServer} from '../../src/apps/api-server.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
@@ -67,7 +60,7 @@ const memory=mockKnowledgeIndex();
 const targets:string[]=[];
 const factory:IndexFactory=(snapshot:KbSnapshot)=>{
  targets.push(snapshot.target.collection);
- return process.env.TEST_MILVUS_ADDRESS?knowledgeIndex(config,snapshot,undefined,wp):snapshot.mode==='hybrid'?memory:memory.keyword;
+ return process.env.TEST_MILVUS_ADDRESS?knowledgeIndex(config,snapshot,undefined,wp):memory;
 };
 const embeddings=vi.fn(async(s:KbSnapshot)=>kbEmbedding(config,s));
 const deps={index:factory,embedding:(s:KbSnapshot)=>{const e=kbEmbedding(config,s);return {...e,model:s.embedding!.model,dimensions:1024,embed:vi.fn(async(texts:string[])=>{await embeddings(s);return e.embed(texts);})};}};
@@ -120,27 +113,10 @@ async function runAssetCleanup(userId:string){
  expect(await engine.finish(attempt,result.digest,result.bytes)).toBe(true);
 }
 async function create(body='PostgreSQL 数据库支持 MVCC 和 B-tree 索引。'){const f=await fixture(false);const contentAsset=await assets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'KB fixture',parts:{raw:body}},randomUUID());return {...f,contentAsset};}
-async function saveParsedFile(versionId:string,body:string){
- const bytes=Buffer.from(body),uri=`phase4-${versionId}.md`;
- await storageFor(config).put(uri,Readable.from([bytes]),'text/markdown',bytes.length);
- await root.query(`UPDATE rag_ingestion_versions SET canonical_content_uri=$2,raw_markdown_uri=$2,content_hash=$3,
-  status='PARSED',current_stage='PARSED' WHERE id=$1`,[versionId,uri,createHash('sha256').update(bytes).digest('hex')]);
- await root.query("UPDATE tasks SET queue='indexing' WHERE id=(SELECT task_id FROM rag_ingestion_versions WHERE id=$1)",[versionId]);
-}
-async function finishFile(worker:RagIngestionJobs,jobId:string){
- const attempt=await claimTask(jobId),result=await worker.execute(attempt);
- if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
- expect(await engine.finish(attempt,result.digest,result.bytes)).toBe(true);
-}
-async function visibleFiles(userId:string){
- return (await root.query<{id:string}>(`SELECT id FROM rag_ingestion_versions WHERE user_id=$1
-  AND active AND status='SUCCEEDED' AND deleted_at IS NULL ORDER BY id`,[userId])).rows.map(row=>row.id);
-}
-async function switchFileWorkspace(userId:string){
- await root.query('UPDATE workspaces SET is_default=false WHERE user_id=$1 AND is_default',[userId]);
- await root.query(`INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'Second KB',true,$3)`,
-  [randomUUID(),userId,randomUUID()]);
-}
+
+
+
+
 async function readAssetPoints(assetId:string,userId:string):Promise<DiffPoint[]>{
  if(!process.env.TEST_MILVUS_ADDRESS)return [...memory.points.values()]
   .filter(point=>point.sourceId===assetId&&point.userId===userId)
@@ -170,7 +146,7 @@ async function assertAssetConsistency(assetId:string,userId:string,content:strin
  expect(published).toHaveLength(1);
  const build=published[0]!;
  expect(build).toMatchObject({source_revision:revision,status:'ready'});
- const {chunks}=await splitKnowledgeContent(content,'hybrid',{format:'markdown',tokenizer:await kbTokenizer(build.snapshot)});
+ const {chunks}=await splitKnowledgeContent(content,'hybrid',{format:'markdown',rules:build.snapshot.rules,tokenizer:await kbTokenizer(build.snapshot)});
  const rows=(await root.query('SELECT * FROM kb_content_asset_hybrid_chunks WHERE build_id=$1 ORDER BY ordinal',[build.id])).rows;
  expect(rows).toHaveLength(chunks.length);
  expect(build.chunk_count).toBe(chunks.length);
@@ -184,7 +160,21 @@ async function assertAssetConsistency(assetId:string,userId:string,content:strin
 }
 beforeAll(async()=>{await migrate(loadConfig('migrate',{DATABASE_URL:url}));await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true,"rag.embeddingBatchSize":2,"rag.embeddingMaxRetries":0}'::jsonb,revision=revision+1`);});
 afterAll(async()=>{await queries.close();await root.query(`UPDATE runtime_configuration SET "values"="values"-'features.contentAssetIndexing'-'rag.embeddingBatchSize'-'rag.embeddingMaxRetries',revision=revision+1`);await Promise.all([pool.end(),wp.end(),root.end()]);await rm(temp,{recursive:true,force:true});});
-describe('two-mode knowledge indexing with real dependencies and deterministic model',()=>{
+describe('asset knowledge indexing with real dependencies and deterministic model',()=>{
+ it('publishes an 800-character asset chunk and retrieves its last keyword',async()=>{
+  const suffix=' deliveryneedle';
+  const body='甲'.repeat(800-suffix.length)+suffix;
+  const {scope,contentAsset}=await create(body);
+  const build=await runContentAsset(contentAsset.contentAssetId);
+  expect(build.snapshot.rules).toMatchObject({maxChars:800,overlapChars:50});
+  const rows=(await root.query('SELECT char_count,source_start,source_end,index_status FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows;
+  expect(rows).toEqual([{char_count:800,source_start:0,source_end:800,index_status:'ready'}]);
+  const result=await queries.query(scope,{query:'deliveryneedle',mode:'keyword',documentKey:contentAsset.contentAssetId});
+  expect(result.results[0]).toMatchObject({content:body});
+  await expect(root.query('UPDATE kb_content_asset_hybrid_chunks SET char_count=801 WHERE build_id=$1',[build.id]))
+   .rejects.toMatchObject({code:'23514',constraint:'kb_content_asset_hybrid_chunks_char_count_check'});
+ });
+
  it('RAG budget: PostgreSQL withholds oversized bodies and query can return a valid partial result',async()=>{
   const {scope}=await fixture(false),index=mockKnowledgeIndex();
   const writer=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index});
@@ -205,33 +195,6 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(timing.snapshot()).toMatchObject({originBytes:Buffer.byteLength(texts[1]!),limits:['origin_bytes']});
    await expect(service.query(scope,{mode:'keyword',query:'budgetneedle',documentKey:owned[0]!.source_id})).rejects.toMatchObject({code:'RAG_SEARCH_UNAVAILABLE'});
   }finally{await service.close();}
- });
- it('RAG budget: stops an oversized object stream and avoids opening the next source',async()=>{
-  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config),index=mockKnowledgeIndex().keyword;
-  const writer=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:{index:()=>index}});
-  const bodies=['budgetdoc first','budgetdoc '+ 'x'.repeat(80),'budgetdoc last'];
-  const docs=[];
-  for(const [ordinal,body] of bodies.entries()){
-   const fileName=`budget${ordinal}.md`,created=await repo.create(scope,{ossUrl:`https://fixture.test/${fileName}`,fileName,mimeType:'text/markdown'});
-   await saveParsedFile(created.documentVersionId,body);
-   await finishFile(writer,created.jobId);
-   docs.push(created);
-  }
-  const hits=docs.map(({documentVersionId},i)=>({chunkKey:[...index.points.values()].find(point=>point.sourceId===documentVersionId)!.id,
-   content:bodies[i]!,score:docs.length-i}));
-  const originalRead=LocalStorageAdapter.prototype.read,streams:Readable[]=[];
-  const read=vi.spyOn(LocalStorageAdapter.prototype,'read').mockImplementation(async function(this:LocalStorageAdapter,...args:Parameters<typeof originalRead>){
-   const stream=await originalRead.apply(this,args);streams.push(stream);return stream;
-  });
-  const service=new RagQueryService(pool,config,{index:()=>({...index,searchKeyword:async()=>hits}),limits:{originBytes:40}});
-  try{
-   const timing=new SearchQueryTiming();
-   const result=await service.query(scope,{sourceType:'file',query:'budgetdoc',topK:3},timing);
-   expect(result.results.map(hit=>hit.content)).toEqual([bodies[0]]);
-   expect(read.mock.calls.map(([key])=>key)).toEqual(docs.slice(0,2).map(doc=>`phase4-${doc.documentVersionId}.md`));
-   expect(streams.every(stream=>stream.destroyed)).toBe(true);
-   expect(timing.snapshot().limits).toContain('origin_bytes');
-  }finally{read.mockRestore();await Promise.all([service.close(),writer.close()]);}
  });
  it.skipIf(!process.env.TEST_MILVUS_ADDRESS)('RAG budget: a hot query burst leaves room for another account and concurrent indexing',async()=>{
   const hot=await create('budgethot known evidence'),quiet=await create('budgetquiet known evidence');
@@ -279,9 +242,9 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const memoryWorker=process.env.TEST_MILVUS_ADDRESS?undefined:
    vi.spyOn(ContentAssetIndexJobs.prototype,'execute').mockImplementation(attempt=>execute.call(jobs,attempt));
   try{
-   const {scope,contentAsset}=await create('anchoralpha\n\nobsoletebeta'), id=contentAsset.contentAssetId;
+   const {scope,contentAsset}=await create('# Anchor\nanchoralpha\n\n# Edit\nobsoletebeta'), id=contentAsset.contentAssetId;
    const oldBuild=await latest(id);
-   const body='anchoralpha\n\nnewgamma';
+   const body='# Anchor\nanchoralpha\n\n# Edit\nnewgamma';
    const saved=await assets.updateContentAsset(scope,id,{parts:{raw:body}},contentAsset.etag,randomUUID());
    const current=await latest(id);
    const queue=publisher.queues.get('indexing')!;
@@ -315,7 +278,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    await assertAssetConsistency(id,scope.userId,body,saved.parts.raw!.partRevisionId);
    const found=(await queries.query(scope,{query:'newgamma',mode:'keyword',documentKey:id})).results;
    expect(found.length).toBeGreaterThan(0);
-   expect(found[0]).toMatchObject({partRevisionId:saved.parts.raw!.partRevisionId,content:'newgamma'});
+   expect(found[0]).toMatchObject({partRevisionId:saved.parts.raw!.partRevisionId,content:'# Edit\nnewgamma'});
    const {sourceStart,sourceEnd,content}=found[0]!;
    expect([typeof sourceStart,typeof sourceEnd]).toEqual(['number','number']);
    expect(body.slice(Number(sourceStart),Number(sourceEnd))).toBe(content);
@@ -328,60 +291,6 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    }
   }
  },60_000);
- it('counts queued parser tasks before first delivery and hands demand to the document assignment atomically', async () => {
-  const ackConfig=mockOssUploadConfig(loadConfig('api-server',{...env,
-   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
-   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
-   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://docling-cpu.ns-applications.svc:8080,http://docling-cpu-elastic.ns-applications.svc:8080'}));
-  ackConfig.rag.sourceAllowedHosts.push('fixture-assets.oss-cn-beijing.aliyuncs.com');
-  const ack=ackConfig.processingNodes.documentAck!;
-  const nodes=new ProcessingNodes(wp,ackConfig),store=new DocumentAckNodePoolStore(wp,ack);
-  const text=new TextIngestionService(pool,ackConfig),rag=new RagIngestionRepository(pool,ackConfig);
-  const {scope}=await fixture();
-  const resourceId=randomUUID();
-  await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
-    VALUES($1,$2,'source.pdf','application/pdf',3145728,$1,'etag:fixture','aliyun-oss',$3,'ready')`,
-    [resourceId,scope.userId,testOssConfig.bucket]);
-  const file={ossUrl:'https://fixture-assets.oss-cn-beijing.aliyuncs.com/uploads/'+resourceId,fileName:'source.pdf',mimeType:'application/pdf',sourceResourceId:resourceId};
-  const created=await rag.create(scope,file);
-  await rag.create(scope,file);
-  const upload=await text.create(scope,{source_type:'FILE_UPLOAD',origin_resource_uri:'https://fixture.test/source.pdf'},randomUUID());
-  await text.create(scope,{source_type:'MANUAL_INPUT',raw_content:'manually typed'},randomUUID());
-  expect(await store.counts()).toEqual({queued:1,active:0});
-  const {current_task_id:externalId}=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[upload.id])).rows[0];
-  // The Worker selects ACK for external sources only when no URI node exists.
-  await expect(nodes.bind(externalId+':parse:1','document',{taskId:externalId})).rejects.toMatchObject({phase:'admitting'});
-  expect(await store.counts()).toEqual({queued:2,active:0});
-
-  const requestId=created.jobId+':parse:1';
-  await expect(nodes.bind(requestId,'document',{taskId:created.jobId,nodeId:randomUUID()})).rejects.toMatchObject({code:'PROCESSING_NODE_NOT_FOUND'});
-  expect(await store.counts()).toEqual({queued:2,active:0});
-  const startedAt=new Date();
-  await store.withLock(async(state,save)=>save({...state,startedAt,readyAt:startedAt,maxConcurrency:ack.concurrency,
-   documentReadiness:{endpointIds:[ack.endpoints[1].nodeId],observedAt:startedAt}}));
-  expect((await nodes.bind(requestId,'document',{taskId:created.jobId})).id).toBe(ack.endpoints[1].nodeId);
-  expect(await store.counts()).toEqual({queued:2,active:0});
-  expect((await wp.query('SELECT pending_document_node_id FROM tasks WHERE id=$1',[created.jobId])).rows[0].pending_document_node_id).toBeNull();
-  await wp.query('UPDATE processing_node_assignments SET started=true WHERE request_id=$1',[requestId]);
-  expect(await store.counts()).toEqual({queued:1,active:1});
-
-  const failFile=()=>root.query("UPDATE tasks SET state='failed' WHERE id=(SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1)",[upload.id]);
-  await failFile();
-  expect(await store.counts()).toEqual({queued:0,active:1});
-  await text.retry(scope,upload.id,randomUUID());
-  expect(await store.counts()).toEqual({queued:0,active:1});
-  await failFile();
-  await root.query("UPDATE text_ingestion_jobs SET raw_content='already parsed' WHERE id=$1",[upload.id]);
-  await text.retry(scope,upload.id,randomUUID());
-  expect(await store.counts()).toEqual({queued:0,active:1});
-
-  const cancelled=await rag.create(scope,{...file,idempotencyKey:randomUUID()});
-  expect(await store.counts()).toEqual({queued:1,active:1});
-  await rag.action(scope,cancelled.jobId,'delete');
-  expect(await store.counts()).toEqual({queued:0,active:1});
-  await nodes.settle(requestId);
-  expect(await store.counts()).toEqual({queued:0,active:0});
- });
  it('refreshes cached recall parameters without closing a client still used by an earlier query',async()=>{
   // This cache-lifetime probe wraps the deterministic index; populate that same
   // index even when the rest of the suite uses the real ephemeral Milvus.
@@ -439,7 +348,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const contentAsset=await imageAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'删除竞态',parts:{raw:`imagedelete ![图](asset://${id})`}},randomUUID());await runContentAsset(contentAsset.contentAssetId);
   const signUrl=vi.fn(async()=> 'https://signed.test/image');
   const port=Object.assign(storageFor(config),{signUrl});
-  const resolver=new RagImageLinks(pool,imageConfig,new StorageService(pool,imageConfig,port));
+  const resolver=new RagImageLinks(new StorageService(pool,imageConfig,port));
   const q=new RagQueryService(pool,config,{index:factory,embedding:queryEmbedding,resolveImages:resolver.resolve.bind(resolver),
    rerank:{rerank:async(_query,candidates)=>{
     await imageAssets.deleteContentAsset(f.scope,contentAsset.contentAssetId,contentAsset.etag,randomUUID());
@@ -624,8 +533,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(embed).not.toHaveBeenCalled();expect(index).not.toHaveBeenCalled();
    expect((await app.search(scope,input)).results.map(hit=>hit.ownerRef.id)).toEqual([asset.contentAssetId]);
    expect(search).toHaveBeenCalledTimes(1);
-   expect(search).toHaveBeenCalledWith(expect.any(Array),expect.objectContaining({filter:{sourceIds:[asset.contentAssetId]}}));
-   expect(searchKeyword).toHaveBeenCalledExactlyOnceWith('selectiveneedle',expect.objectContaining({filter:{sourceIds:[asset.contentAssetId]}}));
+   expect(search).toHaveBeenCalledWith(expect.any(Array),expect.objectContaining({filter:{sourceIds:[asset.contentAssetId],assetKinds:['image','audio','link','creative']}}));
+   expect(searchKeyword).toHaveBeenCalledExactlyOnceWith('selectiveneedle',expect.objectContaining({filter:{sourceIds:[asset.contentAssetId],assetKinds:['image','audio','link','creative']}}));
   }finally{await query.close();}
  });
  it('RAG selection: uses all 256 authorized IDs and falls back on count or filter bytes without truncating',async()=>{
@@ -923,7 +832,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await assertAssetConsistency(id,scope.userId,body,prior.source_revision);
  });
  it('RAG ownership: restoration keeps a live retry and rebuilds points removed by cleanup',async()=>{
-  const body='retainalpha\n\nrestorebeta\n\nrestoregamma';
+  const body='# A\nretainalpha\n\n# B\nrestorebeta\n\n# C\nrestoregamma';
   const {scope,contentAsset}=await create(body),id=contentAsset.contentAssetId;
   const retry=await latest(id),attempt=await claimTask(retry.task_id);
   const failing=new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>{
@@ -966,7 +875,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect((await queries.query(scope,{query:'candidate release',documentKey:id,mode:'keyword'})).results).toEqual([]);
  });
  it.each(['pending','ready'] as const)('RAG plan: checks the persisted model input of %s chunks on retry',async status=>{
-  const {scope,contentAsset}=await create('modeldelta\n\nmodelbeta\n\nmodelgamma'),id=contentAsset.contentAssetId;
+  const {scope,contentAsset}=await create('# A\nmodeldelta\n\n# B\nmodelbeta\n\n# C\nmodelgamma'),id=contentAsset.contentAssetId;
   const build=await latest(id),attempt=await claimTask(build.task_id),index=mockKnowledgeIndex();
   const failing=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index,embedding:snapshot=>{
    const adapter=kbEmbedding(config,snapshot);
@@ -989,18 +898,18 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect((await queries.query(scope,{query:'modeldelta',documentKey:id,mode:'keyword'})).results).toEqual([]);
  });
  it('RAG plan: re-embeds a reusable point when its stored input evidence has drifted',async()=>{
-  const {scope,contentAsset}=await create('phaseanchor\n\nphaseold'),id=contentAsset.contentAssetId;
+  const {scope,contentAsset}=await create('# Anchor\nphaseanchor\n\n# Edit\nphaseold'),id=contentAsset.contentAssetId;
   const prior=await runContentAsset(id);
   const {rows:[anchor]}=await root.query<{point_id:string}>(`UPDATE kb_content_asset_hybrid_chunks SET input_hash=$2
    WHERE build_id=$1 AND ordinal=0 RETURNING point_id`,[prior.id,createHash('sha256').update('wrong context').digest('hex')]);
   const oldPoints=await readAssetPoints(id,scope.userId);
   expect(oldPoints.map(point=>point.pointId)).toContain(anchor?.point_id);
-  const body='phaseanchor\n\nphasenew';
+  const body='# Anchor\nphaseanchor\n\n# Edit\nphasenew';
   const updated=await assets.updateContentAsset(scope,id,{parts:{raw:body}},contentAsset.etag,randomUUID());
   const embed=vi.fn((texts:string[])=>kbEmbedding(config,prior.snapshot).embed(texts));
   const worker=new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>({...kbEmbedding(config,snapshot),embed})});
   await runContentAsset(id,worker);
-  expect(embed.mock.calls.flatMap(([texts])=>texts.map(text=>text.trim())).sort()).toEqual(['phaseanchor','phasenew']);
+  expect(embed.mock.calls.flatMap(([texts])=>texts.map(text=>text.trim())).sort()).toEqual(['# Anchor\nphaseanchor','# Edit\nphasenew']);
   expect((await readAssetPoints(id,scope.userId)).map(point=>point.pointId)).toContain(anchor?.point_id);
   await assertAssetConsistency(id,scope.userId,body,updated.parts.raw!.partRevisionId);
  });
@@ -1016,70 +925,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect(await kbSourceProgress(pool,config,{type:'content_asset',id,userId:scope.userId}))
    .toMatchObject({state:'empty_index',plannedPoints:0,committedReadyPoints:0});
  });
- it('RAG plan: a missing keyword chunk leaves text ingestion failed and invisible',async()=>{
-  const {scope}=await fixture();
-  const source=await new TextIngestionService(pool,config).create(scope,{source_type:'MANUAL_INPUT',raw_content:'keyword integrity evidence'},randomUUID());
-  const {current_task_id:taskId}=(await root.query<{current_task_id:string}>(
-   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows[0]!;
-  const index=mockKnowledgeIndex().keyword;
-  const upsert:KeywordIndex['upsert']=async(points,options)=>{
-   await index.upsert(points,options);
-   const removed=await root.query(`DELETE FROM kb_document_keyword_chunks WHERE build_id IN
-    (SELECT id FROM kb_document_keyword_builds WHERE source_id=$1)`,[source.id]);
-   expect(removed.rowCount).toBe(1);
-  };
-  const text=new TextIngestionJobs(wp,workerConfig,{...deps,index:()=>({...index,upsert})});
-  const worker=createTestTaskEngine(wp, 120_000, { textIngestion: text });
-  try{
-   const attempt=await claimTask(taskId);
-   await expect(worker.executeAndFollowHandoff(attempt)).rejects.toMatchObject({code:'KB_PLAN_INCOMPLETE',retryable:false});
-   expect(await worker.fail(attempt,'KB_PLAN_INCOMPLETE',false)).toBe(true);
-   expect((await root.query('SELECT ingest_status,error_msg FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows)
-    .toEqual([{ingest_status:'failed',error_msg:'KB_PLAN_INCOMPLETE'}]);
-   expect((await root.query('SELECT published FROM kb_document_keyword_builds WHERE source_id=$1',[source.id])).rows)
-    .toEqual([{published:false}]);
-   expect((await queries.query(scope,{query:'keyword integrity',sourceType:'file',documentKey:source.id})).results).toEqual([]);
-  }finally{await text.close();}
- });
- it.each(['automatic','manual'] as const)('RAG text retry: resumes with stable points when readback is unavailable (%s)',async retry=>{
-  const {scope}=await fixture(), service=new TextIngestionService(pool,config);
-  const body='recoverable keyword evidence',source=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:body},randomUUID());
-  const currentTask=async()=> (await root.query<{current_task_id:string}>(
-   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows[0]!.current_task_id;
-  const index=mockKnowledgeIndex().keyword;
-  const upsert=vi.fn<KeywordIndex['upsert']>()
-   .mockImplementationOnce(async(points,options)=>{
-    await index.upsert(points,options);
-    throw Object.assign(new Error('TEST_WRITE_ACK_LOST'),{retryable:false});
-   }).mockImplementation((points,options)=>index.upsert(points,options));
-  const lookup=vi.fn(async()=>{throw new Error('TEST_READBACK_OFFLINE');});
-  const text=new TextIngestionJobs(wp,workerConfig,{...deps,index:()=>({...index,upsert}),inspect:()=>({close:async()=>{},lookup})});
-  const worker=createTestTaskEngine(wp, 120_000, { textIngestion: text });
-  const reader=new RagQueryService(pool,config,{index:()=>index});
-  try{
-   const taskId=await currentTask(),initial=await claimTask(taskId);
-   await expect(worker.executeAndFollowHandoff(initial)).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE',retryable:true});
-   expect(await worker.fail(initial,'KB_INDEX_PARTIAL_FAILURE',retry==='automatic')).toBe(true);
-   const expected=retry==='automatic'?{ingest_status:'pending',error_msg:null}:{ingest_status:'failed',error_msg:'KB_INDEX_PARTIAL_FAILURE'};
-   expect((await service.get(scope,source.id)).data).toMatchObject(expected);
-   expect((await service.list(scope)).items).toContainEqual(expect.objectContaining({id:source.id,...expected}));
-   const query=()=>reader.query(scope,{query:'recoverable',sourceType:'file',documentKey:source.id});
-   expect((await query()).results).toEqual([]);
-   if(retry==='manual')await service.retry(scope,source.id,randomUUID());
-   const resumed=await currentTask();
-   if(retry==='automatic')await root.query("UPDATE tasks SET available_at=now()-interval '1 second' WHERE id=$1",[resumed]);
-   else expect(resumed).not.toBe(taskId);
-   await expect(worker.executeAndFollowHandoff(await claimTask(resumed))).resolves.toBe(true);
-   expect(lookup).toHaveBeenCalledOnce();
-   expect(upsert).toHaveBeenCalledTimes(2);
-   const [original,replay]=upsert.mock.calls;
-   expect(replay![0].map(point=>point.id)).toEqual(original![0].map(point=>point.id));
-   expect((await service.get(scope,source.id)).data).toMatchObject({ingest_status:'success',error_msg:null});
-   expect((await query()).results[0]).toMatchObject({documentKey:source.id,content:body});
-  }finally{await Promise.all([reader.close(),text.close()]);}
- });
  it('RAG diff re-embeds an undone paragraph when the previous physical delete lost its acknowledgement',async()=>{
-  const original='anchoralpha\n\nobsoletebeta', edited='anchoralpha\n\nnewgamma';
+  const original='# Anchor\nanchoralpha\n\n# Edit\nobsoletebeta', edited='# Anchor\nanchoralpha\n\n# Edit\nnewgamma';
   const {scope,contentAsset}=await create(original), id=contentAsset.contentAssetId;
   const prior=await runContentAsset(id);
   const originalPoints=await readAssetPoints(id,scope.userId);
@@ -1103,18 +950,18 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const undone=await assets.updateContentAsset(scope,id,{parts:{raw:original}},saved.etag,randomUUID());
   const embed=vi.fn(async(texts:string[])=>kbEmbedding(config,next.snapshot).embed(texts));
   await runContentAsset(id,new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>({...kbEmbedding(config,snapshot),model:snapshot.embedding!.model,dimensions:1024,embed})}));
-  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['obsoletebeta']);
+  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['# Edit\nobsoletebeta']);
   await assertAssetConsistency(id,scope.userId,original,undone.parts.raw!.partRevisionId);
   const retry=await claimTask(next.task_id);
   await expect(jobs.execute(retry)).rejects.toMatchObject({code:'KB_SOURCE_SUPERSEDED'});
   expect(await engine.fail(retry,'KB_SOURCE_SUPERSEDED',false)).toBe(true);
  },30_000);
  it('RAG diff preserves ready points of the current retry when a clear-body cleanup arrives late',async()=>{
-  const {scope,contentAsset}=await create('anchoralpha\n\nobsoletebeta'), id=contentAsset.contentAssetId;
+  const {scope,contentAsset}=await create('# Anchor\nanchoralpha\n\n# Edit\nobsoletebeta'), id=contentAsset.contentAssetId;
   const first=await runContentAsset(id);
   const oldRows=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1 ORDER BY ordinal',[first.id])).rows;
   const blank=await assets.updateContentAsset(scope,id,{parts:{raw:''}},contentAsset.etag,randomUUID());
-  const edited='anchoralpha\n\nnewgamma';
+  const edited='# Anchor\nanchoralpha\n\n# Edit\nnewgamma';
   const saved=await assets.updateContentAsset(scope,id,{parts:{raw:edited}},blank.etag,randomUUID());
   const next=await latest(id), attempt=await claimTask(next.task_id);
   const embed=vi.fn(async(texts:string[])=>kbEmbedding(config,next.snapshot).embed(texts))
@@ -1128,12 +975,12 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await runAssetCleanup(scope.userId);
   expect((await readAssetPoints(id,scope.userId)).map(point=>point.pointId)).toEqual([oldRows[0]!.point_id]);
   await runBuild(next,indexer);
-  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['newgamma','newgamma']);
+  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['# Edit\nnewgamma','# Edit\nnewgamma']);
   await assertAssetConsistency(id,scope.userId,edited,saved.parts.raw!.partRevisionId);
-  const final=await assets.updateContentAsset(scope,id,{parts:{raw:'newgamma'}},saved.etag,randomUUID());
+  const final=await assets.updateContentAsset(scope,id,{parts:{raw:'# Edit\nnewgamma'}},saved.etag,randomUUID());
   await runContentAsset(id,indexer);
   expect(embed).toHaveBeenCalledTimes(2);
-  await assertAssetConsistency(id,scope.userId,'newgamma',final.parts.raw!.partRevisionId);
+  await assertAssetConsistency(id,scope.userId,'# Edit\nnewgamma',final.parts.raw!.partRevisionId);
  },30_000);
  it('RAG diff indexes and quotes the body under a long Markdown heading',async()=>{
   const heading='标题'.repeat(1500), sentence='海棠计划每周四提交。';
@@ -1399,49 +1246,6 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect((await query.query(scope,{query:'repairneedle',mode:'keyword',documentKey:content.contentAssetId})).results[0]).toMatchObject({documentKey:source.id,content:'repairneedle canonical evidence'});
   }finally{await Promise.all([query.close(),index.close(),inspect.close(),worker.close()]);}
  },30_000);
- it.skipIf(process.env.TEST_MILVUS_MODE!=='local').each(['bm25','sparse-v1'] as const)(
-  'RAG audit: restores a document in the %s layout from its saved canonical source',async indexLayout=>{
-   const {scope,workspaceId}=await fixture();
-   const settings={...config,kb:{...config.kb,indexLayout,documentCollection:'audit_doc_'+randomUUID().replaceAll('-','')}};
-   const service=new TextIngestionService(pool,settings);
-   const workload=new TextIngestionJobs(wp,{...workerConfig,kb:settings.kb},{index:factory});
-   const document=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:'docaudit retained canonical text'},randomUUID());
-   const task=(await root.query<{current_task_id:string}>('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[document.id])).rows[0]!;
-   try{
-    const attempt=await claimTask(task.current_task_id),result=await workload.execute(attempt);
-    if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
-    expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
-    const build=(await root.query<KbBuild>('SELECT * FROM kb_document_keyword_builds WHERE source_id=$1',[document.id])).rows[0]!;
-    const index=requireIndexKind(factory(build.snapshot),'keyword'),inspect=createMilvusInspection(config.milvus,build.snapshot);
-    const selector={type:'text' as const,id:document.id,userId:scope.userId,workspaceId};
-    const selection={buildId:build.id,revision:build.source_revision};
-    const embedding=vi.fn(()=>{throw new Error('TEST_KEYWORD_EMBEDDING');});
-    const query=new RagQueryService(pool,settings,{index:factory});
-    try{
-     const id=(await root.query<{point_id:string}>('SELECT point_id FROM kb_document_keyword_chunks WHERE build_id=$1',[build.id])).rows[0]!.point_id;
-     expect((await auditKbPage(pool,'file',build.snapshot,inspect)).findings).toEqual([]);
-     await index.deletePoints([id]);
-     expect((await auditKbPage(pool,'file',build.snapshot,inspect)).findings).toEqual([{reason:'missing',pointId:id,buildId:build.id}]);
-     const newWriter=vi.fn(factory);
-     const whenPublicationChanges={...inspect,lookup:async(ids:readonly string[])=>{
-      await root.query("UPDATE text_ingestion_jobs SET ingest_status='failed' WHERE id=$1",[document.id]);
-      return inspect.lookup(ids);
-     }};
-     await expect(repairKbSource(pool,settings,selector,selection,{inspect:whenPublicationChanges,index:newWriter,apply:true}))
-      .rejects.toMatchObject({code:'KB_REPAIR_PUBLICATION_CHANGED'});
-     expect(newWriter).not.toHaveBeenCalled();
-     await root.query("UPDATE text_ingestion_jobs SET ingest_status='success' WHERE id=$1",[document.id]);
-     expect(await repairKbSource(pool,settings,selector,selection,{inspect,index:factory,embedding,apply:true}))
-      .toMatchObject({rewritten:1,remaining:0});
-     expect(embedding).not.toHaveBeenCalled();
-     expect((await auditKbPage(pool,'file',build.snapshot,inspect)).findings).toEqual([]);
-     expect((await query.query(scope,{query:'docaudit',sourceType:'file'})).results[0]).toMatchObject({documentKey:document.id,sourceType:'text'});
-     expect(await kbSourceProgress(pool,settings,selector,{verifyBody:true})).toMatchObject({state:'published',canonical:'valid'});
-     await root.query("UPDATE workspaces SET state='disabled' WHERE id=$1",[workspaceId]);
-     expect(await kbSourceProgress(pool,settings,selector)).toMatchObject({state:'revoked'});
-    }finally{await Promise.all([query.close(),index.close(),inspect.close()]);}
-   }finally{await workload.close();}
-  },30_000);
  it('deletion filters in-flight and future hits and cleanup protects no deleted points',async()=>{
   const f=await create();await runContentAsset(f.contentAsset.contentAssetId);await assets.deleteContentAsset(f.scope,f.contentAsset.contentAssetId,f.contentAsset.etag,randomUUID());
   expect((await queries.query(f.scope,{query:'MVCC',documentKey:f.contentAsset.contentAssetId})).results).toEqual([]);
@@ -1449,475 +1253,6 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const a=await engine.claim(task.id,randomUUID());await jobs.executeCleanup(a!);
   expect((await root.query('SELECT count(*)::int n FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND published',[f.contentAsset.contentAssetId])).rows[0].n).toBe(0);
  });
- it('recalls an older document beyond 200 sources in one workspace-scoped search',async()=>{
-  const f=await fixture(),snapshot=snapshotForSource(config,'file','markdown'),index=mockKnowledgeIndex().keyword;
-  const entries=Array.from({length:205},(_,n)=>({id:randomUUID(),build:randomUUID(),task:randomUUID(),content:n===0?'oldestneedle':'filler '+n,point:randomUUID(),ordinal:n}));
-  const body=JSON.stringify(entries);
-  // Seed canonical published sources in isolated PG; recall remains an explicit
-  // in-memory double so no model or shared vector service is called.
-  await root.query(`INSERT INTO text_ingestion_jobs(id,source_type,raw_content,ingest_status,created_by,workspace_id,current_task_id,content_hash)
-   SELECT id,'MANUAL_INPUT',content,'success',$1,$2,task,encode(sha256(convert_to(content,'UTF8')),'hex')
-   FROM jsonb_to_recordset($3::jsonb) AS r(id uuid,task uuid,content text)`,[f.scope.userId,f.workspaceId,body]);
-  await root.query(`INSERT INTO kb_document_keyword_builds(id,source_type,source_id,source_revision,user_id,workspace_id,task_id,content_hash,config_hash,snapshot,status,published,planned,chunk_count,created_at)
-   SELECT build,'text',id,encode(sha256(convert_to(content,'UTF8')),'hex'),$1,$2,task,encode(sha256(convert_to(content,'UTF8')),'hex'),$4,$5::jsonb,'ready',true,true,3,
-    '2026-01-01 00:00:00+00'::timestamptz+ordinal*interval '1 microsecond'
-   FROM jsonb_to_recordset($3::jsonb) AS r(id uuid,build uuid,task uuid,content text,ordinal integer)`,[f.scope.userId,f.workspaceId,body,snapshot.configHash,JSON.stringify(snapshot)]);
-  await root.query(`INSERT INTO kb_document_keyword_chunks(build_id,ordinal,point_id,source_start,source_end,content_hash,char_count,index_status)
-   SELECT build,n,point||'-'||n,0,length(content),encode(sha256(convert_to(content,'UTF8')),'hex'),length(content),'ready'
-   FROM jsonb_to_recordset($1::jsonb) AS r(build uuid,point text,content text) CROSS JOIN generate_series(0,2) n`,[body]);
-  await index.upsert(entries.flatMap(e=>Array.from({length:3},(_,n)=>({id:e.point+'-'+n,sourceId:e.id,sourceType:'text',userId:f.scope.userId,workspaceId:f.workspaceId,content:e.content}))));
-  const recall=vi.spyOn(index,'searchKeyword'),q=new RagQueryService(pool,config,{index:()=>index});
-  try{
-   const result=await q.query(f.scope,{query:'oldestneedle',sourceType:'file',topK:3});
-   expect(result.results).toHaveLength(3);expect(result.results.every(r=>r.documentKey===entries[0]!.id&&r.sourceType==='text')).toBe(true);
-   expect(recall).toHaveBeenCalledExactlyOnceWith('oldestneedle',{
-    scope:{userId:f.scope.userId,workspaceIds:[f.workspaceId]},filter:{sourceTypes:['file','text']},
-    limit:Math.max(3,config.milvus.bm25Candidates),signal:expect.any(AbortSignal),
-   });
-   const other=await fixture();expect((await q.query(other.scope,{query:'oldestneedle',sourceType:'file'})).results).toEqual([]);
-   await root.query("UPDATE kb_document_keyword_builds SET published=false,status='superseded' WHERE id=$1",[entries[0]!.build]);
-   expect((await q.query(f.scope,{query:'oldestneedle',sourceType:'file'})).results).toEqual([]);
-  }finally{await q.close();}
- });
- it('looks up one candidate batch and skips retired, wrong-target, foreign and newly disabled document hits',async()=>{
-  const owner=await fixture(),other=await fixture(),secondWorkspace=randomUUID();
-  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'Second',false,$3)",
-   [secondWorkspace,owner.scope.userId,randomUUID()]);
-  const settings={...config,kb:{...config.kb,indexLayout:'bm25' as const},milvus:{...config.milvus,bm25Candidates:6}};
-  const index=mockKnowledgeIndex().keyword;
-  const worker=new TextIngestionJobs(wp,settings,{index:()=>index});
-  const service=new TextIngestionService(pool,settings);
-  const hitKinds=['retired','wrong-target','foreign','disabled','editing','valid'] as const;
-  try{
-   const hits:RecallHit[]=[];
-   for(const [rank,kind] of hitKinds.entries()){
-    const content='sharedneedle '+kind, f=kind==='foreign'?other:owner;
-    const doc=await service.create(f.scope,{source_type:'MANUAL_INPUT',raw_content:content},randomUUID());
-    const {rows:[job]}=await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[doc.id]);
-    const attempt=await claimTask(job.current_task_id);
-    const result=await worker.execute(attempt);
-    if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
-    expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
-    const {rows:[chunk]}=await root.query(`SELECT c.point_id FROM kb_document_keyword_chunks c
-     JOIN kb_document_keyword_builds b ON b.id=c.build_id WHERE b.source_id=$1`,[doc.id]);
-    if(kind==='retired')await root.query("UPDATE kb_document_keyword_builds SET published=false,status='superseded' WHERE source_id=$1",[doc.id]);
-    if(kind==='wrong-target')await root.query(`UPDATE kb_document_keyword_builds
-     SET snapshot=jsonb_set(snapshot,'{target,collection}',to_jsonb('old_document_index'::text)) WHERE source_id=$1`,[doc.id]);
-    if(kind==='disabled'){
-     await root.query('UPDATE text_ingestion_jobs SET workspace_id=$2 WHERE id=$1',[doc.id,secondWorkspace]);
-     await root.query('UPDATE kb_document_keyword_builds SET workspace_id=$2 WHERE source_id=$1',[doc.id,secondWorkspace]);
-    }
-    if(kind==='editing')await service.update(f.scope,doc.id,{raw_content:'pending replacement'},randomUUID(),(await service.get(f.scope,doc.id)).etag);
-    hits.push({chunkKey:String(chunk.point_id),content,score:hitKinds.length-rank});
-   }
-   // Intentionally return every fixture ID to exercise the PG checks even if
-   // the index contains incorrect scope labels or points that outlive a build.
-   const searchKeyword=vi.fn(async (_query:string,options:SearchOptions)=>{
-    expect(options.scope).toEqual({userId:owner.scope.userId,workspaceIds:[owner.workspaceId,secondWorkspace].sort()});
-    await root.query("UPDATE workspaces SET state='disabled' WHERE id=$1",[secondWorkspace]);
-    return hits.slice(0,options.limit);
-   });
-   const q=new RagQueryService(pool,settings,{index:()=>({...index,searchKeyword})});
-   try{
-    const timing=new SearchQueryTiming();
-    const result=await q.query(owner.scope,{query:'sharedneedle',sourceType:'file',topK:2},timing);
-    expect(timing.snapshot().originBytes).toBe(0);
-    expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual([6]);
-    expect(result.results.map(hit=>hit.content)).toEqual(['sharedneedle editing','sharedneedle valid']);
-   }finally{await q.close();}
-  }finally{await worker.close();}
- });
- it('uses image references to read manual article bodies only while an image is present',async()=>{
-  const {scope}=await fixture(),imageId=randomUUID();
-  await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,storage_bucket,status)
-   VALUES($1,$2,'fixture.png','image/png',1,$3,$1,'fixture','aliyun-oss',$4,'ready')`,[imageId,scope.userId,'a'.repeat(64),imageConfig.storageAliyunOss!.bucket]);
-  const settings={...imageConfig,kb:{...imageConfig.kb,indexLayout:'bm25' as const}};
-  const service=new TextIngestionService(pool,settings),worker=new TextIngestionJobs(wp,settings,{index:factory});
-  const query=new RagQueryService(pool,settings,{index:factory});
-  try{
-   const doc=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:`refneedle ![图](asset://${imageId})`},randomUUID());
-   for(const withImage of [true,false]){
-    const {rows:[job]}=await root.query<{current_task_id:string}>('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[doc.id]);
-    const attempt=await claimTask(job!.current_task_id),done=await worker.execute(attempt);
-    if(typeof done==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
-    expect(await engine.finish(attempt,done.digest,done.bytes,done.apply)).toBe(true);
-    await vi.waitFor(async()=>{
-     const timing=new SearchQueryTiming();
-     const {results}=await query.query(scope,{sourceType:'file',documentKey:doc.id,query:'refneedle'},timing);
-     expect(results).toHaveLength(1);
-     expect(results[0]!.images).toEqual(withImage?[expect.objectContaining({resourceId:imageId})]:[]);
-     expect(timing.originBytes>0).toBe(withImage);
-    },{timeout:5000});
-    if(withImage)await service.update(scope,doc.id,{raw_content:'refneedle edited'},randomUUID(),(await service.get(scope,doc.id)).etag);
-   }
-  }finally{await query.close();await worker.close();}
- });
- it.each(['bm25','sparse-v1'] as const)('recalls independent imported text with %s and no embedding configuration',async indexLayout=>{
-  const f=await fixture();const settings={...config,kb:{...config.kb,indexLayout},rag:{...config.rag,embeddingBaseUrl:undefined,embeddingApiKey:undefined}};
-  const service=new TextIngestionService(pool,settings);const input=await service.create(f.scope,{source_type:'MANUAL_INPUT',raw_content:'  文档 keyword PostgreSQL MVCC 😀\n'},randomUUID());
-  const row=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[input.id])).rows[0];const a=await engine.claim(row.current_task_id,randomUUID());
-  const forbidden=()=>{throw new Error('MODEL_TOKENIZER_MUST_NOT_BE_USED');};
-  const text=new TextIngestionJobs(wp,settings,{index:factory,embedding:forbidden,tokenizer:forbidden});
-  try{
-   const completed=await text.execute(a!);
-   if(typeof completed==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
-   expect(await engine.finish(a!,completed.digest,completed.bytes,completed.apply)).toBe(true);
-  }finally{await text.close();}
-  expect((await root.query('SELECT raw_content FROM text_ingestion_jobs WHERE id=$1',[input.id])).rows[0].raw_content).toBe('  文档 keyword PostgreSQL MVCC 😀\n');
-  const q=new RagQueryService(pool,settings,{index:factory,embedding:{model:'qwen3.7-text-embedding-flash',dimensions:1024,embed:forbidden},rerank:{rerank:forbidden}});
-  try{const before=targets.length;const r=await q.query(f.scope,{query:'MVCC',sourceType:'file',mode:'hybrid',documentKey:input.id});expect(r.mode).toBe('keyword');expect(r.results.length).toBeGreaterThan(0);expect(new Set(targets.slice(before))).toEqual(new Set([snapshotForSource(settings,'file','markdown').target.collection]));}finally{await q.close();}
- });
- it('Worker lease: a delayed text attempt cannot overwrite the replacement result', async () => {
-  const { scope } = await fixture();
-  const service = new TextIngestionService(pool, config);
-  const input = await service.create(scope, { source_type: 'MANUAL_INPUT', raw_content: 'lease recovery fixture' }, randomUUID());
-  const { current_task_id: taskId } = (await root.query<{ current_task_id: string }>(
-   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [input.id])).rows[0]!;
-  const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
-  const scheduler = createTaskScheduler(schedulerPool, { publish: async () => {} });
-  const index = mockKnowledgeIndex().keyword;
-  const text = new TextIngestionJobs(wp, workerConfig, { index: () => index });
-  const worker = createTestTaskEngine(wp, 120_000, { textIngestion: text });
-  const old = await claimTask(taskId);
-  let resumeOld!: () => void;
-  const paused = new Promise<void>(resolve => { resumeOld = resolve; });
-  const oldRun = paused.then(() => worker.executeAndFollowHandoff(old)).catch((error: unknown) => error);
-  try {
-   await root.query("UPDATE tasks SET lease_until='1900-01-01',updated_at='1900-01-01' WHERE id=$1", [taskId]);
-   await vi.waitFor(async()=>{
-    await scheduler.recover();
-    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[taskId])).rows[0].state).toBe('queued');
-   },{timeout:5000,interval:50});
-   const replacement = await claimTask(taskId);
-   expect(replacement.attempt).toBe(old.attempt + 1);
-   expect(await worker.executeAndFollowHandoff(replacement)).toBe(true);
-   expect((await service.get(scope, input.id)).data.ingest_status).toBe('success');
-
-   resumeOld();
-   expect(await oldRun).toMatchObject({ code: 'TEXT_INGESTION_STALE_ATTEMPT' });
-   expect(await worker.fail(old, 'TEXT_INGESTION_STALE_ATTEMPT', false)).toBe(false);
-   expect((await service.get(scope, input.id)).data).toMatchObject({ ingest_status: 'success', error_msg: null });
-   expect((await root.query('SELECT state FROM tasks WHERE id=$1', [taskId])).rows[0]).toEqual({ state: 'succeeded' });
-   expect((await root.query('SELECT attempt_no FROM task_results WHERE task_id=$1', [taskId])).rows)
-    .toEqual([{ attempt_no: replacement.attempt }]);
-  } finally {
-   resumeOld();
-   await oldRun;
-   await Promise.all([text.close(), schedulerPool.end()]);
-  }
- });
- it('Worker lease: an interrupted completion rolls back the task receipt and resumes the published index', async () => {
-  const { scope } = await fixture();
-  const service = new TextIngestionService(pool, config);
-  const source = await service.create(scope, { source_type: 'MANUAL_INPUT', raw_content: 'atomic text receipt' }, randomUUID());
-  const { current_task_id: taskId } = (await root.query<{ current_task_id: string }>(
-   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [source.id])).rows[0]!;
-  const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
-  const text = new TextIngestionJobs(wp, workerConfig, { index: factory });
-  const worker = createTestTaskEngine(wp, 120_000, { textIngestion: text });
-  const unavailable = vi.fn(() => { throw new Error('index factory must not run again'); });
-  const resumedText = new TextIngestionJobs(wp, workerConfig, { index: unavailable });
-  const resumedWorker = createTestTaskEngine(wp, 120_000, { textIngestion: resumedText });
-  const read = async () => {
-   const state = (await root.query(`SELECT j.ingest_status,t.state,
-     (SELECT count(*)::int FROM task_results r WHERE r.task_id=t.id) AS results
-     FROM text_ingestion_jobs j JOIN tasks t ON t.id=j.current_task_id WHERE j.id=$1`, [source.id])).rows[0];
-   return state;
-  };
-  try {
-   const first = await claimTask(taskId);
-   const finish = worker.finish.bind(worker);
-   vi.spyOn(worker, 'finish').mockImplementationOnce((attempt, digest, bytes, apply) =>
-    finish(attempt, digest, bytes, async tx => {
-     await apply?.(tx);
-     throw new Error('completion transaction interrupted');
-    }));
-   await expect(worker.executeAndFollowHandoff(first)).rejects.toThrow('completion transaction interrupted');
-   expect(await read()).toEqual({ ingest_status: 'chunking', state: 'running', results: 0 });
-   expect((await root.query('SELECT published FROM kb_document_keyword_builds WHERE source_id=$1', [source.id])).rows)
-    .toEqual([{ published: true }]);
-
-   await root.query("UPDATE tasks SET lease_until='1900-01-01',updated_at='1900-01-01' WHERE id=$1", [taskId]);
-   const scheduler=createTaskScheduler(schedulerPool,{publish:async()=>{}});
-   await vi.waitFor(async()=>{
-    await scheduler.recover();
-    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[taskId])).rows[0].state).toBe('queued');
-   },{timeout:5000,interval:50});
-   const next = await claimTask(taskId);
-   expect(next.attempt).toBe(first.attempt + 1);
-   expect(await resumedWorker.executeAndFollowHandoff(next)).toBe(true);
-   expect(unavailable).not.toHaveBeenCalled();
-   expect(await read()).toEqual({ ingest_status: 'success', state: 'succeeded', results: 1 });
-   await vi.waitFor(async()=>expect((await queries.query(scope, { query: 'atomic text receipt', sourceType: 'file', documentKey: source.id })).results)
-    .toEqual([expect.objectContaining({ content: 'atomic text receipt' })]),{timeout:5000});
-   expect((await root.query('SELECT attempt_no FROM task_results WHERE task_id=$1', [taskId])).rows)
-    .toEqual([{ attempt_no: next.attempt }]);
-  } finally {
-   await Promise.all([text.close(), resumedText.close(), schedulerPool.end()]);
-  }
- });
- it('Worker lease: a text edit rejects the old task receipt and replaces its published index', async () => {
-  const { scope } = await fixture();
-  const service = new TextIngestionService(pool, config);
-  const source = await service.create(scope, { source_type: 'MANUAL_INPUT', raw_content: 'old evidence' }, randomUUID());
-  const before = await service.get(scope, source.id);
-  const text = new TextIngestionJobs(wp, workerConfig, { index: factory });
-  const worker = createTestTaskEngine(wp, 120_000, { textIngestion: text });
-  try {
-   const taskId = (await root.query<{ current_task_id: string }>(
-    'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [source.id])).rows[0]!.current_task_id;
-   const first = await claimTask(taskId);
-   const finish = worker.finish.bind(worker);
-   vi.spyOn(worker, 'finish').mockImplementationOnce(async (...args) => {
-    await service.update(scope, source.id, { raw_content: 'replacement evidence' }, randomUUID(), before.etag);
-    return finish(...args);
-   });
-   expect(await worker.executeAndFollowHandoff(first)).toBe(false);
-   expect((await service.get(scope, source.id)).data).toMatchObject({ raw_content: 'replacement evidence', ingest_status: 'pending' });
-   const {rows:[oldBuild]}=await root.query<{id:string}>(`SELECT id FROM kb_document_keyword_builds
-     WHERE source_id=$1 AND task_id=$2 AND published`,[source.id,taskId]);
-   expect(oldBuild).toBeDefined();
-   const fadingHits=(await queries.query(scope, { query: 'old evidence', sourceType: 'file', documentKey: source.id })).results;
-   expect(fadingHits.length).toBeLessThanOrEqual(1);
-   for (const hit of fadingHits) expect(hit).toMatchObject({
-    documentKey:source.id,content:'old evidence',metadata:{buildId:oldBuild!.id},
-   });
-   expect((await root.query('SELECT id FROM task_results WHERE task_id=$1', [taskId])).rows).toEqual([]);
-   const next = (await root.query<{ current_task_id: string }>(
-    'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [source.id])).rows[0]!.current_task_id;
-   expect(next).not.toBe(taskId);
-   expect(await worker.executeAndFollowHandoff(await claimTask(next))).toBe(true);
-   await vi.waitFor(async()=>expect((await queries.query(scope, { query: 'replacement evidence', sourceType: 'file', documentKey: source.id })).results)
-    .toEqual([expect.objectContaining({ content: 'replacement evidence' })]),{timeout:5000});
-   expect((await root.query(`SELECT task_id FROM kb_document_keyword_builds WHERE source_id=$1 AND published`,[source.id])).rows)
-    .toEqual([{task_id:next}]);
-  } finally {
-   await text.close();
-  }
- });
- it.each(['task','source'] as const)('Worker lease: indexing creates no build if the lease expires waiting for the %s lock', async lock => {
-  const { scope, workspaceId } = await fixture();
-  const content = 'lease lock fixture';
-  const input = await new TextIngestionService(pool, config)
-   .create(scope, { source_type: 'MANUAL_INPUT', raw_content: content }, randomUUID());
-  const { current_task_id: taskId, content_hash: revision } = (await root.query<{ current_task_id: string; content_hash: string }>(
-   'SELECT current_task_id,content_hash FROM text_ingestion_jobs WHERE id=$1', [input.id])).rows[0]!;
-  const attempt = await claimTask(taskId);
-  const index = mockKnowledgeIndex().keyword;
-  const indexer = new KnowledgeIndexJobs(wp, workerConfig, { index: () => index });
-  const blocker = await pool.connect();
-  let indexing: Promise<unknown> | undefined;
-  try {
-   await root.query("UPDATE tasks SET lease_until=clock_timestamp()+interval '2 seconds' WHERE id=$1", [taskId]);
-   await blocker.query('BEGIN');
-   const { pid } = (await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!;
-   if (lock==='task') await blocker.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE', [taskId]);
-   else await blocker.query('SELECT id FROM text_ingestion_jobs WHERE id=$1 FOR UPDATE', [input.id]);
-   indexing = indexer.indexSource({
-    type: 'text', id: input.id, revision, content, userId: scope.userId, workspaceId, format: 'markdown',
-   }, attempt, snapshotForSource(workerConfig, 'file', 'markdown')).catch((error: unknown) => error);
-
-   await vi.waitFor(async () => {
-    const { waiting } = (await root.query<{ waiting: boolean }>(`SELECT EXISTS(
-     SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))
-    ) AS waiting`, [pid])).rows[0]!;
-    expect(waiting).toBe(true);
-   }, { interval: 10, timeout: 1000 });
-   expect((await root.query('SELECT lease_until>clock_timestamp() AS live FROM tasks WHERE id=$1', [taskId])).rows[0]!.live).toBe(true);
-   await root.query('SELECT pg_sleep(greatest(0,extract(epoch FROM lease_until-clock_timestamp()))+0.03) FROM tasks WHERE id=$1', [taskId]);
-   await blocker.query('COMMIT');
-   expect(await indexing).toMatchObject({ code: 'KB_LEASE_LOST' });
-   expect((await root.query('SELECT id FROM kb_document_keyword_builds WHERE source_id=$1', [input.id])).rows).toEqual([]);
-  } finally {
-   await blocker.query('ROLLBACK');
-   blocker.release();
-   await indexing;
-   await root.query("UPDATE tasks SET state='cancelled',lease_owner=NULL,lease_until=NULL WHERE id=$1", [taskId]);
-   await root.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1", [taskId]);
-  }
- });
- it('plugs a keyword-only class backend into durable jobs and queries without Milvus or model methods',async()=>{
-  class AlternateKeywordBackend implements KeywordIndex {
-   readonly kind='keyword';private readonly delegate=mockKnowledgeIndex().keyword;
-   async ensureReady(){await this.delegate.ensureReady();}
-   async upsert(points:readonly KeywordPoint[]){await this.delegate.upsert(points);}
-   async searchKeyword(query:string,options:SearchOptions){return this.delegate.searchKeyword(query,options);}
-   async deletePoints(ids:readonly string[]){await this.delegate.deletePoints(ids);}
-   async close(){await this.delegate.close();}
-  }
-  const backend=new AlternateKeywordBackend(),select=vi.fn(()=>backend),f=await fixture();
-  const settings={...config,rag:{...config.rag,embeddingBaseUrl:undefined,embeddingApiKey:undefined}};
-  const alternative:IndexFactory=snapshot=>knowledgeIndex(settings,snapshot,{keyword:select});
-  const input=await new TextIngestionService(pool,settings).create(f.scope,{source_type:'MANUAL_INPUT',raw_content:'portable keyword needle'},randomUUID());
-  const row=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[input.id])).rows[0];
-  const a=await engine.claim(row.current_task_id,randomUUID());expect(a).not.toBeNull();
-  const forbidden=()=>{throw new Error('KEYWORD_MUST_NOT_USE_MODEL');};
-  const result=await new TextIngestionJobs(wp,settings,{index:alternative,embedding:forbidden,tokenizer:forbidden}).execute(a!);
-  if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
-  expect(await engine.finish(a!,result.digest,result.bytes,result.apply)).toBe(true);
-  const q=new RagQueryService(pool,settings,{index:alternative,embedding:{model:'unused',dimensions:1024,embed:forbidden}});
-  try{
-   const response=await q.query(f.scope,{query:'needle',sourceType:'file',documentKey:input.id});
-   expect(response.results).toHaveLength(1);expect(response.results[0]!.content).toBe('portable keyword needle');
-   expect(select).toHaveBeenCalled();expect(backend).not.toHaveProperty('hybridSearch');
-  }finally{await q.close();}
- });
- it('accepts file intents without a deployment toggle and reports missing nodes at execution while manual text remains available',async()=>{
-  const originalNodes=(await root.query('SELECT * FROM processing_nodes')).rows;await root.query('DELETE FROM processing_nodes');
-  const f=await fixture(),api=await buildApiServer({config}),nodes=new ProcessingNodes(wp,workerConfig);
-  try{
-   for(const[fileName,mimeType]of [['document.txt','text/plain'],['document.md','text/markdown'],['document.csv','text/csv'],['document.pdf','application/pdf'],['document.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document']]){
-    const headers={...fixtureScopeHeaders(f.bearer),'x-idempotency-key':randomUUID()};
-    const result=await api.inject({method:'POST',url:'/api/v1/rag/ingestions',headers,payload:{ossUrl:'https://fixture.test/'+fileName,fileName,mimeType}});
-    expect(result.statusCode,result.body).toBe(200);
-    const text=await api.inject({method:'POST',url:'/api/v1/text-ingestions',headers,payload:{source_type:'FILE_UPLOAD',origin_resource_uri:'https://fixture.test/'+fileName}});
-    expect(text.statusCode,text.body).toBe(200);
-   }
-   expect(Number((await root.query('SELECT count(*) FROM rag_ingestion_versions WHERE user_id=$1',[f.scope.userId])).rows[0].count)).toBe(5);
-   expect(Number((await root.query('SELECT count(*) FROM text_ingestion_jobs WHERE created_by=$1',[f.scope.userId])).rows[0].count)).toBe(5);
-   expect(Number((await root.query("SELECT count(*) FROM tasks WHERE user_id=$1 AND kind IN ('rag.document-ingest','text.ingest')",[f.scope.userId])).rows[0].count)).toBe(10);
-   const execute=vi.fn();await expect(nodes.withNode('document',{requestId:randomUUID(),fingerprint:'f'.repeat(64)},execute)).rejects.toMatchObject({code:'PROCESSING_NODE_UNAVAILABLE'});expect(execute).not.toHaveBeenCalled();
-   const manual=await api.inject({method:'POST',url:'/api/v1/text-ingestions',headers:{...fixtureScopeHeaders(f.bearer),'x-idempotency-key':randomUUID()},payload:{source_type:'MANUAL_INPUT',raw_content:'手动正文保持可用'}});
-   expect(manual.statusCode,manual.body).toBe(200);expect(manual.json().data.raw_content).toBe('手动正文保持可用');
-  }finally{await nodes.close();await api.close();for(const row of originalNodes)await root.query('INSERT INTO processing_nodes(id,config,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5)',[row.id,JSON.stringify(row.config),row.revision,row.created_at,row.updated_at]);}
- });
- it.each(['same URL','renewed Resource URL'] as const)('RAG versions: only the newer %s can publish when the older write finishes late',async kind=>{
-  const {scope}=await fixture(),fileName='versions.md',mimeType='text/markdown';
-  const cfg=kind==='same URL'?config:mockOssUploadConfig(config);
-  let firstUrl='https://fixture.test/versions.md',secondUrl=firstUrl;
-  let sourceResourceId:string|undefined;
-  if(kind==='renewed Resource URL'){
-   const oss=cfg.storageAliyunOss!,host=`${oss.bucket}.${new URL(oss.endpoint).hostname}`;
-   cfg.rag={...cfg.rag,sourceAllowedHosts:[host]};
-   sourceResourceId=randomUUID();
-   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
-    VALUES($1::uuid,$2,$3,$4,3,$1::uuid,'etag:version-fixture','aliyun-oss',$5,'ready')`,[sourceResourceId,scope.userId,fileName,mimeType,oss.bucket]);
-   firstUrl=`https://${host}/${oss.keyPrefix}/${sourceResourceId}?signature=one`;
-   secondUrl=`https://${host}/${oss.keyPrefix}/${sourceResourceId}?signature=two`;
-  }
-  const repo=new RagIngestionRepository(pool,cfg),parseRunId=randomUUID();
-  const first=await repo.create(scope,{ossUrl:firstUrl,fileName,mimeType,sourceResourceId,parseRunId,idempotencyKey:randomUUID()});
-  if(sourceResourceId){
-   const replay=await repo.create(scope,{ossUrl:secondUrl,fileName,mimeType,sourceResourceId,parseRunId,idempotencyKey:randomUUID()});
-   expect(replay).toMatchObject({jobId:first.jobId,documentVersionId:first.documentVersionId,reused:true});
-  }
-  const second=await repo.create(scope,{ossUrl:secondUrl,fileName,mimeType,sourceResourceId,parseRunId:randomUUID(),idempotencyKey:randomUUID()});
-  await root.query(`UPDATE rag_ingestion_versions SET created_at='2026-12-14 00:00:00+00' WHERE id=ANY($1::uuid[])`,[[first.documentVersionId,second.documentVersionId]]);
-  await saveParsedFile(first.documentVersionId,'versionrace first body');
-  await saveParsedFile(second.documentVersionId,'versionrace second body');
-  let started!:()=>void,release!:()=>void;
-  const olderEntered=new Promise<void>(resolve=>{started=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
-  const pipeline=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:{index:snapshot=>{
-   const index=requireIndexKind(factory(snapshot),'keyword');
-   const upsert:KeywordIndex['upsert']=async(points,options)=>{
-    if(points[0]?.sourceId===first.documentVersionId){started();await gate;}
-    await index.upsert(points,options);
-   };
-   return {...index,upsert};
-  }}});
-  const olderAttempt=await claimTask(first.jobId);
-  const older=pipeline.execute(olderAttempt).then(()=>null,(error:unknown)=>error);
-  let newer:Promise<unknown>|undefined;
-  try{
-   await Promise.race([olderEntered,older.then(error=>{throw error??new Error('TEST_OLDER_BATCH_DID_NOT_START');})]);
-   newer=finishFile(pipeline,second.jobId).catch((error:unknown)=>error);
-   await vi.waitFor(async()=>expect(await visibleFiles(scope.userId)).toEqual([second.documentVersionId]),{interval:15,timeout:4000});
-   release();
-   const oldResult=await older;
-   expect(await newer).toBeUndefined();
-   expect(await visibleFiles(scope.userId)).toEqual([second.documentVersionId]);
-   expect(oldResult).toMatchObject({code:'RAG_VERSION_SUPERSEDED',retryable:false});
-   expect(await engine.fail(olderAttempt,'RAG_VERSION_SUPERSEDED',false)).toBe(true);
-   expect((await root.query('SELECT state,retryable FROM tasks WHERE id=$1',[first.jobId])).rows).toEqual([{state:'failed',retryable:false}]);
-   const hits=await queries.query(scope,{query:'versionrace',sourceType:'file'});
-   expect(hits.results.map(hit=>hit.documentKey)).toEqual([second.documentVersionId]);
-   if(sourceResourceId){
-    await switchFileWorkspace(scope.userId);
-    await expect(repo.create(scope,{ossUrl:secondUrl,fileName,mimeType,sourceResourceId,parseRunId,idempotencyKey:randomUUID()}))
-     .rejects.toMatchObject({code:'DOCUMENT_EXTRACTION_BATCH_CONFLICT'});
-   }
-   const deleted=await repo.action(scope,second.jobId,'delete');
-   await finishFile(pipeline,deleted.jobId);
-   expect(await visibleFiles(scope.userId)).toEqual([]);
-  }finally{release();await Promise.allSettled([older,newer]);await pipeline.close();}
- },20_000);
- it('RAG versions: concurrent admissions assign distinct ordered versions to one source',async()=>{
-  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config);
-  const input={ossUrl:'https://fixture.test/parallel.md',fileName:'parallel.md',mimeType:'text/markdown'};
-  const created=await Promise.all(Array.from({length:8},()=>repo.create(scope,{...input,idempotencyKey:randomUUID()})));
-  expect(new Set(created.map(result=>result.jobId)).size).toBe(8);
-  const {rows}=await root.query(`SELECT source_version::int AS version FROM rag_ingestion_versions
-   WHERE user_id=$1 ORDER BY source_version`,[scope.userId]);
-  expect(rows.map(row=>row.version)).toEqual([1,2,3,4,5,6,7,8]);
-  const distinct=await repo.create(scope,{...input,ossUrl:input.ossUrl+'?edition=2',idempotencyKey:randomUUID()});
-  expect((await root.query('SELECT source_version::int AS version FROM rag_ingestion_versions WHERE id=$1',[distinct.documentVersionId])).rows)
-   .toEqual([{version:1}]);
- });
- it.each([false,true])('RAG versions: identical URLs publish independently across a user’s workspaces (same request=%s)',async sameRequest=>{
-  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config);
-  const input={ossUrl:'https://fixture.test/workspace.md',fileName:'workspace.md',mimeType:'text/markdown'};
-  const first=await repo.create(scope,input);
-  await switchFileWorkspace(scope.userId);
-  const second=await repo.create(scope,sameRequest?input:{...input,idempotencyKey:randomUUID()});
-  expect(second.documentVersionId).not.toBe(first.documentVersionId);
-  await root.query(`UPDATE rag_ingestion_versions SET created_at='2026-12-13 00:00:00+00' WHERE id=$1`,[first.documentVersionId]);
-  await saveParsedFile(first.documentVersionId,'workspaceevidence first');
-  await saveParsedFile(second.documentVersionId,'workspaceevidence second');
-  const worker=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:deps});
-  try{
-   await finishFile(worker,second.jobId);
-   await finishFile(worker,first.jobId);
-   expect(await visibleFiles(scope.userId)).toEqual([first.documentVersionId,second.documentVersionId].sort());
-  }finally{await worker.close();}
- });
- it('RAG versions: a failed replacement or deleting that candidate retains the last published version',async()=>{
-  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config);
-  const input={ossUrl:'https://fixture.test/replacement.md',fileName:'replacement.md',mimeType:'text/markdown'};
-  const first=await repo.create(scope,input),second=await repo.create(scope,{...input,idempotencyKey:randomUUID()});
-  await saveParsedFile(first.documentVersionId,'versionstable first');
-  await saveParsedFile(second.documentVersionId,'versionstable failed candidate');
-  const worker=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:deps});
-  const index=mockKnowledgeIndex().keyword;
-  const failing=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:{index:()=>({...index,upsert:async()=>{throw new Error('TEST_INDEX_FAILURE');}})}});
-  try{
-   await finishFile(worker,first.jobId);
-   await expect(failing.execute(await claimTask(second.jobId))).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE'});
-   expect(await visibleFiles(scope.userId)).toEqual([first.documentVersionId]);
-   const deleted=await repo.action(scope,second.jobId,'delete');
-   await finishFile(worker,deleted.jobId);
-   expect(await visibleFiles(scope.userId)).toEqual([first.documentVersionId]);
-  }finally{await Promise.all([worker.close(),failing.close()]);}
- });
- it('RAG versions: deletion during a replacement write fences publication of the deleted candidate',async()=>{
-  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config);
-  const input={ossUrl:'https://fixture.test/delete-candidate.md',fileName:'delete-candidate.md',mimeType:'text/markdown'};
-  const original=await repo.create(scope,input),candidate=await repo.create(scope,{...input,idempotencyKey:randomUUID()});
-  await saveParsedFile(original.documentVersionId,'deletefence published body');
-  await saveParsedFile(candidate.documentVersionId,'deletefence candidate body');
-  let enter!:()=>void,release!:()=>void;
-  const entered=new Promise<void>(resolve=>{enter=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
-  const worker=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:{index:snapshot=>{
-   const index=requireIndexKind(factory(snapshot),'keyword');
-   const upsert:KeywordIndex['upsert']=async(points,options)=>{
-    if(points[0]?.sourceId===candidate.documentVersionId){enter();await gate;}
-    await index.upsert(points,options);
-   };
-   return {...index,upsert};
-  }}});
-  let running:Promise<unknown>|undefined;
-  try{
-   await finishFile(worker,original.jobId);
-   running=worker.execute(await claimTask(candidate.jobId)).then(()=>null,(error:unknown)=>error);
-   await Promise.race([entered,running.then(error=>{throw error??new Error('TEST_CANDIDATE_DID_NOT_START');})]);
-   const deleted=await repo.action(scope,candidate.jobId,'delete');
-   release();
-   expect(await running).toBeInstanceOf(Error);
-   await finishFile(worker,deleted.jobId);
-   expect(await visibleFiles(scope.userId)).toEqual([original.documentVersionId]);
-   const hits=await queries.query(scope,{query:'deletefence',sourceType:'file'});
-   expect(hits.results.map(hit=>hit.documentKey)).toEqual([original.documentVersionId]);
-  }finally{release();if(running)await running;await worker.close();}
- },20_000);
  it('RAG versions: migration classifies legacy identities and retires older publications deterministically',async()=>{
   const client=await root.connect();
   const fixtureName='rag_probe_'+randomUUID().slice(0,8),table='public.'+fixtureName;
@@ -1961,58 +1296,6 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    await expect(client.query(`UPDATE ${table} SET active=true WHERE id=$1`,[expected[0]!.id]))
     .rejects.toMatchObject({code:'23505',constraint:`${fixtureName}_one_published_source`});
   }finally{try{await client.query('ROLLBACK');}finally{client.release();}}
- });
- it('resumes keyword indexing and TOC from persisted external canonical Markdown',async()=>{
-  const f=await fixture();const settings=config;
-  const repo=new RagIngestionRepository(pool,settings);
-  const created=await repo.create(f.scope,{ossUrl:'https://fixture.test/document.md',fileName:'document.md',mimeType:'text/markdown'});
-  const source=storageFor(config),canonical='# Document\n\nPostgreSQL MVCC 资料关键词。\n',data=Buffer.from(canonical),canonicalUri='fixture-extracted.md';
-  await source.put(canonicalUri,Readable.from([data]),'text/markdown',1000);
-  const sha=createHash('sha256').update(data).digest('hex');
-  // The external parser already committed its output; this fixture covers indexing recovery only.
-  await root.query("UPDATE rag_ingestion_versions SET canonical_content_uri=$2,raw_markdown_uri=$2,content_hash=$3,parser_provider='xberg',status='PARSED',current_stage='PARSED' WHERE id=$1",[created.documentVersionId,canonicalUri,sha]);
-  await root.query("UPDATE tasks SET queue='indexing' WHERE id=$1",[created.jobId]);
-  const a=await engine.claim(created.jobId,randomUUID());expect(a).not.toBeNull();
-  const pipeline=new RagIngestionJobs(wp,workerConfig,source,{kb:{index:factory,embedding:()=>{throw new Error('MODEL_CALLED');}}});
-  try{
-   await pipeline.execute(a!);
-   expect((await root.query('SELECT * FROM kb_document_keyword_builds WHERE source_id=$1',[created.documentVersionId])).rows[0]).toMatchObject({published:true,status:'ready'});
-   const saved=(await root.query('SELECT canonical_content_uri,content_hash,status,toc_status,toc FROM rag_ingestion_versions WHERE id=$1',[created.documentVersionId])).rows[0];
-   expect(saved).toMatchObject({canonical_content_uri:canonicalUri,content_hash:sha,status:'SUCCEEDED',toc_status:'ready'});
-   expect(saved.toc).toEqual(expect.arrayContaining([expect.objectContaining({title:'Document'})]));
-   await vi.waitFor(async()=>{
-    const {results}=await queries.query(f.scope,{query:'MVCC',sourceType:'file',documentKey:created.documentVersionId});
-    expect(results).toContainEqual(expect.objectContaining({
-     content:'PostgreSQL MVCC 资料关键词。\n',sourceType:'file',documentKey:created.documentVersionId,
-    }));
-   },{timeout:5000});
-  }finally{await pipeline.close();}
- });
- it('Worker lease: an expired file attempt cannot write a TOC failure', async () => {
-  const { scope } = await fixture();
-  const doc = await new RagIngestionRepository(pool, config).create(scope, {
-   ossUrl: 'https://fixture.test/stale-toc.md', fileName: 'stale-toc.md', mimeType: 'text/markdown',
-  });
-  const storage = storageFor(config), uri = 'fixture-' + doc.documentVersionId + '.md';
-  const content = Buffer.from('# Extracted heading\n\nDocument evidence');
-  await storage.put(uri, Readable.from([content]), 'text/markdown', content.length);
-  await root.query(`UPDATE rag_ingestion_versions SET status='PARSED',current_stage='PARSED',
-     canonical_content_uri=$2,content_hash=$3 WHERE id=$1`,
-  [doc.documentVersionId, uri, createHash('sha256').update(content).digest('hex')]);
-  await root.query("UPDATE tasks SET queue='indexing' WHERE id=$1",[doc.jobId]);
-  const attempt = await claimTask(doc.jobId);
-  const worker = new RagIngestionJobs(wp, workerConfig, storage, { kb: deps, analyze: async () => {
-   await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1", [doc.jobId]);
-   throw new Error('analysis failed after ownership expired');
-  } });
-  try {
-   await expect(worker.execute(attempt)).rejects.toMatchObject({ code: 'RAG_STALE_ATTEMPT' });
-   expect((await root.query('SELECT status,toc_status,toc_error FROM rag_ingestion_versions WHERE id=$1', [doc.documentVersionId])).rows)
-    .toEqual([{ status: 'SEGMENTING', toc_status: 'pending', toc_error: null }]);
-   expect((await root.query('SELECT id FROM kb_document_keyword_builds WHERE source_id=$1', [doc.documentVersionId])).rows).toEqual([]);
-  } finally {
-   await worker.close();
-  }
  });
  it('restores a deleted content asset by recreating missing points rather than trusting retired metadata',async()=>{
   const f=await create();await runContentAsset(f.contentAsset.contentAssetId);await assets.deleteContentAsset(f.scope,f.contentAsset.contentAssetId,f.contentAsset.etag,randomUUID());
@@ -2065,7 +1348,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const settings = { ...config, rag: { ...config.rag, embeddingBatchSize: 1, indexingConcurrency: 1, embeddingMaxRetries: 0 } };
   const service = new ContentAssetService(pool, settings.appTokenSecret!, settings);
   const { contentAssetId: id } = await service.createContentAsset(scope, {
-   sourceKind: 'home_upload', title: 'Lock fixture', parts: { raw: 'first batch\n\nsecond batch' },
+   sourceKind: 'home_upload', title: 'Lock fixture', parts: { raw: '# First\nfirst batch\n\n# Second\nsecond batch' },
   }, randomUUID());
   const build = await latest(id), attempt = await claimTask(build.task_id);
   const index = mockKnowledgeIndex(), model = kbEmbedding(settings, build.snapshot);
@@ -2101,47 +1384,6 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(index.points.size).toBe(2);
   } finally { calls.mockRestore(); }
  }, 30_000);
- it('RAG ownership: an acknowledged keyword write is retried by the same point ID after disconnect',async()=>{
-  const {scope}=await fixture();
-  const settings={...config,rag:{...config.rag,embeddingBatchSize:1,indexingConcurrency:1,embeddingMaxRetries:0}};
-  const service=new TextIngestionService(pool,settings);
-  const source=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:'keywordreceipt first.\n\nkeywordreceipt second.'},randomUUID());
-  const {current_task_id:taskId}=(await root.query<{current_task_id:string}>(
-   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows[0]!;
-  const key='kb:text:'+source.id;
-  const observed=vi.spyOn(pg.Client.prototype,'query');
-  const sent:string[]=[];
-  const jobs=new TextIngestionJobs(wp,workerConfig,{index:snapshot=>{
-   const keyword=requireIndexKind(factory(snapshot),'keyword');
-   const upsert:KeywordIndex['upsert']=async(points,options)=>{
-    sent.push(...points.map(point=>point.id));
-    await keyword.upsert(points,options);
-    if(sent.length===1){
-     const call=observed.mock.calls.findIndex(([sql,values])=>
-      typeof sql==='string'&&sql.startsWith('SELECT pg_advisory_lock')&&Array.isArray(values)&&values[0]===key);
-     await disconnectFixtureSession(observed.mock.contexts[call] as pg.Client|undefined);
-    }
-   };
-   return {...keyword,upsert};
-  }});
-  const worker=createTestTaskEngine(wp, 120_000, { textIngestion: jobs });
-  const query=()=>queries.query(scope,{query:'keywordreceipt',sourceType:'file',documentKey:source.id});
-  try{
-   const attempt=await claimTask(taskId);
-   await expect(worker.executeAndFollowHandoff(attempt)).rejects.toMatchObject({code:'KB_LOCK_LOST'});
-   expect(sent).toHaveLength(1);
-   expect((await root.query(`SELECT b.published,c.index_status FROM kb_document_keyword_builds b
-    JOIN kb_document_keyword_chunks c ON c.build_id=b.id WHERE b.source_id=$1 ORDER BY c.ordinal`,[source.id])).rows)
-    .toEqual([{published:false,index_status:'pending'},{published:false,index_status:'pending'}]);
-   expect((await query()).results).toEqual([]);
-   expect(await worker.fail(attempt,'KB_LOCK_LOST',true)).toBe(true);
-   expect(await worker.executeAndFollowHandoff(await claimTask(taskId))).toBe(true);
-   expect(sent).toHaveLength(3);
-   expect(sent[1]).toBe(sent[0]);
-   expect(new Set(sent).size).toBe(2);
-   await vi.waitFor(async()=>expect((await query()).results).toHaveLength(2),{timeout:5000});
-  }finally{observed.mockRestore();await jobs.close();}
- },20_000);
  it('RAG ownership: lock session loss rolls back an uncommitted publication',async()=>{
   const f=await create('publication fence evidence');
   const id=f.contentAsset.contentAssetId,build=await latest(id);
@@ -2267,7 +1509,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
     .toEqual({published:false,cleanup_status:'ready'});
   }finally{await client.closeConnection();}
  });
- it.skipIf(!process.env.TEST_MILVUS_ADDRESS)('recalls textless assets alongside either document keyword layout with real Milvus',async()=>{
+ it.skipIf(!process.env.TEST_MILVUS_ADDRESS)('recalls textless assets with real Milvus',async()=>{
   const samples=[
    {body:'PostgreSQL 数据库事务采用 MVCC 管理并发版本。',query:'数据库事务'},
    {body:'The distributed workers were running isolated concurrent tasks.',query:'worker isolation'},
@@ -2293,37 +1535,24 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
     return vector;
    }),
   };
-  const fixtures=await Promise.all((['bm25','sparse-v1'] as const).map(async indexLayout=>{
-   const settings={...config,kb:{...config.kb,indexLayout}},workerSettings={...workerConfig,kb:{...workerConfig.kb,indexLayout}};
-   const f=await fixture(),sourceAssets=new ContentAssetService(pool,settings.appTokenSecret!,settings);
-   const buildJobs=new ContentAssetIndexJobs(wp,workerSettings,{embedding:()=>embedding});
-   const ids=[];
-   for(const body of [...samples.map(sample=>sample.body),...distractors]){
-    const asset=await sourceAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'Search comparison',parts:{raw:body}},randomUUID());
-    await runContentAsset(asset.contentAssetId,buildJobs);
-    ids.push(asset.contentAssetId);
-   }
-   const text=await new TextIngestionService(pool,settings).create(f.scope,{source_type:'MANUAL_INPUT',raw_content:samples[2]!.body},randomUUID());
-   const task=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[text.id])).rows[0].current_task_id;
-   const a=await engine.claim(task,randomUUID());
-   const r=await new TextIngestionJobs(wp,workerSettings).execute(a!);
-   if(typeof r==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
-   expect(await engine.finish(a!,r.digest,r.bytes,r.apply)).toBe(true);
-   return {indexLayout,settings,f,ids,text,q:new RagQueryService(pool,settings,{embedding})};
-  }));
-  const sparse=fixtures[1]!,client=createMilvusClient(sparse.settings.milvus);
+  const settings=config,workerSettings=workerConfig;
+  const f=await fixture(),foreign=await fixture(),sourceAssets=new ContentAssetService(pool,settings.appTokenSecret!,settings);
+  const buildJobs=new ContentAssetIndexJobs(wp,workerSettings,{embedding:()=>embedding});
+  const ids:string[]=[];
+  for(const body of [...samples.map(sample=>sample.body),...distractors]){
+   const asset=await sourceAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'Search comparison',parts:{raw:body}},randomUUID());
+   await runContentAsset(asset.contentAssetId,buildJobs);
+   ids.push(asset.contentAssetId);
+  }
+  const q=new RagQueryService(pool,settings,{embedding}),client=createMilvusClient(settings.milvus);
   try{
    await client.connectPromise;
-   for(const sourceType of ['content_asset','file'] as const){
-    const snapshot=snapshotForSource(sparse.settings,sourceType,'markdown');
-    const {schema}=await client.describeCollection({collection_name:snapshot.target.collection});
-    expect(schema.fields.map(f=>f.name).sort()).toEqual((sourceType==='content_asset'?['chunk_id','source_id','user_id','asset_kind','created_at','updated_at','build_id','sparse_vector','dense_vector']:['id','index_status','source_id','source_type','sparse_vector','user_id','workspace_id']).sort());
-    expect(schema.enable_dynamic_field).toBe(false);
-    expect(schema.functions??[]).toHaveLength(0);
-   }
+   const snapshot=snapshotForSource(settings,'content_asset','markdown');
+   const {schema}=await client.describeCollection({collection_name:snapshot.target.collection});
+   expect(schema.fields.map(f=>f.name).sort()).toEqual(['chunk_id','source_id','user_id','asset_kind','created_at','updated_at','build_id','sparse_vector','dense_vector'].sort());
+   expect(schema.enable_dynamic_field).toBe(false);
+   expect(schema.functions??[]).toHaveLength(0);
    for(const mode of ['keyword','hybrid'] as const){
-    const metrics=[];
-    for(const {indexLayout,f,ids,q,text} of fixtures){
      const ranks:number[]=[];
      for(const [i,{query,body}] of samples.entries()){
       const {results}=await q.query(f.scope,{query,mode,topK:3});
@@ -2336,24 +1565,18 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
      }
      const recall=ranks.filter(rank=>rank>=0).length/ranks.length;
      const ndcg=ranks.reduce((score,rank)=>rank<0?score:score+1/Math.log2(rank+2),0)/ranks.length;
-     const textResult=await q.query(f.scope,{query:'HNSW 索引',sourceType:'file',mode:'keyword',topK:1,documentKey:text.id});
-     expect(textResult.results[0]?.content).toBe(samples[2]!.body);
      expect((await q.query(f.scope,{query:'zzmissedtermzz',mode:'keyword'})).results).toEqual([]);
      expect((await q.query(f.scope,{query:'!!!',mode:'keyword'})).results).toEqual([]);
-     expect((await q.query(fixtures.find(other=>other.f!==f)!.f.scope,{query:'HNSW',mode,documentKey:ids[2]})).results).toEqual([]);
-     metrics.push({indexLayout,recall,ndcg,ranks});
-    }
-    console.log(JSON.stringify({benchmark:'search-recall',mode,metrics}));
-    expect(metrics[1]!.recall).toBe(1);
-    expect(metrics[1]!.recall).toBeGreaterThanOrEqual(metrics[0]!.recall);
-    expect(metrics[1]!.ndcg).toBeGreaterThanOrEqual(metrics[0]!.ndcg);
+     expect((await q.query(foreign.scope,{query:'HNSW',mode,documentKey:ids[2]})).results).toEqual([]);
+     console.log(JSON.stringify({benchmark:'search-recall',mode,recall,ndcg,ranks}));
+     expect(recall).toBe(1);
    }
-  }finally{await Promise.all([client.closeConnection(),...fixtures.map(({q})=>q.close())]);}
+  }finally{await Promise.all([client.closeConnection(),q.close(),buildJobs.close()]);}
  },180_000);
- it('real Milvus schema contains no dense field in document collection, while contentAsset uses FP16/1024',async()=>{
+ it('real Milvus asset schema uses FP16/1024',async()=>{
   if(!process.env.TEST_MILVUS_ADDRESS)return;
   const c=createMilvusClient(config.milvus);
-  try{await c.connectPromise;const doc=await c.describeCollection({collection_name:config.kb.documentCollection});expect(doc.schema.fields.some(f=>f.name==='dense_vector')).toBe(false);const contentAsset=await c.describeCollection({collection_name:snapshotForSource(config,'content_asset','markdown').target.collection});expect(contentAsset.schema.fields.some(f=>f.name==='workspace_id')).toBe(false);const dense=contentAsset.schema.fields.find(f=>f.name==='dense_vector')!;expect([DataType.Float16Vector,'Float16Vector']).toContain(dense.data_type);expect(dense.type_params.find(p=>p.key==='dim')!.value).toBe('1024');}finally{await c.closeConnection();}
+  try{await c.connectPromise;const contentAsset=await c.describeCollection({collection_name:snapshotForSource(config,'content_asset','markdown').target.collection});expect(contentAsset.schema.fields.some(f=>f.name==='workspace_id')).toBe(false);const dense=contentAsset.schema.fields.find(f=>f.name==='dense_vector')!;expect([DataType.Float16Vector,'Float16Vector']).toContain(dense.data_type);expect(dense.type_params.find(p=>p.key==='dim')!.value).toBe('1024');}finally{await c.closeConnection();}
  });
 });
 async function transactionForSchedule(f:Awaited<ReturnType<typeof create>>){const tx=await pool.connect();try{await tx.query('BEGIN');await indexing.schedule(tx,f.scope,f.contentAsset.contentAssetId);await tx.query('COMMIT');}finally{tx.release();}}

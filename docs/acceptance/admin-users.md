@@ -12,9 +12,9 @@
 
 只读核对 App `535fcb2`，前后工作树干净。`lib/features/cd_record_card/` 下的 `cd_account_recorder_pairing_flow.dart` 将广播序列号作为 `deviceId` 交给 `data/cd_recorder_bindings_repository.dart` 提交。两文件 SHA-256 依次为 `48989c1538e7d6afac06ac3bc3200dc4b0a51f042bc2131c3255cf90d59bf617`、`b7a337ddf6b128c79212957829ac4d6f98351275780ec73f631fe2f35a6b6f18`。
 
-- 通过类型检查、改动文件 ESLint、Admin UI 构建和 13 项 API 契约测试。
-- 使用仓库隔离容器流程在临时 PostgreSQL/Redis 空库执行 `admin-users`、`recorder-bindings`、`infrastructure`、`no-foreign-keys` 四组集成测试，32 项通过。覆盖多卡、转绑、权限、分页、关系索引、CRUD 和业务库零物理外键。未执行发布清单演练。
-- 浏览器使用构建产物和模拟响应核对多卡、未绑定及 128 字符 SN 换行。开发库仅检查权限和对象元数据，已恢复容器停止状态。未部署，未向开发库应用授权。
+- 发布候选通过类型检查、Lint、完整构建和 2,068 项单元及契约测试。新页面在滚动更新期间收到旧版响应时显示“—”。
+- 使用仓库隔离容器流程在临时 PostgreSQL/Redis 空库执行 `admin-users`、`recorder-bindings`、`infrastructure`、`no-foreign-keys` 四组集成测试，32 项通过。覆盖多卡、转绑、权限、分页、关系索引、CRUD 和业务库零物理外键。按测试环境成功版本 `a97f09e2` 演练，迁移版本保持 81，首次执行和重放均无新增 SQL。发布清单只更新 Admin，保留其他四个服务的镜像。
+- 浏览器使用构建产物和模拟响应核对多卡、未绑定及 128 字符 SN 换行。开发库仅检查权限和对象元数据，已恢复容器停止状态。未向开发库应用授权。
 
 ## 基础用户列表（2026-11-14）
 

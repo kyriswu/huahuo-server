@@ -3,7 +3,7 @@ import type { IncomingHttpHeaders } from 'node:http';
 import { decodeJwt } from 'jose';
 import type { AppConfig } from '../../config/config.js';
 import type { IdentityService, TokenPair } from '../identity/service.js';
-import { DomainError, type Scope } from '../identity/store.js';
+import { DomainError, type AccessScope } from '../identity/store.js';
 
 export const studioAccessCookie = 'huahuo-studio-access';
 export const studioRefreshCookie = 'huahuo-studio-refresh';
@@ -54,7 +54,7 @@ export class GatewaySession {
     return !/^\/(?:api|studio-auth|internal|assets)(?:\/|$)/u.test(relative) && !/\.[a-z0-9]+$/iu.test(relative);
   }
 
-  async authenticate(headers: IncomingHttpHeaders, traceId: string, originalPath?: string): Promise<{ scope: Scope; method: 'bearer' | 'cookie'; tokens?: TokenPair }> {
+  async authenticate(headers: IncomingHttpHeaders, traceId: string, originalPath?: string): Promise<{ scope: AccessScope; method: 'bearer' | 'cookie'; tokens?: TokenPair }> {
     if (headers.authorization !== undefined) {
       return { scope: await this.identity.authenticate(headers.authorization, traceId, true), method: 'bearer' };
     }

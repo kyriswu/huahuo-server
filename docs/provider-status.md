@@ -2,13 +2,13 @@
 
 JustOneAPI 和 TikHub 仅接收二级名称作为关键词。供应商、语音转写和 Jev 使用受控响应验证，未发起付费请求。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
 
+## 腾讯云 STS / 实时 ASR（2026-12-23）
+
+已实现官方 Node SDK 适配、最小实时识别权限及失效/限流控制，默认关闭。本地与 CI 使用 STS 替身及隔离真实 PostgreSQL/Redis。用户提供测试配置后，真实腾讯云 STS 返回完整临时凭证，有效期 1800 秒；没有发送音频，不能据此声称 ASR 真机识别已通过。[配置与验证](acceptance/tencent-realtime-speech.md)
+
 ## 聊天回复沉淀
 
 Mastra 原生历史处理器已验证指定回复读取，不调用模型。完整 HuoX 历史中间件与 App 待联调。[Agent 接入](acceptance/chat-history-management.md#agent-接入)
-
-## P08 会话摘要
-
-隔离测试用固定文本模拟 Agent 回调。HuoX 侧待接入多轮对话摘要生成和异步上报。[Agent 配合项](acceptance/chat-history-management.md#agent-回调)
 
 ## 外部世界公共检索 P6
 
@@ -36,9 +36,9 @@ Mastra 原生历史处理器已验证指定回复读取，不调用模型。完�
 
 采集配置与个人链接导入独立。三平台搜索和详情支持 JustOneAPI、TikHub。B 站默认用 TikHub 搜索，JustOneAPI 获取详情和已有音轨，按需使用 TikHub 备用详情和独立取流。抖音默认使用 JustOneAPI，小红书默认用 JustOneAPI 搜索、TikHub 补详情。凭据只传给 Worker。详见[采集策略、能力边界和真实验证](acceptance/external-world.md)。
 
-## 早期管理端配置阶段
+## 外部世界管理后台（2026-12-21）
 
-小红书、抖音和 B 站仅作为采集配置项保存，未发起平台请求，尚未验证各平台采集能力。开关和数量均只影响计划。链接解析仍可使用微信公众号。[验收记录](acceptance/system-tags.md)
+采集配置只存计划，未调用小红书、抖音、B 站或模型服务。ExcelJS 4.4.0 作为构建依赖在浏览器 Web Worker 解析工作簿，无新增服务凭据。 [验收说明](acceptance/system-tags.md)
 
 ## Jev provider（2026-12-18）
 

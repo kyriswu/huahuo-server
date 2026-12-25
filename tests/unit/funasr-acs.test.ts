@@ -162,6 +162,40 @@ describe('ACS FunASR compute', () => {
     }
   });
 
+  it('injects each GPU candidate inference profile and fences a changed profile', async () => {
+    const cluster = new FakeCluster();
+    const candidates = [
+      { model: 'T4', zone: 'cn-beijing-h', driver: '580.95.05-open',
+        inference: { workers: 1, cpuThreads: 4 } },
+      { model: 'L20', zone: 'cn-beijing-l', driver: '580.95.05-open',
+        resources: { cpu: 8, memoryGiB: 32 }, inference: { workers: 2, cpuThreads: 4, nanoBatchSize: 16 } },
+    ];
+    const configured = (value: unknown) => defaultAcsOptions({
+      FUNASR_COMPUTE_GPU_WORKERS: '2',
+      FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify(value),
+    });
+    const id = 'asr:profiled-gpu-workers';
+    await new AcsFunAsrCompute(configured(candidates), cluster.request).start(id);
+    const jobs = cluster.jobSubmissions();
+    expect(jobs).toHaveLength(2);
+    expect(jobs[0]!.body).toMatchObject({ spec: { template: { spec: { containers: [{
+      env: expect.arrayContaining([{ name: 'GPU_WORKERS', value: '1' }, { name: 'CPU_THREADS', value: '4' }]),
+    }] } } } });
+    expect(jobs[1]!.body).toMatchObject({ spec: { template: { spec: { containers: [{
+      resources: { requests: { cpu: '8', memory: '32Gi', 'nvidia.com/gpu': '1' } },
+      env: expect.arrayContaining([{ name: 'GPU_WORKERS', value: '2' }, { name: 'CPU_THREADS', value: '4' },
+        { name: 'GPU_NANO_BATCH_SIZE', value: '16' }]),
+    }] } } } });
+    await expect(new AcsFunAsrCompute(configured(candidates), cluster.request).start(id)).resolves.toBeUndefined();
+    const restarted = new AcsFunAsrCompute(configured(candidates), cluster.request, async () => 2);
+    cluster.pods.push(cluster.pod(cluster.jobs()[1]!, '172.31.140.5'));
+    await restarted.status(id);
+    expect(await restarted.status(id)).toMatchObject({ state: 'ready', slots: 2, candidate: candidates[1] });
+    const changed = [candidates[0], { ...candidates[1], inference: { workers: 2, cpuThreads: 4, nanoBatchSize: 8 } }];
+    await expect(new AcsFunAsrCompute(configured(changed), cluster.request).start(id))
+      .rejects.toThrow('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
+  });
+
   it('starts all seven hardware combinations as BestEffort in parallel', async () => {
     const config = defaultAcsOptions();
     expect(config.candidates).toHaveLength(14);
@@ -287,6 +321,21 @@ describe('ACS FunASR compute', () => {
       'A10', 'G28Ti', 'G59',
     ]);
     expect(cluster.jobSubmissions()).toHaveLength(6);
+  });
+
+  it('persists a GPU-only plan across restarts even when the user pool has a CPU tier',async()=>{
+    const config=defaultAcsOptions({FUNASR_COMPUTE_CPU_IMAGE:'registry.example/funasr-cpu@sha256:'+'b'.repeat(64)});
+    const cluster=new FakeCluster();
+    const pool=new AcsFunAsrCompute(config,cluster.request);
+    await pool.start('world-only',undefined,{gpuOnly:true});
+    cluster.failJobs();
+    await pool.status('world-only');
+    await pool.status('world-only');
+    cluster.failJobs();
+    const restarted=new AcsFunAsrCompute(config,cluster.request);
+    await expect(restarted.status('world-only')).resolves.toEqual({state:'failed'});
+    expect(cluster.jobSubmissions()).toHaveLength(config.candidates.length);
+    expect(cluster.jobSubmissions().every(job=>!JSON.stringify(job.body).includes('general-purpose'))).toBe(true);
   });
 
   it('tries CPU only after both GPU batches are gone and begins the next allocation on GPU', async () => {

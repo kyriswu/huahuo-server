@@ -1,4 +1,4 @@
-import { checkFunAsrReady } from './health.js';
+import { fixedGpuCapacity } from './health.js';
 import { validateAllocationId, type FunAsrCompute, type FunAsrComputeRelease, type FunComputeStatus } from './types.js';
 
 /** Fixed capacity is externally managed. Starting and releasing never change it. */
@@ -12,8 +12,9 @@ export class FixedFunAsrCompute implements FunAsrCompute {
 
   async status(allocationId: string, signal?: AbortSignal): Promise<FunComputeStatus> {
     validateAllocationId(allocationId);
-    return await checkFunAsrReady(this.baseUrl, signal)
-      ? { state: 'ready', baseUrl: this.baseUrl }
+    const ready = await fixedGpuCapacity(this.baseUrl, signal);
+    return ready
+      ? { state: 'ready', baseUrl: this.baseUrl, ...ready }
       : { state: 'starting' };
   }
 

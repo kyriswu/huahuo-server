@@ -4,6 +4,8 @@
 
 本文说明首次运行、依赖、服务关系、开发与发布入口。实际配置以代码、`compose.yaml` 和环境模板为准；功能状态与验收边界见 [开发进度](docs/progress.md)。
 
+花火 Web 的页面在 `web-ui/`，`electron/` 只负责打开网页。安装两端依赖后运行 `pnpm dev:desktop` 启动联调。详见 [Web 与桌面端开发指南](docs/web.md)。
+
 业务代码、数据库、API 和文档统一使用 `ContentAsset`（资产）与 `Resource`（原文件）。底层索引模式使用 `hybrid` 和 `keyword`。 [资产与搜索术语](docs/content-assets.md)
 
 Server 镜像包含 `/usr/local/bin/audio-extract`。在 Worker 容器的 `/app` 下，可同步把本地 MP4/MOV 或可直接下载此类视频的 HTTP(S) 链接的 AAC 音轨转换为 16 kHz 单声道 PCM16 WAV：

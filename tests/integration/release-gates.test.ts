@@ -57,6 +57,20 @@ describe('release database gates on real isolated PostgreSQL', () => {
     finally { await pool.end(); if (directory) await rm(directory, { recursive: true, force: true }); }
   });
 
+  it('grants the Worker the migrated session columns without exposing the access hash', async () => {
+    const databaseUrl = process.env.TEST_DATABASE_WORKER_URL;
+    const target = databaseUrl && new URL(databaseUrl);
+    const isolated = new URL(migrationUrl!);
+    if (!databaseUrl || !target || target.host !== isolated.host || target.pathname !== isolated.pathname
+      || target.username !== 'huahuo_worker') throw new Error('REAL_ISOLATED_TEST_RUNTIME_ROLE_REQUIRED');
+    const worker = poolFor({ ...migrator, databaseUrl });
+    try {
+      const result = await worker.query('SELECT id, user_id, revoked_at, expires_at, access_expires_at FROM public.user_sessions LIMIT 0');
+      expect(result.fields.map(field => field.name)).toHaveLength(5);
+      await expect(worker.query('SELECT access_hash FROM public.user_sessions LIMIT 0')).rejects.toMatchObject({ code: '42501' });
+    } finally { await worker.end(); }
+  });
+
   it('accepts named true assertions from one real SELECT', async () => {
     await expect(runDatabaseAssertions(migrator, "SELECT 'first_check' AS check_name,true AS ok UNION ALL SELECT 'second_check',true")).resolves.toBe(2);
   });
@@ -109,7 +123,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(checks);
   });
   it('checks dedicated CPU pool grants for the ordinary local runtime roles', async () => {
-    const sql = await readFile('scripts/release/changes/20261217-docling-five-nodes/verify-db.sql', 'utf8');
+    const sql = await readFile('scripts/release/changes/20261221-document-independent-scale-in/verify-db.sql', 'utf8');
     const count = await runDatabaseAssertions(migrator, sql);
     for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
       const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
@@ -120,6 +134,34 @@ describe('release database gates on real isolated PostgreSQL', () => {
     }
   });
   const ownedRun = /^\/huahuo_test_([0-9a-f]{32})$/.exec(new URL(migrationUrl!).pathname)?.[1];
+  it.skipIf(!ownedRun)('checks immutable default asset grants when an RDS administrator inherits write access', async () => {
+    const sql = await readFile('scripts/release/changes/20261220-default-content-assets/verify-db.sql', 'utf8');
+    const count = await runDatabaseAssertions(migrator, sql);
+    for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
+      const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
+      const runtimeUrl = databaseUrl && new URL(databaseUrl);
+      if (!databaseUrl || !runtimeUrl || runtimeUrl.host !== new URL(migrationUrl!).host || runtimeUrl.pathname !== new URL(migrationUrl!).pathname
+        || runtimeUrl.username !== `huahuo_${role.toLowerCase()}`) throw new Error('REAL_ISOLATED_TEST_RUNTIME_ROLE_REQUIRED');
+      await expect(runDatabaseAssertions({ ...migrator, databaseUrl }, sql)).resolves.toBe(count);
+    }
+    const root = await realpath(process.cwd());
+    const container = `huahuo-test-postgres-${ownedRun}`;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.owner"}}', container).trim()).toBe(root);
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.purpose"}}', container).trim()).toBe('integration');
+    const psql = (command: string) => docker('exec', container, 'psql', '-v', 'ON_ERROR_STOP=1',
+      '--username', 'huahuo_bootstrap', '--dbname', `huahuo_test_${ownedRun}`, '-c', command);
+    psql('GRANT pg_write_all_data TO huahuo_admin');
+    try {
+      const inherited = await pool.query("SELECT has_table_privilege('huahuo_admin','public.default_content_asset_versions','DELETE') AS ok");
+      expect(inherited.rows[0]?.ok).toBe(true);
+      await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(count);
+      await pool.query('GRANT DELETE ON public.default_content_asset_versions TO huahuo_admin');
+      try {
+        await expect(runDatabaseAssertions(applicationRole, sql)).rejects.toThrow('RELEASE_DB_ASSERTION_FAILED');
+      } finally { await pool.query('REVOKE DELETE ON public.default_content_asset_versions FROM huahuo_admin'); }
+    } finally { psql('REVOKE pg_write_all_data FROM huahuo_admin'); }
+  });
   it('preserves the grant relation, an issued record and its API ACL during the rename', async () => {
     const migration = files.find(file => file.name === '0028_rename_membership_grants.sql')!;
     const grantId = randomUUID();
@@ -402,6 +444,64 @@ describe('release database gates on real isolated PostgreSQL', () => {
     } finally { await rm(candidate, { recursive: true, force: true }); }
   }, 25000);
 
+  it.skipIf(!ownedRun)('applies the task closure index only during the approved drained 0070 maintenance', async () => {
+    const container = 'huahuo-test-postgres-' + ownedRun;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.owner"}}', container).trim()).toBe(await realpath(process.cwd()));
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.purpose"}}', container).trim()).toBe('integration');
+    const database = 'huahuo_test_' + ownedRun + '_task_closure_maint';
+    docker('exec', container, 'createdb', '--username', 'huahuo_bootstrap', database);
+    docker('exec', '--env', 'POSTGRES_DB=' + database, container, 'sh', '/docker-entrypoint-initdb.d/010-roles.sh');
+    const url = new URL(migrationUrl!);
+    url.pathname = '/' + database;
+    const config = { ...migrator, databaseUrl: url.href };
+    const candidate = await mkdtemp(join(tmpdir(), 'huahuo-task-closure-maintenance-'));
+    const baseline = join(candidate, 'baseline'), migrations = join(candidate, 'migrations');
+    const id = '20261220-task-closure';
+    const changes = 'scripts/release/changes/' + id;
+    const preflightSql = changes + '/preflight-db.sql', verifySql = changes + '/verify-db.sql';
+    const maintenance = { root: candidate, expectedPending: [70], maintenance: true };
+    try {
+      await mkdir(baseline);
+      await mkdir(migrations);
+      await mkdir(join(candidate, changes), { recursive: true });
+      for (const file of files.filter(file => file.version <= 70)) {
+        await writeFile(join(migrations, file.name), file.sql);
+        if (file.version <= 69) await writeFile(join(baseline, file.name), file.sql);
+      }
+      for (const path of [preflightSql, verifySql]) await writeFile(join(candidate, path), await readFile(path));
+      const fixturePlan: ReleasePlan = { ...plan, id,
+        database: { migrations: ['0070_task_outbox_open_order.sql'], preflightSql, verifySql,
+          dataChange: { mode: 'none', reason: 'Add an ordered index.' } },
+        compatibility: { database: true, api: true, tasks: false, configuration: true },
+        rollout: { mode: 'maintenance', impact: 'Document receipt handoff.', steps: 'Drain old Workers.', recovery: 'Inspect the ledger.' } };
+      await writeFile(join(candidate, 'scripts/release/plan.json'), JSON.stringify(fixturePlan));
+      await migrate(config, baseline);
+      await expect(migrate(config, undefined, { root: candidate, expectedPending: [70] })).rejects.toThrow('RELEASE_MIGRATIONS_CHANGED');
+      await expect(migrate(config, undefined, { ...maintenance, expectedPending: [69] })).rejects.toThrow('RELEASE_MAINTENANCE_NOT_VERIFIED');
+      const task = randomUUID();
+      const writer = poolFor(config);
+      try {
+        await writer.query(`INSERT INTO tasks(id,kind,queue,state,lease_owner,lease_until,trace_id)
+          VALUES($1,'maintenance.check','maintenance','running',$2,now()+interval '1 minute','task-closure-fixture')`, [task, randomUUID()]);
+        await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+          code: 'RELEASE_DB_PREFLIGHT_FAILED', failedVersion: 70, applied: [],
+        });
+        await writer.query("UPDATE tasks SET state='queued',lease_owner=NULL,lease_until=NULL WHERE id=$1", [task]);
+        await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+          code: 'RELEASE_MAINTENANCE_WRITERS_ACTIVE', failedVersion: 70, applied: [],
+        });
+      } finally { await writer.end(); }
+      await expect(preflightMigrations(config, migrations)).resolves.toMatchObject({ current: 69, pending: [70] });
+      await expect(migrate(config, undefined, maintenance)).resolves.toEqual({ applied: [70], current: 70 });
+      await expect(verifyReleaseDatabase(config, await readReleasePlan(candidate), candidate)).resolves.toMatchObject({ current: 70 });
+      const reader = poolFor(config);
+      try {
+        expect((await reader.query('SELECT state FROM tasks WHERE id=$1', [task])).rows).toEqual([{ state: 'queued' }]);
+      } finally { await reader.end(); }
+    } finally { await rm(candidate, { recursive: true, force: true }); }
+  }, 25000);
+
   it('drops only an empty, unreferenced table and can retry safely', async () => {
     if (!ownedRun) throw new Error('REAL_ISOLATED_TEST_DATABASE_REQUIRED: run scripts/integration.mjs');
     const container = `huahuo-test-postgres-${ownedRun}`;
@@ -493,7 +593,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     expect(label('run')).toBe(ownedRun);
     expect(label('purpose')).toBe('integration');
     expect(label('owner')).toBe(await realpath(process.cwd()));
-    const source = await readFile('scripts/release/changes/20261217-docling-five-nodes/verify-db.sql', 'utf8');
+    const source = await readFile('scripts/release/changes/20261221-document-independent-scale-in/verify-db.sql', 'utf8');
     const sql = source.trim().replace(/;$/, '');
     const appConfigs = (await readFile('scripts/release/changes/20261207-app-configs/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
     const recorderCodes = (await readFile('scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
@@ -527,6 +627,11 @@ describe('release database gates on real isolated PostgreSQL', () => {
       GRANT SELECT(document_observed_at), UPDATE(desired_operation) ON ${table} TO huahuo_admin;
       ${checkAs('huahuo_migrator', 'extra control column')}
       REVOKE UPDATE(desired_operation) ON ${table} FROM huahuo_admin;
+      REVOKE SELECT(document_ready_bindings) ON ${table} FROM huahuo_admin;
+      ${checkAs('huahuo_normal', 'missing physical binding grant')}
+      GRANT SELECT(document_ready_bindings), UPDATE(document_removal_instances) ON ${table} TO huahuo_admin;
+      ${checkAs('huahuo_migrator', 'extra targeted removal grant')}
+      REVOKE UPDATE(document_removal_instances) ON ${table} FROM huahuo_admin;
       GRANT UPDATE(max_concurrency) ON ${table} TO PUBLIC;
       ${checkAs('huahuo_normal', 'public control column')}
       REVOKE UPDATE(max_concurrency) ON ${table} FROM PUBLIC;
@@ -558,7 +663,8 @@ describe('release database gates on real isolated PostgreSQL', () => {
       'app configs ordinary runtime|t', 'app configs platform account used as runtime|f',
       'app configs missing explicit grant|f', 'app configs excess runtime grant|f', 'app configs restored grants|t',
       'ordinary runtime|t', 'migration owner|t', 'platform account used as runtime|f',
-      'inherited read cannot replace explicit grant|f', 'extra control column|f', 'public control column|f',
+      'inherited read cannot replace explicit grant|f', 'extra control column|f',
+      'missing physical binding grant|f', 'extra targeted removal grant|f', 'public control column|f',
       'restored explicit grants|t', 'privileged runtime|f', 'runtime inherits platform permissions|f',
       'missing runtime capacity write|f',
       'redemption uses ordinary runtime|t', 'redemption platform account used as runtime|f',

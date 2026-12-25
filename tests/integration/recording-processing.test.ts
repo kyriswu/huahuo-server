@@ -28,7 +28,7 @@ const apiConfig = loadTestConfig('api-server',{...process.env,...testJwtEnv,APP_
 const workerConfig = loadTestConfig('worker',{...process.env,APP_ENV:'test',DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
 const root=poolFor(migrator),api=poolFor(apiConfig),worker=poolFor(workerConfig);
 const workerAssets = new ContentAssetService(worker,'',apiConfig);
-const apiAssets = new ContentAssetService(api,apiConfig.appTokenSecret!);
+const apiAssets = new ContentAssetService(api,apiConfig.appTokenSecret!,apiConfig);
 const recorderFixtures:string[]=[];
 const recorderAcsAllocations:string[]=[];
 const fixedAllocations = new FunAsrAllocations(worker, new FixedFunAsrCompute('http://127.0.0.1:1'), 'fixed', 0);
@@ -65,7 +65,7 @@ async function claimReady(engine: ReturnType<typeof createTestTaskEngine>, taskI
   }, { timeout: 2000, interval: 25 });
 }
 
-it('reuses an in-flight outline, retries only the outline and requires a fresh session after logout',async () => {
+it('reuses an in-flight outline, finishes the accepted retry after logout without a replacement session',async () => {
   const {scope,asset,service,status} = await fixture('可读的转写正文');
   const submit = (action:'start'|'retry') => service.submit(scope,asset.contentAssetId,action,randomUUID());
   const [first,second] = await Promise.all([submit('start'),submit('start')]);
@@ -81,24 +81,31 @@ it('reuses an in-flight outline, retries only the outline and requires a fresh s
   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[scope.sessionId]);
   const generate=vi.fn().mockResolvedValue('这是纲要');
   const jobs = new RecordingOutlineJobs(worker,{generate},workerAssets);
-  const expired=await claimReady(engine, retried.taskId!);
-  await expect(jobs.execute(expired)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
-  await engine.fail(expired,'AUTH_SESSION_EXPIRED',false);
-  expect(generate).not.toHaveBeenCalled();
-  const sessionId=randomUUID();
-  await insertFixtureSession(root,scope.userId,sessionId);
-  await service.submit({...scope,sessionId},asset.contentAssetId,'retry',randomUUID());
   const attempt=await claimReady(engine, retried.taskId!);
   const result=await jobs.execute(attempt);
   expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
   expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(false);
   expect(generate).toHaveBeenCalledTimes(1);
+  await expect(apiAssets.getContentAsset(scope,asset.contentAssetId)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
+  const sessionId=randomUUID();
+  await insertFixtureSession(root,scope.userId,sessionId);
   expect(await status()).toMatchObject({stage:'completed',outlineRunId:retried.taskId});
   const reopened=await apiAssets.getContentAsset({...scope,sessionId},asset.contentAssetId);
   expect(reopened.outlineSelection).toMatchObject({runId:retried.taskId,itemKey:'smart_outline',sourceRevision:asset.parts.raw!.partRevisionId});
   expect(reopened.parts.outline!.contentMarkdown).toBe('这是纲要');
   expect((await root.query('SELECT result_text FROM ai_template_runs WHERE id=$1',[retried.taskId])).rows[0].result_text).toBe('这是纲要');
   expect((await root.query('SELECT 1 FROM funasr_jobs WHERE asset_id=$1',[asset.contentAssetId])).rowCount).toBe(0);
+});
+
+it('does not send an outline to the model for a suspended account',async()=>{
+  const {scope,asset,service}=await fixture('转写正文');
+  const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
+  await root.query("UPDATE users SET status='suspended' WHERE id=$1",[scope.userId]);
+  const generate=vi.fn();
+  const attempt=await claimReady(createTestTaskEngine(worker),queued.taskId!);
+  await expect(new RecordingOutlineJobs(worker,{generate},workerAssets).execute(attempt))
+    .rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
+  expect(generate).not.toHaveBeenCalled();
 });
 
 it.each(['cleared','legacy'])('preserves a blank outline without a matching queued revision: %s',async mode=>{
@@ -112,14 +119,8 @@ it.each(['cleared','legacy'])('preserves a blank outline without a matching queu
     await root.query('UPDATE tasks SET input_id=NULL WHERE id=$1',[queued.taskId]);
   }
   const engine=createTestTaskEngine(worker);
-  let attempt=await claimReady(engine, queued.taskId!);
+  const attempt=await claimReady(engine, queued.taskId!);
   const jobs=new RecordingOutlineJobs(worker,{generate:async ()=>'自动纲要'},workerAssets);
-  if (mode==='legacy') {
-    await expect(jobs.execute(attempt)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
-    await engine.fail(attempt,'AUTH_SESSION_EXPIRED',false);
-    await service.submit(scope,id,'retry',randomUUID());
-    attempt=await claimReady(engine, queued.taskId!);
-  }
   const result=await jobs.execute(attempt);
   await engine.finish(attempt,result.digest,result.bytes,result.apply);
   expect(await status()).toMatchObject({stage:'completed',outlineRunId:queued.taskId});
@@ -315,30 +316,51 @@ it('omits retry when no playable original resource is registered',async () => {
   await expect(service.submit(scope,asset.contentAssetId,'retry',randomUUID())).rejects.toMatchObject({code:'RECORDING_ACTION_NOT_ALLOWED'});
 });
 
-it.each(['created','draft','legacy','long','preexisting-outline','edited-outline','changed-source'] as const)(
+it.each(['created','draft','legacy','long','preexisting-outline','preexisting-at-create','queued-edited-outline','edited-outline','changed-source'] as const)(
   'generates and conditionally adopts a new note’s first outline (%s)',async mode=>{
     const userId=await insertFixtureUser(root),sessionId=randomUUID(),scope={userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()};
     await insertFixtureSession(root,userId,sessionId);
-    const createKey=randomUUID(),input={sourceKind:'home_upload' as const,title:'手写笔记',assetKind:'creative' as const,parts:{raw:mode==='created'?'首段正文':'',outline:mode==='preexisting-outline'?'用户保存的纲要':''}};
+    const atCreation=mode==='created'||mode==='preexisting-at-create';
+    const preexisting=mode==='preexisting-outline'||mode==='preexisting-at-create';
+    const createKey=randomUUID(),input={sourceKind:'home_upload' as const,title:'手写笔记',assetKind:'creative' as const,parts:{raw:atCreation?'首段正文':'',outline:preexisting?'用户保存的纲要':''}};
     const asset=await apiAssets.createContentAsset(scope,input,createKey);
     const id=asset.contentAssetId;
     const tasks=async()=>(await root.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[userId])).rows;
     expect((await apiAssets.createContentAsset(scope,input,createKey)).contentAssetId).toBe(id);
     let current=asset;
-    if(mode!=='created'){
+    if(!atCreation){
       expect(await tasks()).toEqual([]);
       if(mode==='legacy')await root.query('UPDATE content_assets SET initial_outline_pending=DEFAULT WHERE content_asset_id=$1',[id]);
       const saveKey=randomUUID(),text=mode==='long'?'字'.repeat(50001):'首段正文';
       current=await apiAssets.updateContentAsset(scope,id,{parts:{raw:text}},asset.etag,saveKey);
       await apiAssets.updateContentAsset(scope,id,{parts:{raw:text}},asset.etag,saveKey);
     }
-    if(mode==='legacy'||mode==='long'){expect(await tasks()).toEqual([]);return;}
+    if(mode==='legacy'||preexisting){
+      expect(await tasks()).toEqual([]);
+      if(preexisting)expect((await apiAssets.getContentAsset(scope,id)).parts.outline!.contentMarkdown).toBe('用户保存的纲要');
+      return;
+    }
     const queued=await tasks();
     expect(queued).toHaveLength(1);
     const generate=vi.fn().mockResolvedValue('自动生成的纲要');
     const jobs=new RecordingOutlineJobs(worker,{generate},workerAssets);
     const engine=createTestTaskEngine(worker);
     const attempt=await claimReady(engine, queued[0]!.id);
+    if(mode==='long'){
+      await expect(jobs.execute(attempt)).rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_INVALID'});
+      await engine.fail(attempt,'AI_TEMPLATE_SOURCE_INVALID',false);
+      expect(await apiAssets.contentAssetPart(scope,id,'outline')).toMatchObject({status:'failed'});
+      expect(generate).not.toHaveBeenCalled();
+      return;
+    }
+    if(mode==='queued-edited-outline'){
+      await apiAssets.updateContentAsset(scope,id,{parts:{outline:'用户保存的纲要'}},current.etag,randomUUID());
+      const skipped=await jobs.execute(attempt);
+      await engine.finish(attempt,skipped.digest,skipped.bytes,skipped.apply);
+      expect(generate).not.toHaveBeenCalled();
+      expect((await apiAssets.getContentAsset(scope,id)).parts.outline!.contentMarkdown).toBe('用户保存的纲要');
+      return;
+    }
     const result=await jobs.execute(attempt);
     if(mode==='edited-outline')await apiAssets.updateContentAsset(scope,id,{parts:{outline:'用户保存的纲要'}},current.etag,randomUUID());
     if(mode==='changed-source'){
@@ -350,7 +372,7 @@ it.each(['created','draft','legacy','long','preexisting-outline','edited-outline
     const results=await new AiTemplateRuns(api).outlineResults(scope,id);
     expect(results.items).toEqual(mode==='changed-source'?[]:[expect.objectContaining({runId:attempt.task.id,itemKey:'smart_outline'})]);
     if(mode==='changed-source')expect(detail.parts.outline!.contentMarkdown).toBe('');
-    else if(mode==='edited-outline'||mode==='preexisting-outline'){
+    else if(mode==='edited-outline'){
       expect(detail.parts.outline!.contentMarkdown).toBe('用户保存的纲要');
       expect(detail.outlineSelection).toBeNull();
       expect((await root.query('SELECT state FROM ai_template_runs WHERE id=$1',[attempt.task.id])).rows).toEqual([{state:'succeeded'}]);

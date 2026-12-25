@@ -1,6 +1,13 @@
+import { registerClientLog } from '../../src/modules/client-logs/registration.js';
+import { cleanExpiredClientLogs } from '../../src/modules/client-logs/cleanup.js';
+import { buildAdminServer } from '../../src/apps/admin.js';
+import { hashPassword } from '../../src/modules/identity/crypto.js';
 import { RecorderBindingService } from '../../src/modules/recorder-bindings/service.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
+import { TaskService } from '../../src/modules/tasks/service.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
+import { createDefaultContentAssets } from '../../src/modules/default-content-assets/provision.js';
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { access, rm } from 'node:fs/promises';
@@ -111,6 +118,149 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await Promise.all([pool.end(), root.end(), worker.end()]);
     await rm(directory, { recursive: true, force: true }); vi.restoreAllMocks();
   });
+
+  it('registers manual client log ZIPs through HTTP, serializes retries, and isolates the upload claim', async () => {
+    const user = await fixture(), other = await fixture();
+    const app = await buildApiServer({ config: { ...config, funAsr: undefined } });
+    const read = vi.spyOn(AliyunOssStorageAdapter.prototype, 'read').mockImplementation(adapter.read.bind(adapter));
+    const sign = vi.spyOn(AliyunOssStorageAdapter.prototype, 'signUploadPart').mockImplementation(adapter.signUploadPart.bind(adapter));
+    const begin = vi.spyOn(AliyunOssStorageAdapter.prototype, 'beginUpload').mockImplementation(adapter.beginUpload.bind(adapter));
+    const logDate = '2026-12-20';
+    const zip = Buffer.from('504b0506' + '00'.repeat(18), 'hex');
+    const headers = fixtureScopeHeaders(user.bearer);
+    const post = (body: object, key: string = randomUUID(), auth = headers) => app.inject({
+      method: 'POST', url: '/api/v1/client-logs', headers: { ...auth, 'x-idempotency-key': key }, payload: body,
+    });
+    async function uploadZip(content = zip) {
+      const signed = await app.inject({ method: 'POST', url: '/api/v1/media/upload-token',
+        headers: { ...headers, 'x-idempotency-key': randomUUID() },
+        payload: { fileName: '日志.zip', mimeType: 'application/zip', sizeBytes: content.length } });
+      expect(signed.statusCode, signed.body).toBe(200);
+      const upload = signed.json().data;
+      await adapter.uploadPart(upload.uploadUrl, content);
+      return String(upload.resourceId);
+    }
+    try {
+      const resourceId = await uploadZip(), input = { resourceId, logDate };
+      expect((await post(input)).statusCode).toBe(404);
+      await storage.complete(user.scope, resourceId, randomUUID());
+      expect((await post(input, randomUUID(), fixtureScopeHeaders(other.bearer))).statusCode).toBe(404);
+      for (const body of [{ ...input, userId: other.userId }, { ...input, logDate: '2026-02-30' }])
+        expect((await post(body)).statusCode).toBe(400);
+      expect((await app.inject({ method: 'POST', url: '/api/v1/client-logs', headers, payload: input })).statusCode).toBe(400);
+      await expect(storage.playback(user.scope, resourceId)).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+
+      // Simulate losing Redis cleanup after the DB commit. Even that receipt
+      // cannot reopen playback or allow assets/temporary GC to take the object.
+      const forget = vi.spyOn(RedisTemporaryUploads.prototype, 'forget').mockRejectedValue(new Error('fixture Redis failure'));
+      const key = randomUUID();
+      let first;
+      try {
+        const results = await Promise.all([post(input, key), post(input), post(input, key)]);
+        first = results[0]!.json().data;
+        for (const result of results) {
+          expect(result.statusCode, result.body).toBe(200);
+          expect(result.json().data).toEqual({ logId: first.logId });
+        }
+        expect(read).toHaveBeenCalledTimes(1);
+      } finally { forget.mockRestore(); }
+      expect((await post({ ...input, logDate: '2026-12-21' }, key)).json().error.code).toBe('IDEMPOTENCY_CONFLICT');
+      expect((await post({ ...input, logDate: '2026-12-21' })).json().error.code).toBe('CLIENT_LOG_DATE_CONFLICT');
+      await expect(claim(user, resourceId)).rejects.toMatchObject({ code: 'UPLOAD_ALREADY_CLAIMED' });
+      await expect(storage.playback(user.scope, resourceId)).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+      await expect(storage.cancel(user.scope, resourceId, randomUUID())).rejects.toMatchObject({ code: 'UPLOAD_ALREADY_CLAIMED' });
+      expect(await storage.recover(user.scope, resourceId)).toMatchObject({ status: 'claimed' });
+      await age(resourceId);
+      expect(await cleaner.sweep()).toMatchObject({ removed: 0, retained: 1 });
+      expect(await adapter.head(resourceId)).toMatchObject({ bytes: zip.length });
+
+      const second = await uploadZip();
+      await storage.complete(user.scope, second, randomUUID());
+      const supplement = await post({ resourceId: second, logDate });
+      expect(supplement.statusCode).toBe(200);
+      expect(supplement.json().data.logId).not.toBe(first.logId);
+      expect(await databaseCounts(user.userId)).toMatchObject({ resources: 0, reservations: 0, tasks: 0 });
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1', [user.userId])).rows[0].storage_used_bytes).toBe('0');
+
+      const invalid = await uploadZip(Buffer.from('not a ZIP'));
+      await storage.complete(user.scope, invalid, randomUUID());
+      expect((await post({ resourceId: invalid, logDate })).json().error.code).toBe('CLIENT_LOG_ZIP_REQUIRED');
+      await claim(user, invalid);
+      expect((await post({ resourceId: invalid, logDate })).json().error.code).toBe('UPLOAD_ALREADY_CLAIMED');
+    } finally { begin.mockRestore(); sign.mockRestore(); read.mockRestore(); await app.close(); }
+  }, 20_000);
+
+  it('gates client log list and original bytes on current admin access, and retries expired object deletion', async () => {
+    const user = await fixture();
+    const adminConfig = mockOssUploadConfig(loadConfig('admin', {
+      ...process.env, APP_ENV: 'test', ADMIN_SESSION_SECRET: 'fixture-admin-secret-'.repeat(3),
+      DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL, ADMIN_PUBLIC_BASE_URL: 'http://localhost:3001',
+    }));
+    const app = await buildAdminServer({ config: adminConfig });
+    const read = vi.spyOn(AliyunOssStorageAdapter.prototype, 'read').mockImplementation(adapter.read.bind(adapter));
+    const password = 'fixture-log-access-1234', username = 'logtest-' + randomUUID();
+    const adminId = randomUUID();
+    try {
+      await root.query("INSERT INTO admin_users(id,username,password_hash,role) VALUES ($1,$2,$3,'operator')",
+        [adminId, username, await hashPassword(password)]);
+      const login = await app.inject({ method: 'POST', url: '/admin/api/v1/login', headers: { origin: adminConfig.adminOrigin },
+        payload: { username, password } });
+      expect(login.statusCode, login.body).toBe(200);
+      const headers = { cookie: String(login.headers['set-cookie']).split(';')[0]! };
+      const zip = Buffer.from('504b0506' + '00'.repeat(18), 'hex');
+      const file = await storage.createUpload(user.scope, { fileName: 'local.zip', mimeType: 'application/zip', sizeBytes: BigInt(zip.length) }, randomUUID());
+      await adapter.uploadPart(file.uploadUrl, zip);
+      await storage.complete(user.scope, file.resourceId, randomUUID());
+      const { logId } = await registerClientLog(storage, claims, user.scope, { resourceId: file.resourceId, logDate: '2026-12-19' }, randomUUID());
+      const base = '/admin/api/v1/client-logs', url = base + '/' + logId + '/download';
+      for (const route of [base, url]) {
+        expect((await app.inject({ url: route })).statusCode).toBe(401);
+        expect((await app.inject({ url: route, headers })).statusCode).toBe(403);
+      }
+      await root.query('UPDATE admin_users SET can_read_client_logs=true WHERE id=$1', [adminId]);
+      expect((await app.inject({ url: '/admin/api/v1/me', headers })).json().data.admin.canReadClientLogs).toBe(true);
+      const list = await app.inject({ url: base, headers, query: { userId: user.userId, from: '2026-12-19', to: '2026-12-19' } });
+      expect(list.json().data).toMatchObject({ hasMore: false, items: [{ logId, userId: user.userId, sizeBytes: zip.length, logDate: '2026-12-19' }] });
+      expect((await app.inject({ url: base, headers, query: { userId: user.userId, from: '2026-12-20' } })).json().data.items).toEqual([]);
+      // Equal timestamps must not skip or repeat packages across a cursor boundary.
+      await root.query(`INSERT INTO client_logs(resource_id,user_id,log_date,uploaded_at,file_name,size_bytes,storage_bucket,object_version,expires_at,cleanup_after)
+        SELECT gen_random_uuid(),user_id,log_date,uploaded_at,file_name,size_bytes,storage_bucket,object_version,expires_at,cleanup_after
+        FROM client_logs, generate_series(1,30) WHERE log_id=$1`, [logId]);
+      const page = (await app.inject({ url: base, headers, query: { userId: user.userId } })).json().data;
+      expect(page.items).toHaveLength(30);
+      expect(page.hasMore).toBe(true);
+      const last = page.items[29];
+      const next = (await app.inject({ url: base, headers, query: { userId: user.userId, before: last.uploadedAt, beforeId: last.logId } })).json().data;
+      expect(next.items).toHaveLength(1);
+      expect(next.hasMore).toBe(false);
+      expect(page.items.map((item: { logId: string }) => item.logId)).not.toContain(next.items[0].logId);
+      const download = await app.inject({ url, headers });
+      expect(download.statusCode, download.body).toBe(200);
+      expect(download.rawPayload).toEqual(zip);
+      expect(download.headers['cache-control']).toContain('no-store');
+      expect(download.headers['content-disposition']).toContain('attachment');
+      expect(read).toHaveBeenCalledWith(file.resourceId, undefined, expect.any(String), expect.any(AbortSignal));
+      await root.query('UPDATE admin_users SET can_read_client_logs=false WHERE id=$1', [adminId]);
+      expect((await app.inject({ url, headers })).statusCode).toBe(403);
+      await root.query('UPDATE admin_users SET can_read_client_logs=true WHERE id=$1', [adminId]);
+      await root.query("UPDATE client_logs SET expires_at=now()-interval '1 minute',cleanup_after=now() WHERE log_id=$1", [logId]);
+      expect((await app.inject({ url, headers })).statusCode).toBe(404);
+      const bucket = config.storageAliyunOss!.bucket;
+      const remove = vi.spyOn(adapter, 'remove').mockRejectedValueOnce(new Error('fixture transient OSS failure'));
+      try {
+        expect(await cleanExpiredClientLogs(worker, adapter, bucket, uploads)).toContain(file.resourceId);
+        expect((await root.query('SELECT 1 FROM client_logs WHERE log_id=$1', [logId])).rowCount).toBe(1);
+        await root.query('UPDATE client_logs SET cleanup_after=now() WHERE log_id=$1', [logId]);
+        expect(await cleanExpiredClientLogs(worker, adapter, bucket, uploads)).toEqual([]);
+        expect((await root.query('SELECT 1 FROM client_logs WHERE log_id=$1', [logId])).rowCount).toBe(0);
+        await expect(adapter.head(file.resourceId)).rejects.toBeDefined();
+      } finally { remove.mockRestore(); }
+    } finally {
+      await root.query('DELETE FROM admin_sessions WHERE admin_id=$1', [adminId]);
+      await root.query('DELETE FROM admin_users WHERE id=$1', [adminId]);
+      read.mockRestore(); await app.close();
+    }
+  }, 20_000);
 
   it('retains the upload origin when the file is claimed and reused', async () => {
     const user = await fixture();
@@ -338,8 +488,10 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const user = await fixture(), before = await databaseCounts(user.userId);
     const upload = await storage.createUpload(user.scope, { ...metadata, workspaceId: user.workspaceId },randomUUID());
     expect(upload.resourceId).toBe(upload.uploadId);
-    expect((await storage.recover(user.scope, upload.uploadId)).status).toBe('initiated');
+    expect(await storage.recover(user.scope, upload.uploadId)).toMatchObject({status:'initiated', receivedBytes:0});
     await adapter.uploadPart(upload.uploadUrl, bytes);
+    expect(await storage.recover(user.scope, upload.uploadId)).toMatchObject({status:'initiated', receivedBytes:bytes.length});
+    expect((await uploads.get(upload.uploadId))?.status).toBe('initiated');
     const complete = await storage.complete(user.scope, upload.uploadId, randomUUID());
     expect(complete).toEqual({ uploadId: upload.uploadId, status: 'completed', resource: {
       resourceId: upload.resourceId, fileName: metadata.fileName, mimeType: metadata.mimeType, sizeBytes: 13, sha256: null,
@@ -437,6 +589,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       await expect(storage.complete(user.scope, upload.uploadId, randomUUID())).rejects.toThrow();
       await access(`${directory}/${upload.resourceId}`);
       expect((await uploads.get(upload.uploadId))?.completionStartedAt).toEqual(expect.any(Number));
+      expect(await storage.recover(user.scope, upload.uploadId)).toMatchObject({status:'initiated',receivedBytes:bytes.length});
       save.mockRestore();
       await expect(storage.complete(user.scope, upload.uploadId, randomUUID())).resolves.toHaveProperty('status', 'completed');
       expect(complete).toHaveBeenCalledTimes(1);
@@ -455,9 +608,24 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     } finally { get.mockRestore(); complete.mockRestore(); }
   });
 
+  it('distinguishes an absent part from an unavailable or invalid OSS response', async () => {
+    const user=await fixture(), upload=await storage.createUpload(user.scope,metadata,randomUUID());
+    const inspect=vi.spyOn(adapter,'inspectUploadPart');
+    try {
+      expect(await storage.recover(user.scope,upload.uploadId)).toMatchObject({status:'initiated',receivedBytes:0});
+      inspect.mockRejectedValueOnce(Object.assign(new Error('fixture timeout'),{code:'ResponseTimeoutError'}));
+      await expect(storage.recover(user.scope,upload.uploadId)).rejects.toMatchObject({statusCode:503});
+      inspect.mockRejectedValueOnce(Object.assign(new Error('fixture timeout'),{code:'ResponseTimeoutError'}));
+      await expect(storage.complete(user.scope,upload.uploadId,randomUUID())).rejects.toMatchObject({statusCode:503});
+      await adapter.uploadPart(upload.uploadUrl,bytes);
+      adapter.setPartSize(new URL(upload.uploadUrl!).searchParams.get('uploadId')!,2);
+      await expect(storage.recover(user.scope,upload.uploadId)).rejects.toMatchObject({code:'UPLOAD_SIZE_MISMATCH'});
+    } finally { inspect.mockRestore(); }
+  });
+
   it('allows retrying early completion and rejects a bad part size before the cloud commit', async () => {
     const user = await fixture(), upload = await storage.createUpload(user.scope, metadata,randomUUID());
-    await expect(storage.complete(user.scope, upload.uploadId, randomUUID())).rejects.toMatchObject({ code: 'UPLOAD_PARTS_INVALID' });
+    await expect(storage.complete(user.scope, upload.uploadId, randomUUID())).rejects.toMatchObject({ code: 'UPLOAD_PART_MISSING' });
     await adapter.uploadPart(upload.uploadUrl, bytes);
     adapter.setPartSize(new URL(upload.uploadUrl!).searchParams.get('uploadId')!, 2);
     const complete = vi.spyOn(adapter, 'completeUpload');
@@ -584,30 +752,180 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
   });
 
-  it('retries failed zero-reference deletion and resumes after hard deletion without repeating storage or occupancy changes',async()=>{
+  it('cleans up a detached default resource through the regular lifecycle without deleting the shared PG original', async()=>{
+    const user=await fixture();
+    await transaction(pool,tx=>createDefaultContentAssets(tx,user.userId));
+    const row=(await root.query(`SELECT a.content_asset_id,a.etag,r.resource_id,r.default_asset_file_id
+      FROM content_assets a JOIN content_asset_resource_refs ref ON ref.content_asset_id=a.content_asset_id
+      JOIN resources r ON r.resource_id=ref.resource_id WHERE a.user_id=$1 AND a.default_asset_unedited`,[user.userId])).rows[0];
+    const assets=new ContentAssetService(pool,config.appTokenSecret!,config);
+    await assets.updateContentAsset(user.scope,row.content_asset_id,{resourceRefs:[]},row.etag,randomUUID());
+    const task=(await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[row.resource_id])).rows[0];
+    const remove=vi.spyOn(adapter,'remove');
+    try {
+      const engine=createTestTaskEngine(worker,15000,{storage:new StorageJobs(worker,adapter,config)});
+      await engine.execute((await engine.claim(task.task_id,randomUUID()))!);
+      expect(remove).not.toHaveBeenCalled();
+      expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1',[row.resource_id])).rowCount).toBe(0);
+      expect((await root.query('SELECT 1 FROM default_content_asset_files WHERE id=$1',[row.default_asset_file_id])).rowCount).toBe(1);
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
+    } finally {remove.mockRestore();}
+  });
+
+  it('retries failed zero-reference deletion and rolls back the capacity release if completion cannot commit',async()=>{
     const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
     await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
     const job=(await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId])).rows[0];
+    const {rows:[object]}=await root.query('SELECT object_key,object_version FROM resources WHERE resource_id=$1',[upload.resourceId]);
     const jobs=new StorageJobs(worker,adapter,config),engine=createTestTaskEngine(worker, 15000, { storage: jobs }),a=await engine.claim(job.task_id,randomUUID());expect(a).toBeTruthy();
     const remove=vi.spyOn(adapter,'remove').mockRejectedValueOnce(new Error('OSS_UNAVAILABLE'));
     try{
-      await expect(jobs.execute(a!)).rejects.toThrow('OSS_UNAVAILABLE');
+      await expect(jobs.execute(a!,engine)).rejects.toMatchObject({code:'STORAGE_DELETE_UNAVAILABLE',retryable:true});
       expect((await root.query('SELECT status,reference_count FROM resources WHERE resource_id=$1',[upload.resourceId])).rows[0]).toEqual({status:'deleting',reference_count:'0'});
       expect((await root.query('SELECT completed_at FROM storage_jobs WHERE task_id=$1',[job.task_id])).rows[0].completed_at).toBeNull();
       expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
       await access(`${directory}/${upload.resourceId}`);
-      // The file/usage transaction committed, but the process stopped before
-      // TaskEngine.finish. A fresh worker uses the existing job receipt.
-      const result=await jobs.execute(a!);
+      // The object removal succeeds, but the database result transaction is interrupted.
+      a!.beforeCommit=async()=>{throw new Error('INTERRUPTED_COMPLETION');};
+      await expect(jobs.execute(a!,engine)).rejects.toThrow('INTERRUPTED_COMPLETION');
+      expect((await root.query('SELECT status FROM resources WHERE resource_id=$1',[upload.resourceId])).rows[0].status).toBe('deleting');
+      expect((await root.query('SELECT completed_at FROM storage_jobs WHERE task_id=$1',[job.task_id])).rows[0].completed_at).toBeNull();
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
+      await expect(access(`${directory}/${upload.resourceId}`)).rejects.toThrow();
+      await engine.fail(a!,'TASK_EXECUTION_FAILED',true);
+      await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[job.task_id]);
+      await engine.execute((await engine.claim(job.task_id,randomUUID()))!);
       expect((await root.query('SELECT resource_id FROM resources WHERE resource_id=$1',[upload.resourceId])).rows).toEqual([]);
       expect((await root.query('SELECT completed_at FROM storage_jobs WHERE task_id=$1',[job.task_id])).rows[0].completed_at).toBeInstanceOf(Date);
       expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
-      await expect(new StorageJobs(worker,adapter,config).execute(a!)).resolves.toEqual(result);
-      await engine.execute(a!);expect(remove).toHaveBeenCalledTimes(2);
+      expect(await jobs.execute(a!,engine)).toBe(false);
+      expect(remove).toHaveBeenCalledTimes(3);
+      expect(remove.mock.calls.every(([key,version])=>key===object.object_key&&version===object.object_version)).toBe(true);
       expect((await root.query('SELECT state FROM tasks WHERE id=$1',[job.task_id])).rows[0].state).toBe('succeeded');
       expect(await engine.claim(job.task_id,randomUUID())).toBeNull();
       await expect(storage.playback(user.scope,upload.resourceId)).rejects.toMatchObject({code:'RESOURCE_NOT_FOUND'});
     }finally{remove.mockRestore();}
+  });
+
+  it('recovers an old completed deletion receipt through the original audited task',async()=>{
+    const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
+    await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
+    const {rows:[job]}=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId]);
+    // A pre-upgrade worker committed the resource transaction separately from the task.
+    const {rows:[object]}=await root.query('SELECT object_key,object_version FROM resources WHERE resource_id=$1',[upload.resourceId]);
+    await adapter.remove(object.object_key,object.object_version);
+    await transaction(root,async tx=>{
+      await tx.query('DELETE FROM resources WHERE resource_id=$1',[upload.resourceId]);
+      await tx.query("UPDATE storage_reservations SET status='released' WHERE resource_key=$1",['resource:'+upload.resourceId]);
+      await tx.query('UPDATE users SET storage_used_bytes=0 WHERE id=$1',[user.userId]);
+      await tx.query('UPDATE storage_jobs SET completed_at=now() WHERE task_id=$1',[job.task_id]);
+      await tx.query("UPDATE tasks SET state='failed',attempt_no=3,error_code='ATTEMPTS_EXHAUSTED',retryable=true WHERE id=$1",[job.task_id]);
+      await tx.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1",[job.task_id]);
+    });
+    const admin=poolFor({...config,role:'admin',databaseUrl:process.env.TEST_DATABASE_ADMIN_URL!});
+    const remove=vi.spyOn(adapter,'remove');
+    try {
+      const tasks=new TaskService(admin,'fixture-admin-secret-'.repeat(3));
+      await tasks.adminRetry({adminId:randomUUID(),sessionId:randomUUID(),username:'fixture',role:'superadmin'},job.task_id,randomUUID(),'recover recorded deletion','trace');
+      const engine=createTestTaskEngine(worker,15000,{storage:new StorageJobs(worker,adapter,config)});
+      await engine.execute((await engine.claim(job.task_id,randomUUID()))!);
+      expect(remove).not.toHaveBeenCalled();
+      expect((await root.query('SELECT state FROM tasks WHERE id=$1',[job.task_id])).rows[0].state).toBe('succeeded');
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
+    } finally {remove.mockRestore();await admin.end();}
+  });
+
+  it('commits the last deletion attempt, the capacity release and the task result together',async()=>{
+    const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
+    await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
+    const {rows:[job]}=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId]);
+    await root.query('UPDATE tasks SET max_attempts=1 WHERE id=$1',[job.task_id]);
+    const jobs=new StorageJobs(worker,adapter,config),engine=createTestTaskEngine(worker,15000,{storage:jobs});
+    const attempt=(await engine.claim(job.task_id,randomUUID()))!;
+    const scheduler=poolFor({...config,role:'scheduler',databaseUrl:process.env.TEST_DATABASE_SCHEDULER_URL!});
+    const remove=vi.spyOn(adapter,'remove');
+    try {
+      // Run the storage handler, then lose the process before it can return to the queue.
+      await jobs.execute(attempt,engine);
+      await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '2 seconds' WHERE id=$1 AND state='running'",[job.task_id]);
+      expect((await createTaskScheduler(scheduler,{publish:async()=>{}}).recover()).failures).toEqual([]);
+      const {rows:[result]}=await root.query(`SELECT t.state,j.completed_at,u.storage_used_bytes,
+        (SELECT count(*)::int FROM task_results WHERE task_id=t.id) AS results,
+        (SELECT state FROM task_attempts WHERE task_id=t.id AND attempt_no=t.attempt_no) AS attempt_state
+        FROM tasks t JOIN storage_jobs j ON j.task_id=t.id JOIN users u ON u.id=t.user_id WHERE t.id=$1`,[job.task_id]);
+      expect(result).toMatchObject({state:'succeeded',completed_at:expect.any(Date),storage_used_bytes:'0',results:1,attempt_state:'succeeded'});
+      expect(await engine.claim(job.task_id,randomUUID())).toBeNull();
+      expect(remove).toHaveBeenCalledTimes(1);
+    } finally { remove.mockRestore(); await scheduler.end(); }
+  });
+
+  it('reports exhausted deletion and allows a bounded, audited retry of the original task',async()=>{
+    const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
+    await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
+    const {rows:[job]}=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId]);
+    const deleteKey=randomUUID();
+    const pending=await storage.remove(user.scope,user.workspaceId,upload.resourceId,deleteKey);
+    const engine=createTestTaskEngine(worker,15000,{storage:new StorageJobs(worker,adapter,config)});
+    const remove=vi.spyOn(adapter,'remove').mockRejectedValue(new Error('OSS_UNAVAILABLE'));
+    try {
+      for(let i=0;i<3;i++){
+        await root.query("UPDATE tasks SET available_at=now() WHERE id=$1",[job.task_id]);
+        const attempt=(await engine.claim(job.task_id,randomUUID()))!;
+        try { await engine.execute(attempt); throw new Error('EXPECTED_DELETE_FAILURE'); }
+        catch (error) {
+          const failure=error as {code?:string;retryable?:boolean};
+          expect(failure).toMatchObject({code:'STORAGE_DELETE_UNAVAILABLE',retryable:true});
+          await engine.fail(attempt,failure.code!,true);
+        }
+      }
+      expect((await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1',[job.task_id])).rows[0]).toEqual({state:'failed',attempt_no:3});
+      await expect(storage.remove(user.scope,user.workspaceId,upload.resourceId,deleteKey)).resolves.toEqual(pending);
+      await expect(storage.remove(user.scope,user.workspaceId,upload.resourceId,randomUUID())).rejects.toMatchObject({statusCode:503});
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
+    } finally { remove.mockRestore(); }
+    const admin=poolFor({...config,role:'admin',databaseUrl:process.env.TEST_DATABASE_ADMIN_URL!});
+    try {
+      const tasks=new TaskService(admin,'fixture-admin-secret-'.repeat(3)),adminScope={adminId:randomUUID(),sessionId:randomUUID(),username:'fixture',role:'superadmin' as const},key=randomUUID();
+      const retry=()=>tasks.adminRetry(adminScope,job.task_id,key,'retry object deletion','trace');
+      const [accepted,replayed]=await Promise.all([retry(),retry()]);
+      expect(replayed).toEqual(accepted);
+      expect(accepted.task).toMatchObject({taskId:job.task_id,state:'queued'});
+      await expect(tasks.adminRetry(adminScope,job.task_id,randomUUID(),'duplicate','trace')).rejects.toMatchObject({code:'TASK_RETRY_NOT_ALLOWED'});
+      expect((await root.query("SELECT count(*)::int n FROM task_outbox WHERE task_id=$1 AND status IN ('pending','delivering')",[job.task_id])).rows[0].n).toBe(1);
+      expect((await root.query("SELECT count(*)::int n FROM admin_audit_events WHERE target_id=$1 AND action='task.retry'",[job.task_id])).rows[0].n).toBe(1);
+      const next=(await engine.claim(job.task_id,randomUUID()))!;
+      await engine.execute(next);
+      expect((await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1',[job.task_id])).rows[0]).toEqual({state:'succeeded',attempt_no:4});
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
+      expect((await root.query('SELECT count(*)::int n FROM storage_jobs WHERE resource_id=$1',[upload.resourceId])).rows[0].n).toBe(1);
+    } finally { await admin.end(); }
+  });
+
+  it.each([{status:403,attempts:1,error:'STORAGE_DELETE_REJECTED',limit:'TASK_RETRY_NOT_ALLOWED'},
+    {status:503,attempts:9,error:'STORAGE_DELETE_UNAVAILABLE',limit:'TASK_ATTEMPT_LIMIT'}])(
+    'does not re-drive a permanent deletion rejection or an exhausted lifetime budget ($status)',async ({status,attempts,error,limit})=>{
+    const {user,upload}=await uploaded(true);
+    await transaction(pool,tx=>claims.ensure(tx,user.scope,user.workspaceId,[upload.resourceId]));
+    await storage.remove(user.scope,user.workspaceId,upload.resourceId,randomUUID());
+    const {rows:[job]}=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId]);
+    await expect(new TaskService(pool,config.appTokenSecret!).mutate(user.scope,job.task_id,'cancel',randomUUID(),{}))
+      .rejects.toMatchObject({code:'TASK_CANCEL_NOT_ALLOWED'});
+    await root.query('UPDATE tasks SET attempt_no=$2,max_attempts=$3 WHERE id=$1',[job.task_id,attempts-1,attempts===1?3:9]);
+    const engine=createTestTaskEngine(worker,15000,{storage:new StorageJobs(worker,adapter,config)});
+    const remove=vi.spyOn(adapter,'remove').mockRejectedValue(Object.assign(new Error('fixture refusal'),{status}));
+    const admin=poolFor({...config,role:'admin',databaseUrl:process.env.TEST_DATABASE_ADMIN_URL!});
+    try{
+      const attempt=(await engine.claim(job.task_id,randomUUID()))!;
+      await expect(engine.execute(attempt)).rejects.toMatchObject({code:error,retryable:status!==403});
+      await engine.fail(attempt,error,status!==403);
+      expect((await root.query('SELECT state,attempt_no,retryable FROM tasks WHERE id=$1',[job.task_id])).rows[0])
+        .toEqual({state:'failed',attempt_no:attempts,retryable:status!==403});
+      const tasks=new TaskService(admin,'fixture-admin-secret-'.repeat(3));
+      await expect(tasks.adminRetry({adminId:randomUUID(),sessionId:randomUUID(),username:'fixture',role:'superadmin'},job.task_id,randomUUID(),'retry deletion','trace'))
+        .rejects.toMatchObject({code:limit});
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
+    }finally{remove.mockRestore();await admin.end();}
   });
 
   it('does not deduplicate identical bytes across independent uploads by the same user',async()=>{
@@ -673,6 +991,20 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
     expect((await root.query("SELECT kind FROM tasks WHERE user_id=$1", [user.userId])).rows).toEqual([]);
     expect(await uploads.get(upload.uploadId)).toBeFalsy();
+  });
+
+  it('registers every distinct file and its matching reservation in one claim', async () => {
+    const {user, upload} = await uploaded(true);
+    const other = await storage.createUpload(user.scope, {...metadata, fileName: 'second.txt'}, randomUUID());
+    await adapter.uploadPart(other.uploadUrl, Buffer.from('other-storage'));
+    await storage.complete(user.scope, other.uploadId, randomUUID());
+    const ids = [other.resourceId, upload.resourceId, other.resourceId];
+    await transaction(pool, tx => claims.ensure(tx, user.scope, user.workspaceId, ids));
+    const {rows} = await root.query(`SELECT r.resource_id,r.size_bytes,s.confirmed_bytes FROM resources r
+      JOIN storage_reservations s ON s.resource_key='resource:'||r.resource_id AND s.user_id=r.user_id
+      WHERE r.user_id=$1 AND s.status='confirmed' ORDER BY r.resource_id`, [user.userId]);
+    expect(rows).toEqual([...new Set(ids)].sort().map(resource_id => ({resource_id, size_bytes:'13', confirmed_bytes:'13'})));
+    expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('26');
   });
 
   it('rolls back resource registration with a failed business mutation and keeps the temporary receipt reusable', async () => {
@@ -748,7 +1080,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const remove=vi.spyOn(adapter,'remove');
     try{
       const changedBucket={...config,storageAliyunOss:{...config.storageAliyunOss!,bucket:'different-bucket'}};
-      await expect(new StorageJobs(worker,adapter,changedBucket).execute(attempt!)).rejects.toThrow('RESOURCE_STORAGE_MISMATCH');
+      await expect(new StorageJobs(worker,adapter,changedBucket).execute(attempt!,engine)).rejects.toMatchObject({code:'RESOURCE_STORAGE_MISMATCH',retryable:false});
       expect(remove).not.toHaveBeenCalled();
       expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
     }finally{remove.mockRestore();}
@@ -841,7 +1173,22 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       }
       const proxy = await app.inject({ method: 'PUT', url: `/api/v1/media/uploads/${upload.uploadId}/object`, headers: { ...fixtureScopeHeaders(user.bearer), 'content-type': 'text/plain' }, payload: bytes });
       expect(proxy.statusCode).toBe(404);
+      const get = () => app.inject({url: `/api/v1/media/uploads/${upload.uploadId}`, headers: fixtureScopeHeaders(user.bearer)});
+      const complete = () => app.inject({method:'POST',url:`/api/v1/media/uploads/${upload.uploadId}/complete`,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{}});
+      expect((await get()).json().data).toMatchObject({status:'initiated',receivedBytes:0});
+      const early = await complete();
+      expect(early.statusCode,early.body).toBe(409);
+      expect(early.json().error).toMatchObject({code:'UPLOAD_PART_MISSING',retryable:true});
+      vi.mocked(AliyunOssStorageAdapter.prototype.inspectUploadPart).mockRejectedValueOnce(new Error('fixture timeout'));
+      const unavailable = await get();
+      expect(unavailable.statusCode,unavailable.body).toBe(503);
+      expect(unavailable.json().error).toMatchObject({code:'UPLOAD_CONFIRMATION_UNAVAILABLE',retryable:true});
+      vi.mocked(AliyunOssStorageAdapter.prototype.inspectUploadPart).mockRejectedValueOnce(Object.assign(new Error('missing remote upload'),{code:'STORAGE_UPLOAD_NOT_FOUND'}));
+      const expired = await get();
+      expect(expired.statusCode,expired.body).toBe(410);
+      expect(expired.json().error).toMatchObject({code:'UPLOAD_TOKEN_EXPIRED',retryable:false});
       await adapter.uploadPart(upload.uploadUrl, bytes, upload.headers);
+      expect((await get()).json().data).toMatchObject({status:'initiated',receivedBytes:bytes.length});
       const done = await app.inject({ method: 'POST', url: `/api/v1/media/uploads/${upload.uploadId}/complete`, headers: { ...headers, 'x-idempotency-key': randomUUID() }, payload: {} });
       expect(done.statusCode, done.body).toBe(200); expect(done.json().data.resource).toEqual({ resourceId: upload.resourceId, fileName: metadata.fileName, mimeType: metadata.mimeType, sizeBytes: 13, sha256: null });
       expect(await databaseCounts(user.userId)).toEqual({ resources: 0, reservations: 0, tasks: 0, idempotency: 0 });

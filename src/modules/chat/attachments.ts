@@ -4,16 +4,15 @@ import type { AppConfig } from '../../config/config.js';
 import type { BillingService } from '../billing/service.js';
 import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../lib/chat-text.js';
 import { isDocumentImport } from '../content-assets/file-formats.js';
+import { drainWork } from '../../lib/work-gate.js';
 import { isReadyFileDocument, prepareResourceDocument, readyFileDocument } from '../file-documents/repository.js';
 import { readFileIntent, type FileReadRequest } from '../file-documents/reader.js';
-import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
 import { enqueueChatTranscription } from '../funasr/store.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { attachResource, replaceResourceRefs } from '../storage/references.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import type { StorageService } from '../storage/service.js';
-import { enqueueIntent, event, newTaskMaxAttempts, terminal, type TaskState } from '../tasks/model.js';
-import { chatAttachmentKind } from './model.js';
+import { terminal, type TaskState } from '../tasks/model.js';
 
 export const attachmentDraft = 'agent_chat_draft';
 export const attachmentMessage = 'agent_chat_message';
@@ -31,8 +30,9 @@ interface AttachmentRead extends AttachmentMessage, FileReadRequest {
   resourceId: string;
 }
 interface AttachmentCommit extends AttachmentMessage {
-  attachments: Array<{ resourceId: string; sourceMessageId?: string }>;
+  attachments: AttachmentPointer[];
 }
+export interface AttachmentPointer { resourceId: string; sourceMessageId?: string }
 interface AttachmentRow {
   resource_id: string;
   file_name: string;
@@ -49,6 +49,7 @@ interface AttachmentRow {
   file_document_id: string | null;
   page_count: number | null;
 }
+type ImageSource = Pick<AttachmentRow, 'resource_id' | 'mime_type' | 'object_key' | 'object_version' | 'storage_driver' | 'storage_bucket' | 'size_bytes'>;
 
 const referenceKey = ({ threadId, messageId }: AttachmentMessage) => threadId + '/' + messageId;
 const draftExpiry = "now()-interval '24 hours'";
@@ -104,11 +105,7 @@ function receipt(row: AttachmentRow) {
   };
 }
 
-export class ChatAttachments {
-  constructor(private readonly pool: pg.Pool, private readonly claims: ResourceClaims,
-    private readonly storage: StorageService, private readonly config: AppConfig, private readonly billing: BillingService) {}
-
-  private async resource(tx: pg.PoolClient, userId: string, resourceId: string) {
+async function resource(tx: pg.PoolClient, userId: string, resourceId: string) {
     const { rows: [row] } = await tx.query<AttachmentRow>(`
       SELECT r.resource_id,r.file_name,r.mime_type,r.object_key,r.object_version,r.size_bytes,r.storage_driver,r.storage_bucket,
         coalesce(d.task_id,c.task_id) AS task_id,t.state AS task_state,t.error_code,
@@ -124,41 +121,120 @@ export class ChatAttachments {
         AND r.meta->>'purpose' IS DISTINCT FROM 'voiceprint'`, [userId, resourceId]);
     if (!row) throw new DomainError(404, 'RESOURCE_NOT_FOUND');
     return row;
-  }
+}
 
-  private async requireRef(tx: pg.PoolClient, userId: string, resourceId: string, kind: string, key: string) {
+async function requireRef(tx: pg.PoolClient, userId: string, resourceId: string, kind: string, key: string) {
     const found = await tx.query(
       `SELECT 1 FROM resource_refs WHERE user_id=$1 AND resource_id=$2 AND ref_kind=$3 AND ref_id_external=$4`,
       [userId, resourceId, kind, key]);
     if (!found.rowCount) throw new DomainError(404, 'CHAT_ATTACHMENT_NOT_FOUND');
+}
+
+export async function committedAttachmentReceipts(tx: pg.PoolClient, userId: string, input: AttachmentCommit) {
+  const items = [];
+  for (const pointer of input.attachments) {
+    await requireRef(tx, userId, pointer.resourceId, attachmentMessage, referenceKey(input));
+    items.push({...receipt(await resource(tx, userId, pointer.resourceId)),
+      ...(pointer.sourceMessageId && {sourceMessageId:pointer.sourceMessageId})});
   }
+  return items;
+}
+
+export class ChatAttachments {
+  constructor(private readonly pool: pg.Pool, private readonly claims: ResourceClaims,
+    private readonly storage: StorageService, private readonly config: AppConfig, private readonly billing: BillingService) {}
 
   async prepare(scope: Scope, input: AttachmentPrepare) {
+    if (input.statusOnly) return transaction(this.pool, async tx => {
+      await assertScope(tx, scope);
+      await assertThreadOpen(tx, scope, input.threadId);
+      await requireRef(tx, scope.userId, input.resourceId, attachmentDraft, referenceKey(input));
+      return receipt(await resource(tx, scope.userId, input.resourceId));
+    });
+    const images = await transaction(this.pool, async tx => {
+      await assertScope(tx, scope);
+      await assertThreadOpen(tx, scope, input.threadId);
+      return this.imageSources(tx, scope, [input.resourceId]);
+    });
+    await this.checkImages(images);
     return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
-      if (input.statusOnly) {
-        await assertThreadOpen(tx, scope, input.threadId);
-        await this.requireRef(tx, scope.userId, input.resourceId, attachmentDraft, referenceKey(input));
-        return receipt(await this.resource(tx, scope.userId, input.resourceId));
+      await this.claims.ensure(tx, scope, undefined, [input.resourceId], undefined, undefined, 'chat');
+      return this.prepareTx(tx, scope, input, attachmentDraft, images);
+    });
+  }
+
+  /** Read only the authorized object identities. Cloud reads run after this transaction. */
+  async imageSources(tx: pg.PoolClient, scope: Scope, resourceIds: readonly string[]) {
+    const ids = [...new Set(resourceIds.map(id => id.toLowerCase()))];
+    const { rows } = await tx.query<ImageSource & {user_id: string; status: string; private_sample: boolean}>(`
+      SELECT resource_id, user_id, status, mime_type, object_key, object_version, storage_driver, storage_bucket, size_bytes,
+        COALESCE(meta->>'purpose'='voiceprint',false) AS private_sample
+      FROM resources WHERE resource_id=ANY($1::uuid[])`, [ids]);
+    if (rows.some(row => row.user_id !== scope.userId || row.status !== 'ready' || row.private_sample)) {
+      throw new DomainError(404, 'RESOURCE_NOT_FOUND');
+    }
+    const found = new Set(rows.map(row => row.resource_id));
+    const sources: ImageSource[] = [...rows];
+    const temporary = await Promise.all(ids.filter(id => !found.has(id)).map(id => this.claims.requireCompletedUpload(scope, id)));
+    for (const upload of temporary) sources.push({
+      resource_id: upload.id, mime_type: upload.mimeType, object_key: upload.id,
+      object_version: upload.object!.version, storage_driver: upload.storageDriver,
+      storage_bucket: upload.storageBucket, size_bytes: String(upload.sizeBytes),
+    });
+    return new Map(sources.filter(row => imageMime.test(row.mime_type)).map(row => [row.resource_id, row]));
+  }
+
+  async checkImages(images: ReadonlyMap<string, ImageSource>) {
+    // A message has at most nine attachments. Use one overall deadline for
+    // these tiny parallel reads, and wait for every stream to be released.
+    const signal = AbortSignal.timeout(5_000);
+    await drainWork([...images.values()].map(row => this.checkImage(row, signal)));
+  }
+
+  /** A submitted message owns its references immediately, even while parsing.
+   * The caller saves the parent turn and task in this same transaction. */
+  async acceptForTurn(tx: pg.PoolClient, scope: Scope, input: AttachmentCommit, images: ReadonlyMap<string, ImageSource>) {
+    await this.claims.ensure(tx, scope, undefined, input.attachments.map(pointer => pointer.resourceId), undefined, undefined, 'chat');
+    const items = [];
+    for (const pointer of input.attachments) {
+      if (pointer.sourceMessageId) {
+        await requireRef(tx,scope.userId,pointer.resourceId,attachmentMessage,
+          referenceKey({threadId:input.threadId,messageId:pointer.sourceMessageId}));
       }
-      await this.claims.ensure(tx, scope, undefined, [input.resourceId],undefined,undefined,'chat');
+      const item = await this.prepareTx(tx,scope,{...input,resourceId:pointer.resourceId},attachmentMessage,images);
+      items.push({...item,...(pointer.sourceMessageId && {sourceMessageId:pointer.sourceMessageId})});
+    }
+    await replaceResourceRefs(tx,scope.userId,attachmentDraft,referenceKey(input),[]);
+    return items;
+  }
+
+  private async prepareTx(tx: pg.PoolClient, scope: Scope, input: AttachmentPrepare,
+    refKind: typeof attachmentDraft | typeof attachmentMessage, images: ReadonlyMap<string, ImageSource>) {
       await assertThreadOpen(tx, scope, input.threadId);
-      const row = await this.resource(tx, scope.userId, input.resourceId);
+      const row = await resource(tx, scope.userId, input.resourceId);
       const mediaKind = /\.(?:mp4|mov)$/iu.test(row.file_name) && videoMime.test(row.mime_type) ? 'video'
         : /\.(?:mp3|m4a|wav)$/iu.test(row.file_name) && audioMime.test(row.mime_type) ? 'audio' : undefined;
       if (isImage(row)) {
-        await this.checkImage(row);
+        const checked = images.get(row.resource_id);
+        if (!checked || checked.object_key !== row.object_key || checked.object_version !== row.object_version ||
+            checked.storage_driver !== row.storage_driver || checked.storage_bucket !== row.storage_bucket ||
+            checked.mime_type !== row.mime_type || Number(checked.size_bytes) !== Number(row.size_bytes)) {
+          throw new DomainError(409, 'CHAT_ATTACHMENT_ORIGINAL_CHANGED', false, {retryable: true});
+        }
       } else if (!mediaKind && (!isDocumentImport(row.file_name)
         || /^(?:audio|image|video)\//iu.test(row.mime_type))) {
         throw new DomainError(400, 'CHAT_ATTACHMENT_FORMAT_UNSUPPORTED');
       }
-      await attachResource(tx, scope.userId, row.resource_id, attachmentDraft, referenceKey(input));
+      await attachResource(tx, scope.userId, row.resource_id, refKind, referenceKey(input));
       if (isImage(row)) return receipt(row);
-      if (!mediaKind && this.config.manticore) {
+      const retryOf = input.retryOfTaskId ?? (refKind === attachmentMessage && receipt(row).state === 'failed'
+        ? row.task_id ?? undefined : undefined);
+      if (!mediaKind) {
         const document = await prepareResourceDocument(tx,scope,{
           resourceId:row.resource_id,objectVersion:row.object_version,fileName:row.file_name,
           mimeType:row.mime_type,sizeBytes:Number(row.size_bytes),
-        },this.config,input.retryOfTaskId);
+        },this.config,retryOf);
         if (!document.task_id) throw new Error('FILE_DOCUMENT_TASK_MISSING');
         await tx.query(`INSERT INTO chat_attachment_contents(user_id,resource_id,object_version,task_id,file_document_id)
           VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,resource_id) DO UPDATE SET
@@ -167,43 +243,38 @@ export class ChatAttachments {
         return receipt({...row,task_id:document.task_id,task_state:document.task_state,has_content:isReadyFileDocument(document),
           page_count:document.page_count,file_document_id:document.id});
       }
-      if (row.task_id && (receipt(row).state !== 'failed' || row.task_id !== input.retryOfTaskId)) return receipt(row);
+      if (row.task_id && (receipt(row).state !== 'failed' || row.task_id !== retryOf)) return receipt(row);
 
       const taskId = randomUUID();
       await tx.query(`INSERT INTO chat_attachment_contents(user_id,resource_id,object_version,task_id)
         VALUES($1,$2,$3,$4) ON CONFLICT(user_id,resource_id) DO UPDATE
         SET task_id=excluded.task_id,object_version=excluded.object_version,content_text=NULL,
           file_document_id=NULL,page_count=NULL`, [scope.userId, row.resource_id, row.object_version, taskId]);
-      if (mediaKind) {
-        const asr = this.config.funAsr;
-        if (asr?.role !== 'api-server') throw new DomainError(503, 'CHAT_ATTACHMENT_TRANSCRIPTION_UNAVAILABLE');
-        await enqueueChatTranscription(tx, scope, { taskId, resourceId: row.resource_id, chatMediaKind: mediaKind },
-          asr.taskCredits, this.billing);
-      } else {
-        await tx.query(`INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)`,
-          [taskId, scope.userId, JSON.stringify({ resourceId: row.resource_id })]);
-        await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id,pending_document_node_id)
-          VALUES($1,$2,$3,'extraction','queued',$4,$5,$1,$6)`,
-          [taskId, scope.userId, chatAttachmentKind, scope.traceId, newTaskMaxAttempts(),
-            initialDocumentQueue(this.config, { fileName: row.file_name, mimeType: row.mime_type }, Number(row.size_bytes))]);
-        await enqueueIntent(tx, taskId);
-        await event(tx, taskId);
-      }
+      const asr = this.config.funAsr;
+      if (asr?.role !== 'api-server') throw new DomainError(503, 'CHAT_ATTACHMENT_TRANSCRIPTION_UNAVAILABLE');
+      await enqueueChatTranscription(tx, scope, { taskId, resourceId: row.resource_id, chatMediaKind: mediaKind },
+        asr.taskCredits, this.billing);
       return receipt({ ...row, task_id: taskId, task_state: 'queued', has_content: false });
-    });
   }
 
-  private async checkImage(row: AttachmentRow) {
+  private async checkImage(row: ImageSource, signal: AbortSignal) {
     const bytes = Number(row.size_bytes);
-    if (bytes < 12 || bytes > 20 * 1024 * 1024) throw new DomainError(413, 'CHAT_ATTACHMENT_IMAGE_SIZE_INVALID');
-    const original = await this.storage.storage.read(row.object_key, { start: 0, end: 11 },
-      row.object_version, AbortSignal.timeout(5_000)).catch(() => {
-      throw new DomainError(503, 'CHAT_ATTACHMENT_ORIGINAL_UNAVAILABLE');
-    });
+    if (!Number.isSafeInteger(bytes) || bytes < 12 || bytes > 20 * 1024 * 1024) throw new DomainError(413, 'CHAT_ATTACHMENT_IMAGE_SIZE_INVALID');
+    const {storageDriver, storageAliyunOss, storageS3} = this.config;
+    const bucket = storageDriver === 'aliyun-oss' ? storageAliyunOss?.bucket : storageDriver === 's3' ? storageS3?.bucket : null;
+    if (row.storage_driver !== storageDriver || row.storage_bucket !== bucket) throw new DomainError(503, 'CHAT_ATTACHMENT_ORIGINAL_UNAVAILABLE');
     let head = Buffer.alloc(0);
-    for await (const chunk of original) {
-      head = Buffer.concat([head, Buffer.from(chunk).subarray(0, 12 - head.length)]);
-      if (head.length === 12) break;
+    try {
+      const original = await this.storage.storage.read(row.object_key, {start: 0, end: 11}, row.object_version, signal);
+      try {
+        for await (const chunk of original) {
+          head = Buffer.concat([head, Buffer.from(chunk).subarray(0, 12 - head.length)]);
+          if (head.length === 12) break;
+        }
+        signal.throwIfAborted();
+      } finally { original.destroy(); }
+    } catch (cause) {
+      throw new DomainError(503, 'CHAT_ATTACHMENT_ORIGINAL_UNAVAILABLE', false, {cause});
     }
     const signature = head.toString('latin1');
     const valid = row.mime_type === 'image/jpeg' ? head.subarray(0,3).equals(Buffer.from([0xff,0xd8,0xff]))
@@ -215,25 +286,29 @@ export class ChatAttachments {
 
   async commit(scope: Scope, input: AttachmentCommit) {
     return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      await this.claims.lockAccount(tx, scope);
+      await assertScope(tx, scope, input.threadId);
+      const execution = scope.chatExecution;
+      if (execution && input.messageId.toLowerCase() !== execution.runId) throw new DomainError(401, 'CHAT_EXECUTION_EXPIRED');
+      if (!execution) await this.claims.lockAccount(tx, scope);
       await assertThreadOpen(tx, scope, input.threadId);
       const key = referenceKey(input), results = [];
       for (const {resourceId, sourceMessageId} of input.attachments) {
         const linked = await tx.query(`SELECT 1 FROM resource_refs
           WHERE user_id=$1 AND resource_id=$2 AND ref_kind=$3 AND ref_id_external=$4`,
           [scope.userId, resourceId, attachmentMessage, key]);
-        if (!linked.rowCount) await this.requireRef(tx, scope.userId, resourceId,
+        // Background calls can fetch the already committed receipts, never add a draft.
+        if (execution && !linked.rowCount) throw new DomainError(401, 'CHAT_EXECUTION_EXPIRED');
+        if (!linked.rowCount) await requireRef(tx, scope.userId, resourceId,
           sourceMessageId ? attachmentMessage : attachmentDraft,
           sourceMessageId ? referenceKey({threadId: input.threadId, messageId: sourceMessageId}) : key);
-        const row = await this.resource(tx, scope.userId, resourceId);
+        const row = await resource(tx, scope.userId, resourceId);
         const item = receipt(row);
         if (item.state !== 'ready') throw new DomainError(409, 'CHAT_ATTACHMENT_NOT_READY');
         const url = item.kind === 'image' ? await this.signImage(row) : undefined;
-        await attachResource(tx, scope.userId, resourceId, attachmentMessage, key);
+        if (!execution) await attachResource(tx, scope.userId, resourceId, attachmentMessage, key);
         results.push({ ...item, ...(url && { url }) });
       }
-      await replaceResourceRefs(tx, scope.userId, attachmentDraft, key, []);
+      if (!execution) await replaceResourceRefs(tx, scope.userId, attachmentDraft, key, []);
       return { attachments: results };
     });
   }
@@ -263,25 +338,25 @@ export class ChatAttachments {
 
   async read(scope: Scope, input: AttachmentRead) {
     const item = await transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
+      await assertScope(tx, scope, input.threadId);
       await assertThreadOpen(tx, scope, input.threadId);
-      await this.requireRef(tx, scope.userId, input.resourceId, attachmentMessage, referenceKey(input));
-      const resource = await this.resource(tx, scope.userId, input.resourceId);
-      const item = receipt(resource);
+      await requireRef(tx, scope.userId, input.resourceId, attachmentMessage, referenceKey(input));
+      const original = await resource(tx, scope.userId, input.resourceId);
+      const item = receipt(original);
       if (item.state !== 'ready') throw new DomainError(409, 'CHAT_ATTACHMENT_NOT_READY');
       if (item.kind === 'image') return item;
-      if (resource.file_document_id) {
-        const document=await readyFileDocument(tx,scope.userId,resource.file_document_id);
-        if (document.resource_id!==resource.resource_id || document.object_version!==resource.object_version)
+      if (original.file_document_id) {
+        const document=await readyFileDocument(tx,scope.userId,original.file_document_id);
+        if (document.resource_id!==original.resource_id || document.object_version!==original.object_version)
           throw new DomainError(409,'CHAT_ATTACHMENT_NOT_READY');
         return {...item,...await readFileIntent(this.config,document,input)};
       }
-      if (isDocumentImport(resource.file_name) && this.config.manticore)
+      if (isDocumentImport(original.file_name))
         throw new DomainError(409,'FILE_DOCUMENT_NOT_PUBLISHED');
       if (input.mode) throw new DomainError(400,'FILE_DOCUMENT_READ_UNSUPPORTED');
       const { rows: [row] } = await tx.query<ChatTextPrefix>(`SELECT ${chatTextPrefixSql('content_text')}
         FROM chat_attachment_contents WHERE user_id=$1 AND resource_id=$2 AND object_version=$3
-          AND task_id=$4 AND content_text IS NOT NULL`, [scope.userId, input.resourceId, resource.object_version, resource.task_id]);
+          AND task_id=$4 AND content_text IS NOT NULL`, [scope.userId, input.resourceId, original.object_version, original.task_id]);
       if (!row) throw new DomainError(409, 'CHAT_ATTACHMENT_NOT_READY');
       return { ...item, ...chatTextReceipt(row) };
     });

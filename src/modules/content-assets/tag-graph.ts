@@ -22,10 +22,10 @@ export async function tagGraph(tx:pg.PoolClient,userId:string,map:string,input:G
  if(input.tagId && !(await tx.query('SELECT 1 FROM asset_tags WHERE tag_id=$1 AND user_id=$2',[input.tagId,userId])).rowCount)throw new DomainError(404,'TAG_NOT_FOUND');
  if(input.contentAssetId && !(await tx.query(
   `SELECT 1 FROM content_assets asset
-   WHERE asset.content_asset_id=$1 AND asset.user_id=$2 AND asset.state='active'`,[input.contentAssetId,userId],
+   WHERE asset.content_asset_id=$1 AND asset.user_id=$2 AND asset.state='active' AND NOT asset.default_asset_unedited`,[input.contentAssetId,userId],
  )).rowCount)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
  const contentAssetBudget=Math.max(1,Math.floor(maxNodes/2));
- const filter=`asset.user_id=$1 AND asset.state='active'
+ const filter=`asset.user_id=$1 AND asset.state='active' AND NOT asset.default_asset_unedited
   AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM content_asset_tags m WHERE m.content_asset_id=asset.content_asset_id AND m.tag_id=$2))
   AND ($3::uuid IS NULL OR asset.content_asset_id=$3 OR EXISTS(SELECT 1 FROM content_asset_tags a JOIN content_asset_tags b ON a.tag_id=b.tag_id WHERE a.content_asset_id=$3 AND b.content_asset_id=asset.content_asset_id))`;
  const values=[userId,input.tagId??null,input.contentAssetId??null];
@@ -35,7 +35,7 @@ export async function tagGraph(tx:pg.PoolClient,userId:string,map:string,input:G
  const tagBudget=maxNodes-contentAssets.length;
  // Counts are over all active authorized contentAssets, not just the returned page.
  const topicRows=await tx.query<{tag_id:string;display_name:string;count:number}>(`SELECT t.tag_id,t.display_name,
-  (SELECT count(*)::int FROM content_asset_tags m JOIN content_assets asset ON asset.content_asset_id=m.content_asset_id AND asset.user_id=$1 AND asset.state='active'
+  (SELECT count(*)::int FROM content_asset_tags m JOIN content_assets asset ON asset.content_asset_id=m.content_asset_id AND asset.user_id=$1 AND asset.state='active' AND NOT asset.default_asset_unedited
    WHERE m.tag_id=t.tag_id) count
   FROM asset_tags t WHERE t.user_id=$1 AND EXISTS(SELECT 1 FROM content_asset_tags m WHERE m.tag_id=t.tag_id AND m.content_asset_id=ANY($2::uuid[]))
   ORDER BY t.tag_id LIMIT $3`,[userId,ids,tagBudget+1]);

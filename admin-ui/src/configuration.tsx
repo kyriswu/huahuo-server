@@ -1,31 +1,30 @@
-import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch, Table} from 'antd';
+import {Alert, Button, Form, Input, InputNumber, Select, Skeleton} from 'antd';
 import {useCallback, useEffect, useState} from 'react';
-import {imageInterpretationPromptKey} from '../../src/modules/image-interpretations/prompt.js';
 import {AdminApiError, adminRequest, type AdminIdentity} from './session';
-import {DocumentTrial} from './document-trial';
 import {Icon} from './icons';
 import {TabStrip} from './navigation';
 import {CopyValue, SaveBar} from './ui';
 import {ComputeStatusPanel} from './compute-status';
+import {ConcurrencyControls} from './concurrency-controls';
+import type {SettingDefinition} from '../../src/modules/runtime-settings/registry.js';
+import type {CapacityBoundary} from '../../src/modules/runtime-settings/capacity.js';
 import './configuration.css';
 
-type Category='document'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
-type SettingsCategory=Exclude<Category,'document'>;
+type SettingsCategory='rag'|'tasks'|'storage'|'billing';
 type Values=Record<string,unknown>;
-interface Definition {key:string;category:SettingsCategory | 'asr';label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';min?:number;max?:number;options?:string[];effect:string;}
-interface Configuration {revision:number;values:Values;updatedAt:string;definitions:Definition[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
+interface Configuration {revision:number;values:Values;updatedAt:string;definitions:SettingDefinition[];capacityBoundaries?:CapacityBoundary[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
 const defaultDocumentApi=():DocumentApi=>({mode:'async',parameters:null,timeoutSeconds:3120,pollMs:2000,maxResponseBytes:67108864});
 interface Node {id:string;name:string;capabilities:('document'|'audio')[];resourceClass:'cpu'|'gpu';mode:'ecs'|'always-on';regionId:string|null;instanceId:string|null;privateIp:string|null;baseUrl:string;healthPath:string;tokenEnv:string|null;concurrency:number;idleSeconds:number;startupSeconds:number;queueSeconds:number;revision:number;eciFallback?:Record<string,unknown>|null;documentApi?:DocumentApi;}
 interface NodeStatus {state:'online'|'offline'|'starting'|'stopping'|'unknown';source:'ecs'|'eci'|'http';serviceReady:boolean|null;serviceStatus:'ready'|'unreachable'|'not_checked'|'not_running';canStart:boolean;checkedAt?:string;reason?:string;instanceStatus?:string;startup?:{taskId:string;state:string;error?:string}|null;}
 const nodeStatusLabels = { online: '在线', offline: '不在线', starting: '开机中', stopping: '停机中', unknown: '状态未知' };
 const nodeStatusDetail=(status?:NodeStatus)=>!status?'正在读取实例状态':status.state==='online'?`${status.source==='http'?'服务已运行':'实例已运行'} · ${status.serviceStatus==='ready'?'解析 API 可访问':status.serviceStatus==='not_checked'?'尚未确认解析 API 状态':'解析 API 暂不可达'}`:status.state==='starting'?'正在通过云端控制接口开机':status.state==='stopping'?'正在按空闲策略停机':status.state==='offline'?'实例或服务未运行':'无法确认实例状态，请检查查询权限和连接';
-const labels:Record<Category,string>={document:'解析与模型',rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略',features:'功能开关',deployment:'部署配置'};
+const labels:Record<SettingsCategory,string>={rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略'};
 const configurationTabs = [
   { key: 'nodes', label: '处理节点' },
+  { key: 'concurrency', label: '并发与容量' },
   ...Object.entries(labels).map(([key, label]) => ({ key, label })),
 ];
-const optionLabels:Record<string,string>={disabled:'关闭',async:'异步解析',sync:'同步解析'};
 function NodeState({ status, checking = false }: { status?: NodeStatus; checking?: boolean }) {
   const state = status?.reason === 'STATUS_CHECKING' ? undefined : status?.state;
   const label = state ? nodeStatusLabels[state] : checking || status ? '检测中' : '待检测';
@@ -44,47 +43,9 @@ function errorText(cause:unknown){
  return '暂时无法保存或读取配置。请重试。';
 }
 
-const serviceRows = [
- { service:'知识库检索', setting:'rag.searchConcurrency', unit:'次 Milvus 操作 / API 进程', dependency:'Milvus 检索和分词，PG 读取正文' },
- { service:'知识库入库', setting:'tasks.concurrency.indexing', unit:'个任务 / Worker', dependency:'切片、Embedding 和 Milvus 写入' },
- { service:'语音转写', setting:'tasks.concurrency.transcription', unit:'个任务 / Worker', dependency:'音频准备、转写节点和结果收尾' },
- { service:'文档解析', setting:'tasks.concurrency.extraction', unit:'个任务 / Worker', dependency:'解析节点、文件和链接提取' },
- { service:'AI 生成', setting:'tasks.concurrency.generation', unit:'个任务 / Worker', dependency:'聊天、定位、大纲及模型服务' },
- { service:'系统维护', setting:'tasks.concurrency.maintenance', unit:'个任务 / Worker', dependency:'存储清理、处理节点启动和定时作业' },
-] as const;
-
-function ServiceConcurrency({data,openRag,openNodes}:{data:Configuration;openRag:()=>void;openNodes:()=>void}) {
- const setting=(key:string)=>{
-  const value=data.values[key];
-  return typeof value==='number' ? value.toLocaleString('zh-CN') : '暂无配置';
- };
- return <section className="surface min-w-0" aria-label="服务并发">
-  <div className="surface-heading configuration-heading">
-   <h2>服务并发</h2>
-   <span className="configuration-meta">配置版本 {data.revision}</span>
-  </div>
-  <div className="configuration-body">
-   <Table rowKey="setting" pagination={false} size="small" scroll={{x:620}} dataSource={serviceRows}
-    columns={[
-     {title:'服务',dataIndex:'service'},
-     {title:'已保存上限',render:(_,row)=><>{setting(row.setting)} {row.unit}</>},
-     {title:'工作与依赖',dataIndex:'dependency'},
-    ]} />
-   <p className="configuration-help">
-    Milvus 后台操作另有每个 Worker {setting('rag.milvusWorkerConcurrency')} 次的上限。
-    转写和解析还受处理节点容量限制。实际执行数、排队数和等待时间在 Grafana 的 Worker 与 Scheduler 指标中查看。
-   </p>
-   <div className="flex flex-wrap gap-2">
-    <Button onClick={openRag}>调整 Milvus 并发</Button>
-    <Button onClick={openNodes}>查看处理节点</Button>
-   </div>
-  </div>
- </section>;
-}
-
 function SettingsEditor({data,category,editable,save}:{data:Configuration;category:SettingsCategory;editable:boolean;save:(values:Values)=>Promise<void>}){
  const [form]=Form.useForm();const [saving,setSaving]=useState(false);const [error,setError]=useState<string>();const [saved,setSaved]=useState(false);const [dirty,setDirty]=useState(false);
- const fields=data.definitions.filter(d=>d.category===category&&d.key!==imageInterpretationPromptKey);
+ const fields=data.definitions.filter(d=>d.category===category&&!d.capacity);
  useEffect(()=>{form.setFieldsValue(Object.fromEntries(fields.map(d=>[d.key,data.values[d.key]])));setDirty(false);},[data,category,form]);
  function reset() {
   form.resetFields();
@@ -114,18 +75,12 @@ function SettingsEditor({data,category,editable,save}:{data:Configuration;catego
           <div className="configuration-settings">
             {fields.map(definition => (
               <Form.Item key={definition.key} name={definition.key} label={definition.label}
-                valuePropName={definition.type === 'boolean' ? 'checked' : 'value'}
                 extra={<span className="configuration-field-hint">{definition.description}<br />生效：{definition.effect}</span>}
                 rules={definition.type === 'number' ? [{ required: true, message: '请填写有效数值。' }] : []}>
-                {definition.type === 'boolean' ? <Switch checkedChildren="开启" unCheckedChildren="关闭" />
-                  : definition.type === 'number' ? <InputNumber min={definition.min} max={definition.max} precision={0} className="w-full" />
+                {definition.type === 'number' ? <InputNumber min={definition.min} max={definition.max} precision={0} className="w-full" />
                   : definition.key === 'billing.policyVersion' ? <Select options={data.billingPolicies.map(policy => ({
                     value: policy.policy_version, label: `${policy.policy_version} · ${policy.mode}`,
                   }))} />
-                  : definition.type === 'select' ? <Select options={definition.options?.map(value => ({
-                    value, label: optionLabels[value] ?? value,
-                  }))} />
-                  : definition.type === 'text' ? <Input.TextArea rows={6} maxLength={definition.max} showCount />
                   : <Input />}
               </Form.Item>
             ))}
@@ -278,7 +233,7 @@ function NodeEditor({node,editable,cloudEnabled,refreshKey,onSave,onStart,onStat
 }
 
 export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:AdminIdentity;csrfToken?:string;onSessionExpired?:()=>void}){
- const [data,setData]=useState<Configuration>();const [nodes,setNodes]=useState<Node[]>([]);const [selected,setSelected]=useState<Node>();const [tab,setTab]=useState('nodes');const [trialOpen,setTrialOpen]=useState(false);const [loading,setLoading]=useState(true);const [error,setError]=useState<string>();const [attempt,setAttempt]=useState(0);
+ const [data,setData]=useState<Configuration>();const [nodes,setNodes]=useState<Node[]>([]);const [selected,setSelected]=useState<Node>();const [tab,setTab]=useState('nodes');const [loading,setLoading]=useState(true);const [error,setError]=useState<string>();const [attempt,setAttempt]=useState(0);
  const editable=admin?.role==='superadmin'&&Boolean(csrfToken);
  const [nodeStatuses,setNodeStatuses]=useState<Record<string,NodeStatus>>({});
  const nodeStatusChanged=useCallback((id:string,status:NodeStatus)=>setNodeStatuses(current=>({...current,[id]:status})),[]);
@@ -332,40 +287,20 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
         </div>
       ),
     },
+    {
+      key: 'concurrency',
+      label: '并发与容量',
+      children: <div className="grid gap-5"><ConcurrencyControls data={data} editable={editable}
+        save={saveSettings} navigate={setTab} errorText={errorText} /></div>,
+    },
     ...Object.entries(labels).map(([key, label]) => ({
       key,
       label,
-      children: key === 'document' ? (
-        <section className="surface">
-          <div className="surface-heading configuration-heading">
-            <h2>{label}</h2>
-          </div>
-          <div className="configuration-body document-entry">
-            <p>{data.bootstrap.documentAckEnabled ? '文档试用按需申请 CPU 算力，并使用 Docling 服务的默认解析参数。' : '使用处理节点上已保存的调用方式和提取参数试用解析服务。'}</p>
-            <div className="flex flex-wrap gap-2">
-              <Button type="primary" disabled={!editable} onClick={() => setTrialOpen(true)}>文档解析试用</Button>
-              <Button onClick={() => setTab('nodes')}>管理处理节点</Button>
-            </div>
-          </div>
-        </section>
-      ) : (
+      children: (
         <div className="grid gap-5">
-          {key === 'tasks' && <ServiceConcurrency data={data} openRag={() => setTab('rag')} openNodes={() => setTab('nodes')} />}
+          {(key === 'tasks' || key === 'rag') && <div><Button onClick={() => setTab('concurrency')}>查看和调整并发与容量</Button></div>}
           <SettingsEditor key={key} data={data} category={key as SettingsCategory} editable={editable}
             save={values => saveSettings(key as SettingsCategory, values)} />
-          {key === 'deployment' && <section className="surface">
-            <div className="surface-heading configuration-heading"><h2>部署环境变量</h2></div>
-            <div className="configuration-body">
-              <p className="configuration-help">连接、凭据与部署总开关由部署环境提供。这里只显示变量名，更新后需重建对应进程。</p>
-              <dl className="deployment-summary">
-                <div><dt>部署计费模式</dt><dd>{data.bootstrap.billingMode}</dd></div>
-                <div><dt>HTTP 上传硬上限</dt><dd>{data.bootstrap.uploadHardMaxBytes.toLocaleString()} 字节</dd></div>
-              </dl>
-              <ul className="deployment-keys">{data.bootstrap.environmentKeys.map(environmentKey => (
-                <li key={environmentKey}><code>{environmentKey}</code></li>
-              ))}</ul>
-            </div>
-          </section>}
         </div>
       ),
     })),
@@ -399,11 +334,6 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
           </div>
         </>
       )}
-      <Modal className="document-modal" title="文档解析试用" open={trialOpen}
-        onCancel={() => setTrialOpen(false)} footer={null} width={880}>
-        <DocumentTrial open={trialOpen} admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired}
-          onOpenConfiguration={() => { setTrialOpen(false); setTab('nodes'); }} />
-      </Modal>
     </section>
   );
 }

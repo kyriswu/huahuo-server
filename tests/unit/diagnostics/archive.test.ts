@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest';
+import { readEvidence } from '../../../src/modules/diagnostics/search.js';
+import { parseLogArchive } from '../../../src/modules/diagnostics/archive.js';
+
+import { firstUser, secondUser, testDate, zip, logText } from '../../support/diagnostic-archive.js';
+
+describe('private client archive', () => {
+  const signal = AbortSignal.timeout(10_000);
+  it('reads current JSONL layout with device time, occurrence counts and sanitized evidence', async () => {
+    const result = await parseLogArchive(zip([{name: 'part-1.jsonl', data: logText()}]), {userId:firstUser,logDate:testDate}, signal);
+    expect(result).toMatchObject({parts:1,count:1});
+    const { facts } = await readEvidence(result, [], new Set(), signal);
+    expect(facts.join(' ')).toMatch(/10:00:00.*UPLOAD_TIMEOUT.*3 次/);
+    expect(JSON.stringify(facts)).not.toMatch(/138\*\*\*\*1234|11111111-1111|trace-fixture/);
+    expect(result.from).toBe(Date.parse(testDate+'T00:00:00+08:00'));
+  });
+  it('scans early and successful events in large files, including unclassified errors', async () => {
+    const [header] = logText().split('\n');
+    const start = Date.parse(testDate+'T02:00:00Z');
+    const events = Array.from({length:350},(_,i)=>JSON.stringify({timestampMs:start+i*1000,
+      message: i===3 || i===301 ? 'bluetooth.reconnect' : 'heartbeat', result:'success',
+      ...(i===3 || i===301 ? {count:2,errorCode:'NEW_RADIO_CODE'} : {})}));
+    const archive = await parseLogArchive(Buffer.from([header,...events].join('\n')),undefined,signal);
+    const {facts}=await readEvidence(archive,[['蓝牙','bluetooth'],['reconnect']],new Set(),signal);
+    const text=facts.join(' ');
+    expect(text).toContain('命中 2 行，按行内记录次数求和 4');
+    expect(text).toContain('10:00:03'); expect(text).toContain('10:05:01'); expect(text).toContain('NEW_RADIO_CODE');
+  });
+  it('keeps exact full-file counts for unusual event text when model search yields no literal match', async () => {
+    const lines = Array.from({length:4500},(_,i)=> i===13 ? '10:04:12 bluetooth.disconnected' :
+      i===4132 ? '12:15:46 bluetooth.disconnected' : '12:00:00 heartbeat ok');
+    const summary = await parseLogArchive(Buffer.from(lines.join('\n')),undefined,signal,'text');
+    const {facts} = await readEvidence(summary,[['蓝牙'],['断开']],new Set(),signal);
+    expect(facts.find(f=>f.startsWith('全文相同事件文本「bluetooth.disconnected」'))).toMatch(/共 2 行，记录 2 次.*10:04:12.*12:15:46/);
+  });
+  it('accepts manual plain text and JSONL logs, redacting credentials and personal fields', async () => {
+    const file=zip([{name:'mobile/ble.log',data:'10:00 bluetooth disconnected\nAuthorization: Bearer fixture-private'},
+      {name:'events.ndjson',data:JSON.stringify({message:'connected',password:'fixture-private',email:'me@example.com'})}]);
+    const result=await parseLogArchive(file,undefined,signal);
+    const {facts}=await readEvidence(result,[],new Set(),signal);
+    expect(facts.join(' ')).toMatch(/bluetooth disconnected.*connected/);
+    expect(facts.join(' ')).not.toMatch(/fixture-private|example.com/);
+  });
+  it('rejects a forged account, mixed-account manual ZIP, nested paths and symlinks', async () => {
+    const reject = (file: Buffer, expected?: {userId:string;logDate:string}) =>
+      expect(parseLogArchive(file,expected,signal)).rejects.toMatchObject({statusCode:400});
+    await reject(zip([{name:'part-1.jsonl',data:logText(secondUser)}]),{userId:firstUser,logDate:testDate});
+    await reject(zip([{name:'part-1.jsonl',data:logText()},{name:'part-2.jsonl',data:logText(secondUser)}]));
+    await reject(zip([{name:'../part-1.jsonl',data:logText()}]));
+    await reject(zip([{name:'part-1.jsonl',data:logText(),mode:0o120777}]));
+  });
+  it('rejects inflated input and invalid UTF8/JSONL rather than silently guessing', async () => {
+    await expect(parseLogArchive(zip([{name:'part-1.jsonl',data:'x'.repeat(13*1024*1024)}]),undefined,signal)).rejects.toMatchObject({statusCode:413});
+    await expect(parseLogArchive(Buffer.from('not a log'),undefined,signal)).rejects.toMatchObject({statusCode:400});
+  });
+});

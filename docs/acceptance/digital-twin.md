@@ -15,7 +15,7 @@
 
 ## 基础定位
 
-[0048](../../migrations/0048_basic_positioning_twin.sql) 将账号当前生效的基础定位加入同一行。Worker 在最新提交成功后写入，允许首次建行。结构化资料存入 `basic_positioning_profile`，[0051](../../migrations/0051_basic_positioning_remove_old_results.sql) 要求生效报告的五段原文存入 `basic_positioning_markdown`。来源 `basic_positioning_source_analysis_id` 对应同账号答卷，`basic_positioning_version` 沿用提交序号，`basic_positioning_result_schema_version` 标识结果结构，`basic_positioning_updated_at` 沿用分析完成时间。未生成时版本为 0，另五列均为空。
+[0048](../../migrations/0048_basic_positioning_twin.sql) 将账号当前生效的基础定位加入同一行。Worker 在最新提交成功后写入，允许首次建行。结构化资料存入 `basic_positioning_profile`，原文存入可空的 `basic_positioning_markdown`。来源 `basic_positioning_source_analysis_id` 对应同账号答卷，`basic_positioning_version` 沿用提交序号，`basic_positioning_result_schema_version` 标识结果结构，`basic_positioning_updated_at` 沿用分析完成时间。未生成时版本为 0，另五列均为空。
 
 API 读取基础定位，聊天保存不能指定该维度。独立角色只获得各自写入列的权限。共用数据库账号的环境还需核对实际授权。详见[基础定位迁移与验收](basic-positioning.md)。
 

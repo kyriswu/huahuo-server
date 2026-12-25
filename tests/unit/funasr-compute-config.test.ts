@@ -185,6 +185,31 @@ describe('FunASR compute configuration', () => {
       candidates: ['best-effort', 'default'].flatMap(qos => candidates.map(candidate => ({ ...candidate, qos }))) } });
   });
 
+  it('preserves a measured inference profile across both quality tiers', () => {
+    const candidate = { model: 'L20', zone: 'cn-beijing-l', driver: '580.95.05-open',
+      resources: { cpu: 8, memoryGiB: 32 }, inference: { workers: 2, cpuThreads: 4, nanoBatchSize: 16 } };
+    expect(loadFunAsrComputeConfig({
+      ...acsEnvironment,
+      FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify([candidate]),
+    })).toMatchObject({ options: { candidates: ['best-effort', 'default'].map(qos => ({ ...candidate, qos })) } });
+  });
+
+  it.each([
+    { workers: 0, cpuThreads: 2 },
+    { workers: 3, cpuThreads: 1 },
+    { workers: 2, cpuThreads: 3 },
+    { workers: 1.5, cpuThreads: 2 },
+    { workers: 1, cpuThreads: 1, nanoBatchSize: 33 },
+    { workers: 1, cpuThreads: 1, unknown: true },
+  ])('rejects out-of-budget inference settings %j', inference => {
+    expect(() => loadFunAsrComputeConfig({
+      ...acsEnvironment,
+      FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify([
+        { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open', inference },
+      ]),
+    })).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_CANDIDATES_JSON');
+  });
+
   it('treats omitted and explicit default host sizes as the same placement', () => {
     const candidate = { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' };
     expect(() => loadFunAsrComputeConfig({

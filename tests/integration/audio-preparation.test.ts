@@ -28,7 +28,7 @@ it('awaits file results from API internals on existing Worker concurrency withou
     active++;maxActive=Math.max(maxActive,active);await gate;active--;
     return {objectKey:`audio-extractions/${input.requestId}.wav`,version:'etag:fixture',mimeType:'audio/wav' as const,sizeBytes:84};
   });
-  const workers=assembleTaskWorkers(pool,config,{prepareAudio:convert,rag:{execute:async()=>{throw Error('BUSINESS_EXECUTOR_MUST_NOT_RUN');},close:async()=>undefined}});
+  const workers=assembleTaskWorkers(pool,config,{prepareAudio:convert});
   try{
     await vi.waitFor(()=>expect(workers.healthy()).toBe(true),{timeout:5000});
     const limit=workers.workers[0]!.concurrency;

@@ -26,13 +26,14 @@ export function parkVoiceprintRetry(_tx: pg.PoolClient, _task: TaskRow, failure:
  if (failure.state==='retry_scheduled') failure.state='waiting_external';
 }
 
-export async function claimVoiceprint(engine:TaskEngine, owner: string, weight: number, ceiling: number, capabilities: VoiceprintCapabilities): Promise<Attempt | null> {
+export async function claimVoiceprint(engine:TaskEngine, owner: string, weight: number, ceiling: number, capabilities: VoiceprintCapabilities,signal?:AbortSignal): Promise<Attempt | null> {
+  if(signal?.aborted)return null;
   return engine.runTransaction(async tx => {
    const { rows: [cursor] } = await tx.query<{ enrollments_since_match: number; capacity: number; paused: boolean }>(
     `SELECT enrollments_since_match,least(inflight_limit,$1) AS capacity,resume_after>now() AS paused
      FROM voiceprint_dispatch WHERE id=true FOR UPDATE`, [ceiling]);
    if (!cursor) throw new Error('VOICEPRINT_DISPATCH_CURSOR_MISSING');
-   if (cursor.paused) return null;
+   if (cursor.paused||signal?.aborted) return null;
    const running = await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM tasks
      WHERE state='running' AND kind IN ('voiceprint.enroll','voiceprint.match-transcript') AND lease_until>now()`);
    if (running.rows[0]!.count >= cursor.capacity) return null;
@@ -45,8 +46,12 @@ export async function claimVoiceprint(engine:TaskEngine, owner: string, weight: 
        AND (state IN ('queued','retry_scheduled') OR (kind='voiceprint.match-transcript' AND state='waiting_external'))
        AND external_state='none' AND available_at<=now()
      ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,[kind]);
+    if(signal?.aborted)return null;
     if (!task) continue;
     const attempt = await engine.claimLocked(tx,task,owner);
+    // A stop observed after the claim write but before its commit rolls back
+    // the claim and the shared fairness cursor.
+    signal?.throwIfAborted();
     if (attempt) {
      await tx.query('UPDATE voiceprint_dispatch SET enrollments_since_match=$1 WHERE id=true',
       [kind===enrollmentKind ? Math.min(streak+1,weight) : 0]);
@@ -56,6 +61,7 @@ export async function claimVoiceprint(engine:TaskEngine, owner: string, weight: 
        WHERE id=true AND probe_after<=now() AND resume_after<=now() AND inflight_limit<$1`,[ceiling]);
      };
     }
+    signal?.throwIfAborted();
     return attempt;
    }
    return null;

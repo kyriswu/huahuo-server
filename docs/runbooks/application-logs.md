@@ -15,3 +15,24 @@ traceId：入口接受 X-Trace-Id，缺失或不合法时生成；一次请求�
 Server 构建生成 js.map 并内嵌源内容；Docker 复制完整 dist，服务端 map 不在 Admin 静态目录公开。四角色 Compose 命令、pnpm start:* 和镜像默认 API 命令使用 `--enable-source-maps`，不改写已有 NODE_OPTIONS。自定义入口同样保留参数，例如 `node --enable-source-maps dist/entrypoints/api-server.js`。仅生成 map 或静态依赖加载后才开启映射，不保证原有模块的 TypeScript 定位。
 
 沿用 `LOG_LEVEL=info` 可查看请求接收和完成上下文；silent 会关闭日志。须部署含新代码、map 和启动参数的版本后生效，不能补回旧日志缺失的堆栈。验证范围见[验收](../acceptance/error-diagnostics.md)。
+
+
+## 文档解析与语义分析故障
+
+在 [Grafana](https://grafana.hzkeyouxiang.cn/) 的 Loki Explore 选择任务发生时段，按任务 ID 查找 Server 的执行及依赖日志。
+
+```logql
+{env="test",service="huahuo-server",role="worker"} |= "<taskId>" | json | taskId="<taskId>"
+```
+
+先看 `task.step.error` 的 `stage`、`errorCode`、`err.message`、`err.cause` 和 `err.stack`，再看同一任务的 `http.client.completed` 的 dependency、operation、outcome、statusCode 和 durationMs。网络失败和超时保留经过现有异常序列化器处理的 err。attempt 是执行步序号，retryAttempt 与 resumeCount 分别反映业务重试和恢复次数。
+
+- 文档解析阶段包括 document_source、document_probe、document_admission、document_parser、document_write_back、document_acknowledgement、document_publish。
+- 深度洞察阶段包括 insight_prepare、insight_model、insight_write_back。
+- 资产图谱的语义提取、索引、召回、评审和发布失败记录 assetId、stage、err 及既有事件 traceId。按 assetId 找到失败记录后，继续用其中的 traceId 搜索依赖日志。
+
+```logql
+{env="test",service="huahuo-server"} |= "<traceId>" | json | traceId="<traceId>"
+```
+
+使用同一套标准输出 JSON 与既有 Loki 采集，失败原因只出现在日志中，无需新的数据库记录。已有诊断助手也能读到阶段、依赖、重试字段和各层异常的类型与错误码。

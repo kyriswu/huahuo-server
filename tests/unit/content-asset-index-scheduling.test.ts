@@ -77,7 +77,9 @@ function fixture(content:string, options:{hasHistory?:boolean; cleanupError?:Err
    rows=owner?[owner]:[];
   }else if(sql.startsWith('INSERT INTO tasks')){
    tasks.set(String(values[0]),{state:'queued',retryable:false});
-  }else if(!(/^(?:INSERT INTO task_|WITH producer_context|UPDATE tasks|UPDATE kb_content_asset_hybrid_builds)/.test(sql)
+  }else if(!(/^(?:INSERT INTO task_|UPDATE tasks|UPDATE kb_content_asset_hybrid_builds)/.test(sql)
+     ||sql.includes('INSERT INTO task_outbox(id,task_id,available_at)')
+     ||sql.includes('INSERT INTO task_events(task_id,sequence,state)')
      ||['BEGIN','COMMIT','ROLLBACK'].includes(sql))){
    throw new Error('UNEXPECTED_SQL: '+sql);
   }

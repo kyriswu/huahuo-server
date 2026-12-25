@@ -23,8 +23,22 @@ if (database.hostname !== '127.0.0.1' || !/^\/huahuo_test_[a-f0-9]+$/u.test(data
 const tasksPerRun = 48;
 const content = 'ordinary worker and scheduler verification';
 function observation() {
-  return { queries: 0, writes: 0, transactions: 0 };
+  return { roundTrips: 0, reads: 0, writeCalls: 0, notifyCalls: 0, transactionCalls: 0, transactions: 0 };
 }
+function sum(observations: Iterable<ReturnType<typeof observation>>) {
+  const total=observation();
+  for(const value of observations) {
+    total.roundTrips+=value.roundTrips;
+    total.reads+=value.reads;
+    total.writeCalls+=value.writeCalls;
+    total.notifyCalls+=value.notifyCalls;
+    total.transactionCalls+=value.transactionCalls;
+    total.transactions+=value.transactions;
+  }
+  return total;
+}
+const averageCost = (total:ReturnType<typeof observation>) =>
+  Object.fromEntries(Object.entries(total).map(([key,value])=>[key,value/tasksPerRun]));
 
 it('records the ordinary task cost through PostgreSQL, the Scheduler and the actual Worker', async () => {
   const env = { ...process.env, APP_ENV: 'test', APP_TOKEN_SECRET: 'worker-scheduler-fixture-'.repeat(3),
@@ -48,22 +62,45 @@ it('records the ordinary task cost through PostgreSQL, the Scheduler and the act
   const active = new AsyncLocalStorage<ReturnType<typeof observation>>();
   const engines = new Set<TaskEngine>();
   const perTask = new Map<string, ReturnType<typeof observation>>();
+  const perDelivery = new Map<string, ReturnType<typeof observation>>();
   const claim = TaskEngine.prototype.claim, execute = TaskEngine.prototype.execute;
+  const claimDelivery = scheduler.claim.bind(scheduler), acknowledge = scheduler.acknowledge.bind(scheduler);
+  let settingsReads=0;
 
-  pool.on('connect', client => {
+  const observeQueries = (target:typeof pool) => target.on('connect', client => {
     const original = client.query;
     client.query = ((...args: unknown[]) => {
       const counts = active.getStore();
       const sql = typeof args[0] === 'string' ? args[0] : '';
       if (counts) {
-        counts.queries++;
-        if (/(?:^|\()\s*(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM)\b/iu.test(sql)) {
-          counts.writes++;
+        counts.roundTrips++;
+        if (/(?:^|[()])\s*(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM)\b/iu.test(sql)) {
+          counts.writeCalls++;
+        } else if (/^\s*(?:BEGIN|COMMIT|ROLLBACK)\b/iu.test(sql)) {
+          counts.transactionCalls++;
+        } else if (/^\s*SELECT\s+pg_notify\(/iu.test(sql)) {
+          counts.notifyCalls++;
+        } else {
+          counts.reads++;
         }
         if (/^\s*BEGIN\b/iu.test(sql)) counts.transactions++;
+      } else if (target===pool && sql.includes('FROM runtime_configuration WHERE singleton=true')) {
+        settingsReads++;
       }
       return Reflect.apply(original, client, args);
     }) as typeof client.query;
+  });
+  observeQueries(pool);
+  observeQueries(schedulerPool);
+  const deliveryClaimSpy = vi.spyOn(scheduler,'claim').mockImplementation(async (...args)=>{
+    const counts=observation();
+    const delivery=await active.run(counts,()=>claimDelivery(...args));
+    if(delivery&&perTask.has(delivery.task_id))perDelivery.set(delivery.id,counts);
+    return delivery;
+  });
+  const acknowledgeSpy = vi.spyOn(scheduler,'acknowledge').mockImplementation(delivery=>{
+    const counts=perDelivery.get(delivery.id);
+    return counts?active.run(counts,()=>acknowledge(delivery)):acknowledge(delivery);
   });
   const claimSpy = vi.spyOn(TaskEngine.prototype, 'claim').mockImplementation(function (this: TaskEngine, id, ...args) {
     const counts = perTask.get(id);
@@ -94,6 +131,7 @@ it('records the ordinary task cost through PostgreSQL, the Scheduler and the act
       ids.push(task.taskId);
       perTask.set(task.taskId, observation());
     }
+    const settingsReadsBefore=settingsReads;
     const cpu = process.cpuUsage(), memory = process.memoryUsage().rss, start = performance.now();
     // The default suite shares PG with other integration fixtures. A clean
     // measurement run uses a single round and no unrelated Outbox entries.
@@ -103,26 +141,39 @@ it('records the ordinary task cost through PostgreSQL, the Scheduler and the act
       if (!pending.rowCount) break;
     }
     const rows = await vi.waitFor(async () => {
-      const result = await root.query<{ digest: string; attempt_no: number }>(`SELECT r.digest,t.attempt_no FROM tasks t
+      const result = await root.query<{ digest: string; attempt_no: number; event_sequence:number; attempt_state:string }>(
+        `SELECT r.digest,t.attempt_no,t.event_sequence,a.state AS attempt_state FROM tasks t
         JOIN task_results r ON r.task_id=t.id AND r.id=t.result_id
+        JOIN task_attempts a ON a.task_id=t.id AND a.attempt_no=t.attempt_no
         WHERE t.id=ANY($1::uuid[]) AND t.state='succeeded'`, [ids]);
       expect(result.rows).toHaveLength(tasksPerRun);
       return result.rows;
     }, { interval: 10, timeout: 10_000 });
     const elapsedMs = Math.round(performance.now() - start);
     const used = process.cpuUsage(cpu);
-    expect(rows.every(row => row.digest === hash(content) && row.attempt_no === 1)).toBe(true);
+    expect(rows.every(row => row.digest === hash(content) && row.attempt_no === 1
+      && row.event_sequence === 3 && row.attempt_state === 'succeeded')).toBe(true);
+    const {rows:events} = await root.query<{states:string[]}>(`SELECT array_agg(state ORDER BY sequence) AS states
+      FROM task_events WHERE task_id=ANY($1::uuid[]) GROUP BY task_id`, [ids]);
+    expect(events).toHaveLength(tasksPerRun);
+    for (const {states} of events) expect(states).toEqual(['queued','running','succeeded']);
     await expect(service.result(scope, ids[0]!)).resolves.toMatchObject({ digest: hash(content), byteCount: Buffer.byteLength(content) });
-    const count = [...perTask.values()].reduce((total, value) => ({
-      queries: total.queries + value.queries, writes: total.writes + value.writes, transactions: total.transactions + value.transactions,
-    }), observation());
+    const count = sum(perTask.values()), dispatchCount = sum(perDelivery.values());
     expect(engines.size).toBe(1);
-    expect(count.queries).toBeLessThanOrEqual(tasksPerRun * 18);
-    expect(count.writes).toBeLessThanOrEqual(tasksPerRun * 9);
+    expect(count.roundTrips).toBeLessThanOrEqual(tasksPerRun * 10);
+    expect(count.reads).toBeLessThanOrEqual(tasksPerRun * 3);
+    expect(count.writeCalls).toBeLessThanOrEqual(tasksPerRun * 3);
+    expect(count.notifyCalls).toBe(0);
+    expect(count.transactionCalls).toBeLessThanOrEqual(tasksPerRun * 4);
     expect(count.transactions).toBeLessThanOrEqual(tasksPerRun * 2);
+    expect(perDelivery.size).toBe(tasksPerRun);
+    expect(dispatchCount.roundTrips).toBeLessThanOrEqual(tasksPerRun * 2);
+    expect(dispatchCount.writeCalls).toBe(tasksPerRun * 2);
+    expect(dispatchCount.transactionCalls).toBe(0);
     console.log(JSON.stringify({ experiment: 'worker-scheduler-ordinary', tasks: tasksPerRun, workers: 1,
       concurrency: worker.workers[0]?.concurrency, elapsedMs, tasksPerSecond: Math.round(tasksPerRun * 1000 / elapsedMs),
-      perTask: { queries: count.queries / tasksPerRun, writes: count.writes / tasksPerRun, transactions: count.transactions / tasksPerRun },
+      perTask: averageCost(count), dispatchPerTask: averageCost(dispatchCount),
+      workerSettingsReads: settingsReads-settingsReadsBefore,
       distinctTaskEngines: engines.size, peakWorkerConnections: pool.totalCount, cpuMs: Math.round((used.user + used.system) / 1000),
       rssDeltaKiB: Math.round((process.memoryUsage().rss - memory) / 1024),
       schedulerWaitMeanMs: await average(dispatchMetrics, 'outbox'), redisWaitMeanMs: await average(workerMetrics, 'redis_wait'),
@@ -131,6 +182,8 @@ it('records the ordinary task cost through PostgreSQL, the Scheduler and the act
   } finally {
     claimSpy.mockRestore();
     executeSpy.mockRestore();
+    deliveryClaimSpy.mockRestore();
+    acknowledgeSpy.mockRestore();
     await Promise.all([worker.close(), publisher.close()]);
     await Promise.all([root.end(), api.end(), pool.end(), schedulerPool.end()]);
   }

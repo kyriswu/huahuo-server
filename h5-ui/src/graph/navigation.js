@@ -1,38 +1,52 @@
-import { parseSafeArea } from '../app-bridge.js';
+import { parseSafeArea, parseVisibleHeight } from '../app-bridge.js';
 
 // App 的导航操作与登录、图谱请求分别处理。返回成功后只等待 App 关闭当前页。
-export function createGraphNavigation({ callApp }, back, notice, applySafeArea) {
+export function createGraphNavigation({ callApp }, back, notice, applySafeArea, applyVisibleHeight = () => {}) {
   let closed = false, returning = false, title, visibilityRequest = 0;
-  let safeArea = null, watchTimer, watching = false;
+  let safeArea = null, visibleHeight = null, watchTimer, watching, refreshing = false;
   back.hidden = true;
 
   function updateSafeArea(next) {
+    if (safeArea && next && Object.keys(next).every(side => safeArea[side] === next[side])) return;
     safeArea = next;
     applySafeArea(next);
   }
 
+  function updateVisibleHeight(next) {
+    if (visibleHeight === next) return;
+    visibleHeight = next;
+    applyVisibleHeight(next);
+  }
+
   function scheduleWatch(delay = 0) {
-    if (closed || !safeArea || watching || watchTimer !== undefined) return;
+    if (closed || !safeArea || watching || refreshing || watchTimer !== undefined) return;
     watchTimer = globalThis.setTimeout(watchSafeArea, delay);
   }
 
   async function watchSafeArea() {
     watchTimer = undefined;
     if (closed || !safeArea) return;
-    watching = true;
+    const watch = watching = {};
     const request = visibilityRequest;
     let delay = 0;
     try {
-      const result = await callApp(5, { after: safeArea });
+      const managed = visibleHeight !== null;
+      const result = await callApp(5, managed ? { after: safeArea, visibleHeight } : { after: safeArea });
       if (closed || request !== visibilityRequest || !safeArea) return;
       const next = parseSafeArea(result?.safeArea);
-      if (next) updateSafeArea(next);
+      const height = parseVisibleHeight(result?.visibleHeight);
+      if (next && (!managed || height !== null)) {
+        updateSafeArea(next);
+        if (managed) updateVisibleHeight(height);
+      }
       else delay = 1000;
     } catch {
       delay = 1000;
     } finally {
-      watching = false;
-      scheduleWatch(delay);
+      if (watching === watch) {
+        watching = null;
+        scheduleWatch(delay);
+      }
     }
   }
 
@@ -55,11 +69,20 @@ export function createGraphNavigation({ callApp }, back, notice, applySafeArea) 
       // 先取得整屏安全区并摆好返回入口，再让 App 扩展 WebView。
       // 旧 App 不支持安全区动作时，保留其原生导航栏。
       try {
-        const result = await callApp(5);
+        let result = await callApp(5);
         if (closed || request !== visibilityRequest) return false;
+        let height = null;
+        if (result?.keyboardViewport === true) {
+          // 旧 App 不声明该能力，旧 H5 也不会主动接管键盘避让。
+          result = await callApp(5, { keyboardViewport: true });
+          if (closed || request !== visibilityRequest) return false;
+          height = parseVisibleHeight(result?.visibleHeight);
+          if (height === null) return false;
+        }
         const next = parseSafeArea(result?.safeArea);
         if (!next) return false;
         updateSafeArea(next);
+        updateVisibleHeight(height);
         back.hidden = false;
       } catch {
         return false;
@@ -73,6 +96,7 @@ export function createGraphNavigation({ callApp }, back, notice, applySafeArea) 
         globalThis.clearTimeout(watchTimer);
         watchTimer = undefined;
         updateSafeArea(null);
+        updateVisibleHeight(null);
       } else {
         scheduleWatch();
       }
@@ -91,11 +115,26 @@ export function createGraphNavigation({ callApp }, back, notice, applySafeArea) 
     callApp(4, { title }).catch(() => {});
   }
 
+  async function refreshViewport() {
+    if (closed || !safeArea || visibleHeight === null || refreshing) return;
+    // 原生详情遮住图谱时可能丢弃旧长轮询的回复。返回后立即读当前值并接续监听。
+    refreshing = true;
+    globalThis.clearTimeout(watchTimer);
+    watchTimer = undefined;
+    watching = null;
+    try {
+      await setVisible(false);
+    } finally {
+      refreshing = false;
+      scheduleWatch();
+    }
+  }
+
   function dispose() {
     closed = true;
     globalThis.clearTimeout(watchTimer);
     watchTimer = undefined;
     back.onclick = null;
   }
-  return { setVisible, setTitle, dispose };
+  return { setVisible, setTitle, refreshViewport, dispose };
 }

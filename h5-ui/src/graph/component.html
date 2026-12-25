@@ -4,17 +4,35 @@
       <button id="back" aria-label="返回"><i class="arrow"></i></button>
       <button id="all" aria-label="返回概览" hidden>概览</button>
       <button id="simulation" hidden>本地模拟</button>
-      <h1>知识图谱</h1>
-      <button id="search" aria-label="搜索当前图谱" hidden><i class="lens"></i></button>
-      <button id="play" aria-label="播放生长动画" hidden><i class="triangle"></i></button>
-    </div>
-    <div class="summary" hidden>
-      <span id="scope">概览</span><span id="stats"></span><span id="partial" hidden>局部</span>
-      <button id="more" hidden></button>
+      <h1>
+        <span id="title">知识图谱</span>
+        <button id="info" aria-label="知识图谱，查看全图统计" aria-expanded="false" aria-controls="stats" hidden>
+          <span>知识图谱</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.7v.15"/></svg>
+        </button>
+      </h1>
+      <button id="refresh" aria-label="刷新图谱" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.5 8.5 0 1 0-.8 6M20 4v6h-6"/><path d="m4 12 5 5L20 6"/></svg>
+      </button>
+      <button id="search" aria-label="搜索资产" hidden><i class="lens"></i></button>
+      <section id="stats" aria-label="图谱统计" hidden>
+        <div><i aria-hidden="true"></i>资产<strong id="asset-count"></strong></div>
+        <div><i class="link" aria-hidden="true"></i>关联<strong id="link-count"></strong></div>
+        <div id="partial" hidden>当前局部<button id="more" hidden>下一页</button></div>
+      </section>
     </div>
   </header>
+  <div id="projection" role="group" aria-label="图谱视图" hidden>
+    <button id="plane" aria-label="2D 平面图" aria-pressed="false">2D</button>
+    <button id="globe" aria-label="3D 球形图" aria-pressed="true">3D</button>
+  </div>
   <section id="stage" aria-label="资产关系图">
+    <div id="catalog" aria-label="资产列表" hidden></div>
     <canvas id="graph" aria-label="拖动节点或平移画布，双指缩放。可通过搜索查找资产。"></canvas>
+    <div class="sphere-fade" aria-hidden="true"></div>
+    <button id="recenter" aria-label="还原关系图" hidden><i class="target" aria-hidden="true"></i></button>
+    <button id="fit" aria-label="回到全景" hidden><i class="target" aria-hidden="true"></i><span>回到全景</span></button>
+    <span id="guide" aria-hidden="true" hidden></span>
     <div id="status" role="status">
       <span id="message">正在加载图谱…</span>
       <button id="retry" hidden>重试</button>
@@ -23,38 +41,70 @@
       <span id="note"></span><button id="again" hidden>重试</button>
     </div>
   </section>
-  <div id="selection" hidden>
-    <div class="selected-title">
-      <strong id="inspect"></strong>
-      <button id="clear" aria-label="取消选择"><i class="cross"></i></button>
+  <div id="dock">
+    <button id="pull" hidden aria-expanded="false" aria-controls="related">
+      <span id="count" aria-live="polite"></span>
+      <span class="expand"><span id="toggle-label">展开列表</span><i aria-hidden="true"></i></span>
+    </button>
+    <div id="related" hidden>
+      <div id="relations"></div>
+      <button id="load-more" hidden>加载更多</button>
+      <p id="subtotal" hidden></p>
     </div>
-    <div class="actions">
-      <button id="focus">查看直接关联</button>
-      <button id="open">打开原件</button>
+    <div id="selection" hidden>
+      <div class="selected-title">
+        <strong id="inspect"></strong>
+        <button id="clear" aria-label="取消选择"><i class="cross"></i></button>
+      </div>
+      <div class="actions">
+        <button id="focus"><span id="focus-label">关联资产</span><span id="total" aria-hidden="true" hidden></span></button>
+        <button id="open">打开原件</button>
+      </div>
     </div>
   </div>
   <footer hidden>
-    <button id="refresh" aria-label="刷新图谱"><i class="refresh"></i></button>
+    <button id="reveal" class="explore-button" aria-label="标题" aria-pressed="true">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/><path class="slash" d="M3 3l18 18"/></svg><span>标题</span>
+    </button>
     <output id="percent" for="zoom" hidden></output>
     <div class="zoom-bar">
       <button id="minus" aria-label="缩小"><i class="minus"></i></button>
       <input id="zoom" type="range" min="0" max="100" step="0.01" aria-label="缩放图谱">
       <button id="plus" aria-label="放大"><i class="plus"></i></button>
     </div>
-    <button id="fit" aria-label="居中显示全部"><i class="target"></i></button>
+    <button id="browse" class="explore-button" aria-label="翻一翻资产" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l5 5v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M15 3v4a1 1 0 0 0 1 1h4 M8 23H5a3 3 0 0 1-3-3V8"/></svg><span id="browse-label">翻一翻</span>
+    </button>
+    <button id="growth" class="explore-button" aria-label="播放生长动画" hidden>
+      <i aria-hidden="true"></i><span>生长</span>
+    </button>
+    <button id="browse-exit" hidden>结束浏览 ×</button>
   </footer>
   <div id="overlay" hidden></div>
-  <dialog id="finder" aria-label="搜索当前图谱">
+  <dialog id="finder" aria-label="搜索资产">
     <div class="query">
-      <label><i class="lens"></i><input id="query" type="search" placeholder="搜索当前图谱的资产标题" aria-label="搜索资产标题" autocomplete="off" enterkeyhint="search"></label>
+      <label><i class="lens"></i><input id="query" type="search" placeholder="搜索资产的资产标题" aria-label="搜索资产标题" autocomplete="off" enterkeyhint="search"></label>
       <button id="cancel">取消</button>
     </div>
     <div id="matches" role="status"></div>
     <div id="results" class="list"></div>
   </dialog>
+  <dialog id="asset-drawer" aria-modal="true" aria-labelledby="drawer-title" aria-describedby="drawer-source">
+    <header class="drawer-head">
+      <div><h2 id="drawer-title">关联资产</h2><span id="drawer-count" aria-live="polite"></span></div>
+      <button id="drawer-close" aria-label="关闭关联资产"><i class="cross" aria-hidden="true"></i></button>
+      <p id="drawer-source"></p>
+    </header>
+    <div id="drawer-list">
+      <div id="drawer-rows"></div>
+      <p id="drawer-status" role="status"></p>
+      <button id="drawer-retry" hidden>重试</button>
+      <button id="drawer-more" hidden>加载更多</button>
+    </div>
+  </dialog>
   <dialog id="sheet" aria-labelledby="sheet-title">
     <div class="sheet-head">
-      <span id="sheet-title">选择关联资产</span>
+      <h2 id="sheet-title">选择关联资产</h2>
       <button id="close" aria-label="关闭"><i class="cross"></i></button>
     </div>
     <div id="details"></div>

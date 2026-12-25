@@ -2,13 +2,13 @@
 
 隔离副本完成 PG 0080 到 0081 升级、Redis 和 Manticore 验证。无新增容器或环境变量。已回收本轮临时容器，未操作共享环境。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
 
+## 腾讯云实时 ASR 凭证配置（2026-12-23）
+
+沿用现有运行角色，只给 API 注入四项 `TENCENT_ASR_*` 配置，默认关闭，无新容器或迁移。临时测试 PostgreSQL/Redis 已清理；测试版本 `b582fd84` 已成功发布，仅 API 镜像更新，其他四个服务保持原镜像，五个 Deployment 均 1/1 就绪，公网健康通过。[验收记录](acceptance/tencent-realtime-speech.md)
+
 ## 聊天回复沉淀
 
 临时 PostgreSQL 和 Redis 验收完成并已回收，无迁移或新增运行配置。共享测试环境尚未部署该功能。[验收证据](acceptance/chat-history-management.md#验收证据)
-
-## P08 会话摘要
-
-聊天验收脚本使用临时 PostgreSQL 和 Redis，迁移重放及会话读写通过，临时容器已回收。共享环境待部署。[迁移记录](acceptance/chat-history-management.md#server-验收)
 
 ## 外部世界公共检索 P6
 
@@ -32,13 +32,13 @@ API 进程新增可选只读检索。Compose 的 `WORLD_SEARCH_ENABLED` 默认�
 
 ## 外部世界数据层
 
-2026-12-22 在隔离的 PostgreSQL、Redis 和 Manticore 容器中验证文件正文回读、资讯索引和跨块引用。共用切片器无需新增服务、配置或数据迁移。[测试记录](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
+2026-12-22 在隔离的 PostgreSQL、Redis 和 Manticore 容器中验证文件正文回读、资讯索引和跨块引用。test 保留文件原有的异步切片实现。资讯切片无需新增服务、配置或数据迁移。[测试记录](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
 
-0074 与 Manticore 三张 RT 表分开初始化。Scheduler 和 Worker 共享 `WORLD_ENABLED`、`WORLD_REMOTE_ENABLED`，两项默认关闭。远程模式在原维护 Worker 内独立消费 `world-collect`，不增加运行角色。已通过 Compose 静态校验，11 组本地配置检查和独立 PostgreSQL、Redis、Manticore 验证。未启动开发栈或更新部署。[配置与验收](acceptance/external-world.md)
+0079 与 Manticore 三张 RT 表分开初始化。Scheduler 和 Worker 共享 `WORLD_ENABLED`、`WORLD_REMOTE_ENABLED`，两项默认关闭。远程模式在原维护 Worker 内独立消费 `world-collect`，不增加运行角色。已通过 Compose 静态校验，11 组本地配置检查和独立 PostgreSQL、Redis、Manticore 验证。未启动开发栈或更新部署。[配置与验收](acceptance/external-world.md)
 
-## 外部世界管理后台（截至 0073）
+## 外部世界管理后台（2026-12-21）
 
-管理页面和接口由 Admin 提供。本地独立 PostgreSQL、Redis 验证至 0073。0071 起 Admin 读写合并后的采集配置，0073 起支持 B 站采集配置。旧版 Admin 需要在迁移前停止。API、Scheduler、Worker 和 H5 没有接入采集执行。无新运行角色或环境变量，未部署。[验收记录](acceptance/system-tags.md)
+Admin 提供管理页面和接口。0071 随 Worker、Scheduler、API、Admin 更新。H5 保留原镜像。无新增环境变量、运行角色或外部服务。 [验收说明](acceptance/system-tags.md)
 
 ## Jev 内部调用（2026-12-18）
 

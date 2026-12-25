@@ -25,7 +25,7 @@ export interface ExtractionResponse {
   results: Array<Record<string,unknown>&{content:string;input_index:number}>; errors: unknown[];
 }
 export class DocumentExtractionError extends ParserExecutionError {
-  constructor(code: string, outcome: 'settled' | 'unknown', readonly retryable = false,readonly statusCode?:number,readonly terminalState?:string) { super(code, outcome); this.name = 'DocumentExtractionError'; }
+  constructor(code: string, outcome: 'settled' | 'unknown', readonly retryable = false,readonly statusCode?:number,readonly terminalState?:string, options?:ErrorOptions) { super(code, outcome, options); this.name = 'DocumentExtractionError'; }
 }
 export const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -147,6 +147,7 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
 
 // Docling accepts the original as a multipart file streamed from pinned storage.
 export interface NativeDocumentOptions { ocrEnabled?: boolean; nativeFastPath?: boolean; }
+export interface DocumentSubmission { jobId: string; submitBy: number }
 
 function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,
   headers:Headers,exportImages:boolean,options?:NativeDocumentOptions) {
@@ -178,30 +179,38 @@ export class DocumentExtractionClient {
     if(config.parameters!==null)assertCompleteExtractionConfig(config.parameters);
   }
   private url(baseUrl: string, path: string): URL { return new URL(baseUrl.replace(/\/$/, '') + path); }
-  private async request(url: URL, init: RequestInit, signal: AbortSignal, submitting: boolean, allowPending = false): Promise<{status:number;body:unknown}> {
+  private async request(url: URL, init: RequestInit, signal: AbortSignal, submitting: boolean, additionalStatuses: readonly number[] = []): Promise<{status:number;body:unknown}> {
     let headersReceived=false;
     try {
-      const operation=init.method==='DELETE'?'cancel':url.pathname.endsWith('/ack')?'ack':url.pathname.endsWith('/extract-async')?'submit':url.pathname.endsWith('/extract')?'extract':url.pathname.endsWith('/result')?'job_result':'job_status';
+      if(this.config.expectedPodUid){
+        const headers=new Headers(init.headers);
+        headers.set('X-Docling-Pod-UID',this.config.expectedPodUid);
+        init={...init,headers};
+      }
+      const operation=init.method==='DELETE'?'cancel':url.pathname.endsWith('/ack')?'ack':init.method==='PUT'||url.pathname.endsWith('/extract-async')?'submit':url.pathname.endsWith('/extract')?'extract':url.pathname.endsWith('/result')?'job_result':'job_status';
       return await this.http.request(url,{...init,signal},{timeoutMs:this.config.timeoutMs,operation},async response=>{
         headersReceived=true;
-        if (response.status !== 200 && !((submitting && this.config.mode==='async' || allowPending) && response.status === 202)) {
+        if(this.config.expectedPodUid&&submitting&&response.status===412)
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_NODE_CHANGED','settled',true,412);
+        if (response.status !== 200 && !(submitting && this.config.mode==='async' && response.status === 202)
+          && !additionalStatuses.includes(response.status)) {
           const settled = submitting && response.status >= 400 && response.status < 500 && response.status !== 408;
           throw new DocumentExtractionError('DOCUMENT_EXTRACTION_HTTP_FAILED', settled ? 'settled' : 'unknown', response.status >= 500 || response.status === 429,response.status);
         }
         try { return {status:response.status,body:await readJsonResponse(response,this.config.maxResponseBytes)}; }
         catch(error) {
-          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_TOO_LARGE')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_TOO_LARGE','unknown');
-          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_EMPTY')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_EMPTY_RESPONSE','unknown');
-          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE','unknown');
+          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_TOO_LARGE')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_TOO_LARGE','unknown',false,undefined,undefined,{cause:error});
+          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_EMPTY')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_EMPTY_RESPONSE','unknown',false,undefined,undefined,{cause:error});
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE','unknown',false,undefined,undefined,{cause:error});
         }
       });
     } catch(error) {
       if(error instanceof DocumentExtractionError)throw error;
-      throw new DocumentExtractionError(headersReceived?'DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE':'DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN','unknown',!headersReceived);
+      throw new DocumentExtractionError(headersReceived?'DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE':'DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN','unknown',!headersReceived,undefined,undefined,{cause:error});
     }
   }
 
-  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; exportImages?:true; nativeOptions?:NativeDocumentOptions; beforeSubmit: () => Promise<void>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;deadlineAt?:number;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
+  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; exportImages?:true; nativeOptions?:NativeDocumentOptions; beforeSubmit: () => Promise<void|DocumentSubmission>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;deadlineAt?:number;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
     if (!files.length || files.length > 16) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
     const contexts:Array<FileContext|null>=[];
     for (const file of files) {
@@ -229,23 +238,34 @@ export class DocumentExtractionClient {
       const headers = new Headers(context.headers);
       headers.set('Content-Type', 'application/json');
       let stream:Readable|undefined,encoded:Readable|undefined;
-      let response:{status:number;body:unknown};
+      let response:{status:number;body:unknown}, submission:DocumentSubmission|void;
       try {
         const init:RequestInit & {duplex?:'half'}={method:'POST',headers};
         if (hooks.openOriginal) {
           if (files.length!==1) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID','settled');
           try { stream=await hooks.openOriginal(); }
-          catch { throw new DocumentExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',true); }
+          catch (error) { throw new DocumentExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',true,undefined,undefined,{cause:error}); }
           encoded=nativeFileBody(stream,files[0]!,contexts,hooks.callbackUrl,headers,hooks.exportImages === true,hooks.nativeOptions);
           init.body=Readable.toWeb(encoded) as unknown as ReadableStream<Uint8Array>;
           init.duplex='half';
         } else init.body=JSON.stringify(payload);
-        try { await hooks.beforeSubmit(); }
-        catch(error){if(error instanceof DocumentExtractionError)throw error;throw new DocumentExtractionError('DOCUMENT_EXTRACTION_PRE_SUBMISSION_FAILED','settled',true);}
-        response=await this.request(this.url(context.baseUrl,this.config.mode==='sync'?'/extract':'/extract-async'),init,signal,true);
+        try { submission=await hooks.beforeSubmit(); }
+        catch(error){if(error instanceof DocumentExtractionError)throw error;throw new DocumentExtractionError('DOCUMENT_EXTRACTION_PRE_SUBMISSION_FAILED','settled',true,undefined,undefined,{cause:error});}
+        if(submission){
+          init.method='PUT';
+          response=await this.request(this.submissionUrl(context,submission),init,
+            AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,submission.submitBy-Date.now()))]),true,[410]);
+        }else response=await this.request(this.url(context.baseUrl,this.config.mode==='sync'?'/extract':'/extract-async'),init,signal,true);
       } finally { encoded?.destroy();stream?.destroy(); }
       if (this.config.mode === 'sync') return validateExtractionResponse(response.body,contexts,Boolean(hooks.openOriginal || hooks.exportImages));
-      const id = object(response.body).job_id;
+      const body = object(response.body), id = body.job_id;
+      if(submission){
+        if(id!==submission.jobId)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH','unknown');
+        if(response.status===410&&body.state==='submission_expired')
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_TIMEOUT','settled',true);
+        if(response.status!==202||body.state==='submitting')
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_UNKNOWN','unknown',true);
+      }
       if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_UNKNOWN', 'unknown');
       jobId = id; await hooks.submitted(id);
       if(hooks.singleStep)throw new ParserExecutionDeferred('external');
@@ -271,7 +291,7 @@ export class DocumentExtractionClient {
       if (job.state === 'completed') {
         if(job.result_state==='consumed')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESULT_CONSUMED','settled',false,410);
         let received:{status:number;body:unknown};
-        try{received=await this.request(this.url(context.baseUrl,`/jobs/${jobId}/result`),{method:'GET',headers:context.headers},signal,false,true);}
+        try{received=await this.request(this.url(context.baseUrl,`/jobs/${jobId}/result`),{method:'GET',headers:context.headers},signal,false,[202]);}
         catch(error){
           if(error instanceof DocumentExtractionError&&error.statusCode===410)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESULT_CONSUMED','settled',false,410);
           throw error;
@@ -287,8 +307,23 @@ export class DocumentExtractionClient {
       } else if (!['queued', 'pending', 'running'].includes(String(job.state))) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_STATE_UNKNOWN', 'unknown');
       if(hooks.singleStep)throw new ParserExecutionDeferred('external');
       try { await sleep(this.config.pollMs, undefined, { signal }); }
-      catch { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN', 'unknown', true); }
+      catch (error) { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN', 'unknown', true,undefined,undefined,{cause:error}); }
     }
+  }
+  private submissionUrl(context:ParserContext,submission:DocumentSubmission){
+    if(!validUuid(submission.jobId)||!Number.isSafeInteger(submission.submitBy))
+      throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_INVALID','unknown');
+    return this.url(context.baseUrl,`/jobs/${submission.jobId}?submit_before=${submission.submitBy}`);
+  }
+  async submissionStatus(submission:DocumentSubmission,context:ParserContext):Promise<'accepted'|'pending'|'expired'>{
+    const {status,body}=await this.request(this.submissionUrl(context,submission),{method:'GET',headers:context.headers},
+      AbortSignal.any([context.signal,AbortSignal.timeout(5000)]),false,[202,404,410]);
+    const job=object(body);
+    if(job.job_id!==submission.jobId)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH','unknown');
+    if(status===200&&['queued','pending','running','completed','failed','cancelled'].includes(String(job.state)))return 'accepted';
+    if(status===410&&job.state==='submission_expired')return 'expired';
+    if(status===202&&job.state==='submitting'||status===404&&job.state==='missing')return 'pending';
+    throw new DocumentExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_UNKNOWN','unknown',true);
   }
   async jobStatus(jobId:string,context:ParserContext,signal=context.signal) {
     if(!/^[a-zA-Z0-9_-]{1,128}$/.test(jobId))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_INVALID','unknown');

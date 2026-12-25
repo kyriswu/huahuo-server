@@ -1,0 +1,40 @@
+# Optional, apply only when the environment owner explicitly authorizes operations.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: huahuo-admin-dashboard-operator
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huahuo-admin-dashboard-operator
+  namespace: ns-applications
+subjects:
+  - kind: ServiceAccount
+    name: sa-huahuo-admin-pod-reader
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: huahuo-admin-dashboard-operator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huahuo-admin-dashboard-operator
+  namespace: ns-monitoring
+subjects:
+  - kind: ServiceAccount
+    name: sa-huahuo-admin-pod-reader
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: huahuo-admin-dashboard-operator

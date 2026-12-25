@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createGraphApi, mergeFocus } from '../src/graph/api.js';
+import { createGraphApi } from '../src/graph/api.js';
+import { mockTopology } from '../src/graph/mock-data.js';
 
 const { Response, AbortController } = globalThis;
 const asset = i => ({
@@ -8,7 +9,7 @@ const asset = i => ({
   createdAt: '2026-12-01T09:00:00Z',
 });
 const a = asset(1), b = asset(2), c = asset(3);
-const link = (source, target) => ({ sourceId: source.assetId, targetId: target.assetId });
+const link = (source, target, displayPriority = 2) => ({ sourceId: source.assetId, targetId: target.assetId, displayPriority });
 const page = {
   scope: 'overview', nodes: [a, b], edges: [link(a, b)], hasMore: false, nextCursor: null,
   nodesTruncated: false, edgesTruncated: false,
@@ -25,6 +26,73 @@ function setup() {
 }
 
 describe('图谱接口 · 凭证与请求', () => {
+  it('仅平面视图补齐全量关系时省略 sphere，复用凭证且不改变后续球面请求', async () => {
+    const { fullTopology, topology, fetch, callApp } = setup();
+    const assets = [a, b].map((item, index) => ({ ...item, index }));
+    const graph = { assets, neighbors: [[1], [0]] };
+    fetch.mockResolvedValueOnce(mockTopology(graph)).mockResolvedValueOnce(mockTopology(graph));
+    const full = await fullTopology();
+    expect(full.ids).toEqual([a.assetId, b.assetId]);
+    expect(Array.from(full.ends)).toEqual([0, 1]);
+    await topology();
+    expect(callApp).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls.map(([url, { headers }]) => [url, headers.Accept, headers.Authorization])).toEqual([
+      ['/api/v1/asset-graph?view=topology', 'application/octet-stream', 'Bearer ' + ticket.jwt],
+      ['/api/v1/asset-graph?view=topology', 'application/octet-stream; profile="sphere"', 'Bearer ' + ticket.jwt],
+    ]);
+  });
+
+  it('补齐关系同样拒绝错误格式，并在取消时停止请求', async () => {
+    const { fullTopology, fetch } = setup();
+    await expect(fullTopology()).rejects.toThrow('INVALID_GRAPH');
+    const controller = new AbortController();
+    fetch.mockImplementationOnce(() => { controller.abort(); return success(); });
+    await expect(fullTopology(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  });
+
+  it('全景繁忙时有界退避并重新获取，首屏仍可独立请求', async () => {
+    vi.useFakeTimers();
+    try {
+      const {topology,load,fetch}=setup();
+      const busy=()=>Response.json({success:false,error:{code:'ASSET_GRAPH_BUSY'}},{status:503,headers:{'Retry-After':'1'}});
+      const bytes=new Uint8Array(16);
+      new DataView(bytes.buffer).setUint32(0,0x48414732);
+      fetch.mockResolvedValueOnce(busy()).mockResolvedValueOnce(success()).mockResolvedValueOnce(busy())
+        .mockResolvedValueOnce(new Response(bytes,{headers:{'Content-Type':'application/octet-stream'}}));
+      const pending=topology();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(load()).resolves.toEqual(page);
+      await vi.advanceTimersByTimeAsync(6500);
+      await expect(pending).resolves.toMatchObject({ids:[]});
+      expect(fetch.mock.calls.filter(([url])=>url.includes('view=topology'))).toHaveLength(3);
+    } finally {vi.useRealTimers();}
+  });
+
+  it('离开图谱时取消尚在等待的全景重试', async () => {
+    vi.useFakeTimers();
+    try{
+      const {topology,fetch}=setup();
+      fetch.mockResolvedValueOnce(Response.json({success:false,error:{code:'ASSET_GRAPH_BUSY'}},{status:503}));
+      const controller=new AbortController();
+      const pending=topology(controller.signal);
+      const outcome=expect(pending).rejects.toMatchObject({name:'AbortError'});
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await outcome;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }finally{vi.useRealTimers();}
+  });
+
+  it('关联总数允许大于首屏，不接受小于已返回数量的值', async () => {
+    const { load, fetch } = setup();
+    fetch.mockResolvedValueOnce(success({scope:'focus',relatedAssetCount:32,edgesTruncated:true}));
+    expect((await load({focusAssetId:a.assetId})).relatedAssetCount).toBe(32);
+    fetch.mockResolvedValueOnce(success({scope:'focus',relatedAssetCount:0}));
+    await expect(load({focusAssetId:a.assetId})).rejects.toThrow('INVALID_GRAPH');
+  });
+
   it('首次并发只申请一次，凭证到达前不请求，之后复用并只带指定头和查询参数', async () => {
     const { load, callApp, fetch } = setup();
     let issue;
@@ -44,7 +112,7 @@ describe('图谱接口 · 凭证与请求', () => {
     ]);
     expect(fetch.mock.calls[0][1]).toEqual({
       method: 'GET', signal: expect.anything(), redirect: 'error', cache: 'no-store', credentials: 'omit',
-      headers: { Accept: 'application/json', Authorization: 'Bearer ' + ticket.jwt, clienttype: 'app',
+      headers: { Accept: 'application/json; profile="sphere"', Authorization: 'Bearer ' + ticket.jwt, clienttype: 'app',
         devicename: '%E4%B8%AD', clientversion: '1.0', timezone: 'Asia/Shanghai' },
     });
   });
@@ -66,6 +134,35 @@ describe('图谱接口 · 凭证与请求', () => {
     expect(fetch.mock.calls.map(([url]) => url.slice(-1))).toEqual(['x', 'y', 'x', 'y']);
     expect(fetch.mock.calls.map(([, opts]) => opts.headers.Authorization))
       .toEqual([ticket, ticket, renewed, renewed].map(item => 'Bearer ' + item.jwt));
+  });
+
+  it.each(['UNAUTHORIZED', 'AUTH_TOKEN_INVALID'])('打开图谱后按需取标题遇到 401 %s 时，复用一次 App 凭证更新', async code => {
+    const { load, assets, fetch, callApp } = setup();
+    await load();
+    callApp.mockResolvedValueOnce(renewed);
+    fetch.mockImplementation(async (url, options) => {
+      if (options.headers.Authorization === 'Bearer ' + ticket.jwt) {
+        return Response.json({ success: false, error: { code } }, { status: 401 });
+      }
+      const id = new URL(url, 'https://example.com').searchParams.get('ids');
+      return Response.json({ success: true, data: [id === a.assetId ? a : b] });
+    });
+    await expect(Promise.all([assets([a.assetId]), assets([b.assetId])])).resolves.toEqual([[a], [b]]);
+    expect(callApp.mock.calls).toEqual([[1], [1, { reason: 'expired' }]]);
+    const requests = fetch.mock.calls.slice(1);
+    expect(requests.map(([url]) => url)).toEqual([a, b, a, b].map(node =>
+      '/api/v1/asset-graph?view=assets&ids=' + node.assetId));
+    expect(requests.map(([, options]) => options.headers.Authorization))
+      .toEqual([ticket, ticket, renewed, renewed].map(auth => 'Bearer ' + auth.jwt));
+  });
+
+  it('网关再次拒绝更新后的凭证时停止重试', async () => {
+    const { assets, fetch, callApp } = setup();
+    callApp.mockResolvedValueOnce(ticket).mockResolvedValueOnce(renewed);
+    fetch.mockImplementation(async () => Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 }));
+    await expect(assets([a.assetId])).rejects.toThrow('AUTH_REQUIRED');
+    expect(callApp.mock.calls).toEqual([[1], [1, { reason: 'expired' }]]);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it.each(['same', 'failed', 'twice'])('刷新凭证无效或重试仍过期时停止，清除旧登录信息 %s', async mode => {
@@ -158,7 +255,7 @@ describe('图谱接口 · 数据校验与分页', () => {
   it.each([
     { nodes: [a, a] }, { nodes: [a, { ...b, assetId: 'invalid' }] }, { nodes: [a, { ...b, kind: 'other' }] },
     { nodes: [a, { ...b, createdAt: 'not-a-date' }] }, { nodes: Array.from({ length: 101 }, (_, i) => asset(i)) },
-    { edges: [link(a, c)] }, { edges: [link(a, a)] }, { edges: [link(b, a)] }, { edges: [link(a, b), link(a, b)] },
+    { edges: [link(a, c)] }, { edges: [link(a, a)] }, { edges: [link(b, a)] }, { edges: [link(a, b), link(a, b)] }, { edges: [link(a,b,0)] },
     { scope: 'focus' }, { nextCursor: 'bad' }, { hasMore: true, nextCursor: 'a'.repeat(513) }, { nodesTruncated: 1 },
   ])('忽略异常图谱响应 %#', async overrides => {
     const { load, fetch } = setup();
@@ -176,14 +273,5 @@ describe('图谱接口 · 数据校验与分页', () => {
     await expect(load({ focusAssetId: c.assetId })).rejects.toThrow('CONTENT_ASSET_NOT_FOUND');
   });
 
-  it('概览整页替换，关联跨页去重并更新标题及游标，超过 300 个节点则保留新页', () => {
-    const old = { ...page, scope: 'focus', hasMore: true, nextCursor: 'next' };
-    const updated = { ...b, title: '更新标题' };
-    const next = { ...page, scope: 'focus', nodes: [a, updated, c], edges: [link(a, b), link(a, c)] };
-    expect(mergeFocus(page, old)).toBe(old);
-    expect(mergeFocus(old, next)).toEqual(next);
-    const full = { ...old, nodes: Array.from({ length: 300 }, (_, i) => asset(i + 1)) };
-    const overflow = { ...page, scope: 'focus', nodes: [a, asset(301)], edges: [link(a, asset(301))] };
-    expect(mergeFocus(full, overflow)).toBe(overflow);
-  });
+
 });

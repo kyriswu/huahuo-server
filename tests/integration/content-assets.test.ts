@@ -3,7 +3,7 @@ import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/rec
 import { AgentOutlineProvider } from '../../src/modules/funasr/outline-provider.js';
 import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
 import { LinkExtractionJobs } from '../../src/modules/content-assets/link-import.js';
-import { LinkImageInterpretations } from '../../src/modules/content-assets/link-image-interpretation.js';
+import { AssetTemplateImages, type ModelContentPart } from '../../src/modules/ai-templates/asset-images.js';
 import {LinkError,LinkExtractor} from '../../src/lib/link-extraction/index.js';
 import { JustOneApiAdapter } from '../../src/integrations/justone-api.js';
 import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
@@ -25,7 +25,7 @@ import {TemporaryUploadCleaner} from '../../src/modules/storage/temporary-upload
 import {mockOssUploadConfig,MockOssStorageAdapter} from '../support/oss-upload.js';
 type GraphEdge={source:string;target:string;relationType:string;evidence?:{sharedTags?:Array<{tagName:string}>}};const edgeList=(graph:{edges:readonly unknown[]})=>graph.edges as GraphEdge[];
 const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL;if(!migrationUrl)throw new Error('TEST_DB_REQUIRED');
-const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!);const engine=createTestTaskEngine(worker);
+const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!,cfg);const engine=createTestTaskEngine(worker);
 async function fixture(){
  const userId=await insertFixtureUser(root),sessionId=randomUUID(),workspaceId=randomUUID();
  const bearer=await insertFixtureSession(root,userId,sessionId,'fixture-fixture');
@@ -37,7 +37,7 @@ describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>m
  it('reads only the current raw prefix of an authorized asset, counting Unicode code points', async () => {
   const account = await fixture(), other = await fixture();
   const asset = await contentAssets.createContentAsset(account.scope, {sourceKind:'home_upload',
-   assetKind: 'file', title: '退货规则', parts: { raw: '📦'.repeat(50_000) + '\n请保存运单', outline: '不作为聊天正文的纲要' },
+   assetKind: 'creative', title: '退货规则', parts: { raw: '📦'.repeat(50_000) + '\n请保存运单', outline: '不作为聊天正文的纲要' },
   }, randomUUID());
   const api = await buildApiServer({ config: cfg, dependencies: createDependencies(cfg) });
   const url = '/internal/v1/content-assets/read';
@@ -151,7 +151,14 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
   const legacyDetail=(await api.inject({url:detailUrl,headers})).json().data;
   expect(legacyDetail.iconUrl).toBe(detail.json().data.iconUrl);
   expect(legacyDetail).not.toHaveProperty('subtitle');
-  expect(await list()).toMatchObject([{contentAssetId:result.contentAssetId,iconUrl:legacyDetail.iconUrl,subtitle:null}]);
+  // The direct fixture edit simulates old data without advancing the account cursor.
+  // A targeted card read sees it immediately, and the default page sees it after expiry.
+  const legacyCard = [{contentAssetId:result.contentAssetId,iconUrl:legacyDetail.iconUrl,subtitle:null}];
+  const refreshed = await api.inject({url:'/api/v1/content-assets',headers,query:{contentAssetId:result.contentAssetId}});
+  expect(refreshed.json().data.items).toMatchObject(legacyCard);
+  const afterExpiry = performance.now() + 3100;
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(afterExpiry);
+  try { expect(await list()).toMatchObject(legacyCard); } finally { clock.mockRestore(); }
   expect((await get(taskId,fixtureScopeHeaders(other.bearer))).statusCode).toBe(404);
   expect((await post(origin,key)).json().data).toEqual({taskId});
   expect((await pool.query('SELECT count(*)::int n FROM content_assets WHERE user_id=$1',[f.userId])).rows[0].n).toBe(1);
@@ -222,13 +229,19 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   expect(detail).toMatchObject({contentStatus:'ready',content:{text:raw}});
   expect(await readOutline()).toMatchObject({status:'processing',taskId:outlineId,contentMarkdown:''});
   const attempt=await claim(outlineId);
-  if(mode==='retry'||mode==='legacy'){
-   if(mode==='retry') generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
-   const code=mode==='retry'?'LINK_OUTLINE_PROVIDER_REJECTED':'AUTH_SESSION_EXPIRED';
+  if(mode==='legacy'){
+   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[f.scope.sessionId]);
+   await runner.execute(attempt);
+   expect(generate).toHaveBeenCalledTimes(1);
+   expect((await api.inject({url:assetUrl,headers})).statusCode).toBe(401);
+   await root.query('UPDATE user_sessions SET revoked_at=NULL WHERE id=$1',[f.scope.sessionId]);
+  }else if(mode==='retry'){
+   generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
+   const code='LINK_OUTLINE_PROVIDER_REJECTED';
    await expect(runner.execute(attempt)).rejects.toMatchObject({code});
    // Exhaust the automatic budget to exercise the same manual-retry route used by the client.
    await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
-   await runner.fail(attempt,code,mode==='retry');
+   await runner.fail(attempt,code,true);
    expect(await readOutline()).toMatchObject({status:'failed',taskId:outlineId,error:{code,retryable:true}});
    expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'failed',error:{retryable:true}}});
    const retry=await api.inject({method:'POST',url:'/api/v1/tasks/'+outlineId+'/retry',headers:{...headers,'x-idempotency-key':randomUUID()},payload:{stage:'runtime'}});
@@ -251,7 +264,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
    return;
   }else await runner.execute(attempt);
   expect(resolve).toHaveBeenCalledTimes(1);
-  expect(generate).toHaveBeenCalledWith(outlineId,{text:raw,prompt:custom?expect.stringContaining(instruction):expect.stringContaining('按该类材料最合适的结构')},expect.any(AbortSignal),expect.objectContaining({sessionId:f.scope.sessionId,authMethod:'bearer'}));
+  expect(generate).toHaveBeenCalledWith(outlineId,{text:'标题：文章\n\n'+raw,prompt:custom?expect.stringContaining(instruction):expect.stringContaining('按该类材料最合适的结构')},expect.any(AbortSignal),expect.objectContaining({sessionId:f.scope.sessionId,authMethod:'bearer'}));
   expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'succeeded',markdown:'第一句。第二句。'}});
   const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
   expect(saved.parts.outline!.contentMarkdown).toBe('第一句。第二句。');
@@ -259,45 +272,50 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   expect((await root.query('SELECT source_revision FROM ai_template_runs WHERE id=$1',[outlineId])).rows[0].source_revision).toBe(saved.parts.raw!.partRevisionId);
  }finally{await api.close();}
 });
-it.each(['images','long','retry','caption','legacy','badImage','badHost'] as const)('generates outlines for newly imported Xiaohongshu image notes (%s)',async mode=>{
+it.each(['images','many','retry','caption','badImage','badHost'] as const)('summarizes imported Xiaohongshu image notes in one model request (%s)',async mode=>{
  const f=await fixture();
  const directory=await mkdtemp(join(tmpdir(),'link-images-test-'));
  const blobs=new MockOssStorageAdapter(directory);
- const interpreted=mode==='long'
-  ? Array.from({length:9},(_,i)=>i===0?'第一张长图'.padEnd(9995,'文'):`甲乙🐈 第${i+1}张长图`.padEnd(2100,'字'))
-  : ['第一张公告的正文','第二张草地上的小猫','第三张牌子上的文字'];
- const retriesOutline=mode==='retry'||mode==='long';
- const modelCalls:string[]=[];
- const automaticInputs:{runId:string;text:string}[]=[];
- const manualInputs:string[]=[];
+ const uploads=vi.spyOn(blobs,'putFile');
+ const images=['z','a','y','b','x','c','w','d','v'].slice(0,mode==='many'?9:3).map(name=>`https://sns-img.xhscdn.com/${name}.png`);
+ if(mode==='badHost')images[1]='https://127.0.0.1/a.png';
+ const desc=mode==='caption'?'有可读正文。 #旅行[话题]#':'';
+ const automaticInputs:{runId:string;images:string[];text:string}[]=[];
+ const manualInputs:{images:string[];text:string}[]=[];
+ const errors:string[]=[];
  const upstream=createServer(async (request,response)=>{
-  const chunks:Buffer[]=[];
-  for await(const chunk of request)chunks.push(Buffer.from(chunk));
-  const input=JSON.parse(Buffer.concat(chunks).toString());
-  expect(request.headers['x-huahuo-user-id']).toBe(f.userId);
-  expect(request.headers['x-huahuo-session-id']).toBe(f.scope.sessionId);
-  if(request.url==='/internal/v1/ai-template-runs'){
+  try {
+   expect(request.url).toBe('/internal/v1/ai-template-runs');
+   expect(request.headers['x-huahuo-user-id']).toBe(f.userId);
+   expect(request.headers['x-huahuo-session-id']).toBe(f.scope.sessionId);
+   const chunks:Buffer[]=[];
+   for await(const chunk of request)chunks.push(Buffer.from(chunk));
+   const input=JSON.parse(Buffer.concat(chunks).toString()) as {text?:string;content?:ModelContentPart[]};
+   const content=input.content??[];
+   const seen:string[]=[];
+   for(const part of content){
+    if(part.type!=='image')continue;
+    expect(part.mimeType).toBe('image/png');
+    const signed=new URL(part.imageUrl);
+    expect(signed.hostname).toBe('fixture-assets.oss-cn-beijing.aliyuncs.com');
+    expect(signed.searchParams.has('x-oss-signature')).toBe(true);
+    const key=signed.pathname.split('/').at(-1)!;
+    const bytes:Buffer[]=[];
+    for await(const chunk of await blobs.read(key))bytes.push(Buffer.from(chunk));
+    seen.push(Buffer.concat(bytes).subarray(16).toString());
+    expect((await blobs.head(key)).uploadSessionId).toBe(key);
+   }
+   const text=input.text??content.filter(part=>part.type==='text').map(part=>part.text).join('');
    const runId=request.headers['x-idempotency-key'];
    if(typeof runId==='string'){
-    automaticInputs.push({runId,text:input.text});
-    if(retriesOutline&&automaticInputs.length===1){
-     response.writeHead(429).end();
-     return;
-    }
-    response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:'基于原帖全部图片的纲要'}));
-    return;
+    automaticInputs.push({runId,images:seen,text});
+    if(mode==='retry'&&automaticInputs.length===1){response.writeHead(429).end();return;}
+    response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:'基于整组图片的纲要'}));
+   }else{
+    manualInputs.push({images:seen,text});
+    response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:'手动生成的纲要'}));
    }
-   manualInputs.push(input.text);
-   response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:'手动生成的纲要'}));
-   return;
-  }
-  expect(request.url).toBe('/internal/v1/image-interpretations');
-  expect(input.prompt).toContain('请根据图片内容选择解读方式');
-  expect(input.mimeType).toBe('image/png');
-  const media=await blobs.head(new URL(input.imageUrl).pathname.split('/').at(-1)!);
-  expect(media.uploadSessionId).toBeTruthy();
-  modelCalls.push(media.uploadSessionId!);
-  response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:interpreted[modelCalls.length-1]}));
+  }catch(error){errors.push(String(error));response.writeHead(500).end();}
  });
  upstream.listen(0,'127.0.0.1');
  await once(upstream,'listening');
@@ -307,23 +325,18 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
   agentBaseUrl:'http://127.0.0.1:'+address.port});
  const storage=new StorageService(worker,workerConfig,blobs);
  const assetService=new ContentAssetService(worker,'',workerConfig);
- const api=await buildApiServer({config:{...cfg,agentBaseUrl:workerConfig.agentBaseUrl}});
- const images=['z','a','y','b','x','c','w','d','v'].slice(0,interpreted.length).map(name=>`https://sns-img.xhscdn.com/${name}.png`);
- if(mode==='badHost')images[1]='https://xhscdn.com.example.test/a.png';
- const download=vi.fn(async (_url:string,file:string)=>{
-  const fixture=mode==='badImage' && download.mock.calls.length===2
-   ? '3c68746d6c3e' : '89504e470d0a1a0a0000000d49484452';
-  await writeFile(file,Buffer.from(fixture,'hex'));
+ const download=vi.fn(async (url:string,file:string)=>{
+  const header=mode==='badImage'&&download.mock.calls.length===2?'3c68746d6c3e':'89504e470d0a1a0a0000000d49484452';
+  await writeFile(file,Buffer.concat([Buffer.from(header,'hex'),Buffer.from(url)]));
  });
- const upstreamImages=new LinkImageInterpretations(storage,download);
+ const api=await buildApiServer({config:{...cfg,agentBaseUrl:workerConfig.agentBaseUrl},templateImages:new AssetTemplateImages(storage,false,download)});
  const noteId='1234567890abcdef12345678', url='https://www.xiaohongshu.com/explore/'+noteId;
- const desc=mode==='caption'?'有可读正文。 #旅行[话题]#':'#旅行[话题]# #随手拍';
  const metadata=vi.fn<typeof fetch>(async()=>Response.json({code:0,data:[{note_list:[{id:noteId,title:'小红书笔记',type:'normal',desc,
   images_list:images.map(url=>({url}))}]}]}));
  const linkJobs=new LinkExtractionJobs(assetService,new LinkExtractor(new JustOneApiAdapter('fixture',metadata)));
- const provider=new AgentOutlineProvider(new AiTemplateAgentClient(workerConfig.agentBaseUrl));
- const outline=new RecordingOutlineJobs(worker,provider,assetService,upstreamImages);
- const runner=createTestTaskEngine(worker, 15000, { outline: outline, links: linkJobs });
+ const provider=new AgentOutlineProvider(new AiTemplateAgentClient(workerConfig.agentBaseUrl,fetch,new AssetTemplateImages(storage,true,download)));
+ const outline=new RecordingOutlineJobs(worker,provider,assetService);
+ const runner=createTestTaskEngine(worker, 15000, { outline, links: linkJobs });
  const claim=async(id:string)=>{
   const attempt=await runner.claim(id,randomUUID());
   expect(attempt).toBeTruthy();
@@ -345,24 +358,16 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
   });
   expect(result.outline.state).toBe('queued');
   expect(download).not.toHaveBeenCalled();
-  if(mode==='images'){
-   const pending=await generateManually(rawRevision);
-   expect(pending.statusCode,pending.body).toBe(400);
-   expect(pending.json().error.code).toBe('AI_TEMPLATE_SOURCE_INVALID');
-   expect(manualInputs).toEqual([]);
-  }
-  if(mode==='legacy')await root.query(`UPDATE task_inputs SET body=(body::jsonb-'linkImageOutline')::text
-    WHERE id=(SELECT input_id FROM tasks WHERE id=$1)`,[outlineId]);
   const attempt=await claim(outlineId);
   if(mode==='badImage'||mode==='badHost'){
-   await expect(runner.execute(attempt)).rejects.toMatchObject({code:'LINK_IMAGE_INTERPRETATION_FAILED'});
-   await runner.fail(attempt,'LINK_IMAGE_INTERPRETATION_FAILED',false);
-   expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'failed',error:{code:'LINK_IMAGE_INTERPRETATION_FAILED'}}});
-   expect(modelCalls).toHaveLength(mode==='badImage'?1:0);
+   const code=mode==='badImage'?'AI_TEMPLATE_IMAGE_FORMAT_UNSUPPORTED':'AI_TEMPLATE_IMAGE_SOURCE_UNSUPPORTED';
+   await expect(runner.execute(attempt)).rejects.toMatchObject({code});
+   await runner.fail(attempt,code,false);
+   expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'failed',error:{code}}});
    expect(download).toHaveBeenCalledTimes(mode==='badImage'?2:0);
    expect(automaticInputs).toEqual([]);
   }else{
-   if(retriesOutline){
+   if(mode==='retry'){
     await expect(runner.execute(attempt)).rejects.toMatchObject({code:'LINK_OUTLINE_PROVIDER_REJECTED'});
     await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
     await runner.fail(attempt,'LINK_OUTLINE_PROVIDER_REJECTED',true);
@@ -370,42 +375,37 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
     expect(retry.statusCode,retry.body).toBe(200);
     await runner.execute(await claim(outlineId));
    }else await runner.execute(attempt);
-   const text=mode==='caption'||mode==='legacy'?result.markdown:interpreted.join('\n\n');
-   if(mode==='caption'||mode==='legacy'){
-    expect(download).not.toHaveBeenCalled();
-   }else{
-    expect(download.mock.calls.map(call=>call[0])).toEqual(images);
-    expect(modelCalls).toHaveLength(images.length);
+   expect(automaticInputs).toHaveLength(mode==='retry'?2:1);
+   for(const input of automaticInputs){
+    expect(input).toMatchObject({runId:outlineId,images});
+    expect(input.text).toContain('标题：小红书笔记');
+    if(desc)expect(input.text).toContain('有可读正文。');
+    expect(input.text).not.toContain('xhscdn.com');
    }
-   expect(automaticInputs).toEqual(Array.from({length:retriesOutline?2:1},()=>({runId:outlineId,text})));
-   expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'succeeded',markdown:'基于原帖全部图片的纲要'}});
+   expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'succeeded',markdown:'基于整组图片的纲要'}});
    const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
    expect(saved.outlineSelection).toMatchObject({itemKey:'smart_outline',runId:outlineId});
    const manual=await generateManually(rawRevision);
    expect(manual.statusCode,manual.body).toBe(200);
    expect(manual.json().data.result).toMatchObject({sourceRevision:rawRevision,outlineMarkdown:'手动生成的纲要'});
-   expect(manualInputs).toEqual([text]);
-   if(mode==='images'){
-    const edited=await contentAssets.updateContentAsset(f.scope,result.contentAssetId,{parts:{raw:'人工补充的新正文'}},saved.etag,randomUUID());
-    const stale=await generateManually(rawRevision);
-    expect(stale.statusCode,stale.body).toBe(409);
-    expect(stale.json().error.code).toBe('AI_TEMPLATE_SOURCE_CHANGED');
-    const regenerated=await generateManually(edited.parts.raw!.partRevisionId);
-    expect(regenerated.statusCode,regenerated.body).toBe(200);
-    expect(manualInputs).toEqual([interpreted.join('\n\n'),'人工补充的新正文']);
-    expect(download).toHaveBeenCalledTimes(images.length);
-   }
+   expect(manualInputs).toEqual([{images,text:automaticInputs[0]!.text}]);
+   expect(download.mock.calls.map(call=>call[0])).toEqual(Array.from({length:mode==='retry'?3:2},()=>images).flat());
+   const edited=await contentAssets.updateContentAsset(f.scope,result.contentAssetId,{parts:{raw:'人工补充的新正文'}},saved.etag,randomUUID());
+   expect((await generateManually(rawRevision)).statusCode).toBe(409);
+   expect((await generateManually(edited.parts.raw!.partRevisionId)).statusCode).toBe(200);
+   expect(manualInputs.at(-1)).toEqual({images:[],text:'标题：小红书笔记\n\n人工补充的新正文'});
   }
-  const receipts = await Promise.all(modelCalls.map(id => storage.uploads.get(id)));
-  expect(receipts.map(receipt => receipt?.status)).toEqual(modelCalls.map(() => 'cancelled'));
-  // A cancelled receipt can briefly be ahead of Redis TIME after a clock adjustment.
+  expect(errors).toEqual([]);
+  const stagedIds=uploads.mock.calls.map(call=>call[0]);
+  const receipts = await Promise.all(stagedIds.map(id=>storage.uploads.get(id)));
+  expect(receipts.map(receipt=>receipt?.status)).toEqual(stagedIds.map(()=>'cancelled'));
   await vi.waitFor(async () => {
-   expect(await storage.uploads.due()).toEqual(expect.arrayContaining(modelCalls));
+   expect(await storage.uploads.due()).toEqual(expect.arrayContaining(stagedIds));
   }, { timeout: 2000 });
   const cleaner=new TemporaryUploadCleaner(worker,blobs,storage.uploads,workerConfig);
-  expect(await cleaner.sweep()).toMatchObject({removed:modelCalls.length,failures:[]});
+  expect(await cleaner.sweep()).toMatchObject({removed:stagedIds.length,failures:[]});
  }finally{
-  await api.close(); await storage.close();
+  await api.close();await storage.close();
   await new Promise<void>(resolve=>upstream.close(()=>resolve()));
   await rm(directory,{recursive:true,force:true});
  }
@@ -717,7 +717,7 @@ it('HTTP tag CRUD uses tag ETags, scoped rename, replay and App navigation/searc
   const graph=await app.inject({url:base+'/content-navigation/overview',headers:auth});expect(graph.statusCode,graph.body).toBe(200);expect(graph.headers['cache-control']).toBe('no-store');const g=graph.json().data;
   expect(g.map).toBe('overview');expect(typeof g.contentCursor).toBe('string');expect(g.items).toHaveLength(2);
   for(const item of g.items){expect(item.path.startsWith('/')).toBe(false);expect((typeof item.revisionId==='string')!==(typeof item.version==='number')).toBe(true);expect(item.ownerRef).not.toHaveProperty('workspaceId');}
-  const search=await app.inject({method:'POST',url:base+'/content-assets/search',headers:{...auth,'x-idempotency-key':randomUUID()},payload:{query:'keyword',mode:'hybrid'}});expect(search.statusCode,search.body).toBe(200);expect(search.json().data).toMatchObject({mode:'hybrid',keywordReadiness:'current',vectorReadiness:'current',vectorStatus:'ready'});expect(search.json().data.results).toEqual([]); // No ContentAsset build exists in this tag-only fixture; real indexed search is covered by knowledge-base.test.ts.
+  const search=await app.inject({method:'POST',url:base+'/content-assets/search',headers:{...auth,'x-idempotency-key':randomUUID()},payload:{query:'keyword',mode:'hybrid'}});expect(search.statusCode,search.body).toBe(200);expect(search.json().data).toMatchObject({mode:'keyword',keywordReadiness:'current',vectorReadiness:'unavailable',vectorStatus:'unavailable'});expect(search.json().data.results).toEqual([]); // Milvus is disabled in this fixture; the Manticore branch is available.
   const over=await app.inject({method:'PUT',url,headers:{...headers,'x-idempotency-key':randomUUID(),'if-match':renamed.tagEtag},payload:{tags:Array.from({length:21},(_,i)=>({name:String(i)}))}});expect(over.statusCode).toBe(400);
   const removed=await app.inject({method:'DELETE',url:url+'/'+renamed.tags[0].tagId,headers:{...headers,'x-idempotency-key':randomUUID(),'if-match':renamed.tagEtag},payload:{}});expect(removed.statusCode,removed.body).toBe(200);expect(removed.json().data.tags).toEqual([]);
  }finally{await app.close();}

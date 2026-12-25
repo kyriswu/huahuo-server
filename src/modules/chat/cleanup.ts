@@ -4,8 +4,10 @@ import { transaction } from '../identity/store.js';
 import { replaceResourceRefs } from '../storage/references.js';
 import { terminal, type TaskRow } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
+import { abandonRunningAttemptSql } from '../tasks/lifecycle.js';
 import { removeHuoxThread } from './agent.js';
 import { cleanExpiredAttachmentDrafts, releaseThreadAttachments } from './attachments.js';
+import { agentReplyKind } from './model.js';
 
 export async function scheduleChatCleanup(pool: pg.Pool, wake: () => Promise<void>) {
   const due = await pool.query(`SELECT 1 FROM chat_conversation_deletions
@@ -43,19 +45,29 @@ export async function cleanDeletedChats(pool: pg.Pool, origin: string | undefine
         for (const turn of turns) {
           if (!terminal(turn.state)) {
             const ref = turn.external_reference ?? '';
+            // A claimed native turn may still be streaming on an Agent Pod.
+            // Keep its record until the generation worker settles it.
+            if(turn.kind===agentReplyKind && turn.external_state==='submitted') {
+              await tx.query('UPDATE tasks SET cancel_requested_at=coalesce(cancel_requested_at,now()) WHERE id=$1',[turn.id]);
+              continue;
+            }
             if (/^xberg-(bound|intent|job|cancelling):/u.test(ref)) {
               await tx.query('UPDATE tasks SET cancel_requested_at=coalesce(cancel_requested_at,now()) WHERE id=$1',[turn.id]);
               continue;
             }
             if (turn.external_state === 'none') {
-              if (turn.state === 'running') await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND state='running'",[turn.id]);
+              if (turn.state === 'running'||turn.state==='cancel_requested')
+                await tx.query(abandonRunningAttemptSql,[turn.id,turn.attempt_no]);
               await finalizeUnsuccessfulTaskTx(tx,turn,{state:'cancelled',errorCode:'CHAT_CONVERSATION_DELETED'});
             } else if (!ref.startsWith('huox:') && turn.state === 'running') continue;
           }
           await tx.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1 AND status IN ('pending','delivering')",[turn.id]);
-          if (turn.resource_id) await replaceResourceRefs(tx,userId,'chat_message',turn.message_id,[]);
-          await tx.query('DELETE FROM document_parse_callbacks WHERE task_id=$1',[turn.id]);
-          await tx.query('DELETE FROM chat_reply_chunks WHERE run_id=$1',[turn.id]);
+          // Only turns stored by Server can own a direct Resource reference, parser inbox or reply chunks.
+          if (turn.kind !== agentReplyKind) {
+            if (turn.resource_id) await replaceResourceRefs(tx,userId,'chat_message',turn.message_id,[]);
+            await tx.query('DELETE FROM document_parse_callbacks WHERE task_id=$1',[turn.id]);
+            await tx.query('DELETE FROM chat_reply_chunks WHERE run_id=$1',[turn.id]);
+          }
           await tx.query('DELETE FROM chat_turns WHERE run_id=$1 AND conversation_id=$2',[turn.id,id]);
         }
         return (await tx.query(`SELECT agent_inflight,agent_contacted,

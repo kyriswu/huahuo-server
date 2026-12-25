@@ -1,9 +1,18 @@
-import { createLayout, growthFrame, radius } from './layout.js';
+import { createLayout, radius } from './layout.js';
+import { nodeEmphasis, paintLight } from './node-emphasis.js';
 import { bindGestures } from './gestures.js';
 
 const minZoom = .045, maxZoom = 3.2;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const zoomRatio = Math.log(maxZoom / minZoom);
+
+// 控制亮芯在概览中的大小，命中区域仍按原始节点半径计算。
+function overviewRadius(degree, emphasis) {
+  if (!degree) return 1.2;
+  if (degree < emphasis.warm) return 1.65 + Math.min(degree - 1, 3) * .15;
+  if (degree < emphasis.bright) return 2.1;
+  return 2.55 + .8 * (1 - Math.exp((emphasis.bright - degree) / 4));
+}
 
 export function createCanvas(canvas, graph, events, focus = null, camera = null, layout = createLayout(graph, focus)) {
   const { requestAnimationFrame, cancelAnimationFrame, ResizeObserver, setTimeout, clearTimeout } = globalThis;
@@ -13,8 +22,8 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
   let selected = null, held = null, hot = null, energy = 0;
   let lastTime = 0, frame = null, labelAlpha = 0;
   let disposed = false, zoomTimer = null;
-  let playing = false, elapsed = Infinity;
-  let counts = growthFrame(layout, elapsed);
+  const emphasis = nodeEmphasis(layout.nodes.length, layout.edges.length * 2);
+  const limits = layout.nodes.map(node => overviewRadius(node.degree, emphasis));
   const titles = graph.nodes.map(({ title }) => {
     const chars = Array.from(title);
     return chars.length > 14 ? chars.slice(0, 13).join('') + '…' : title;
@@ -97,29 +106,11 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     scaleChanged(true);
   }
 
-  function setPlayback(play, time) {
-    playing = play;
-    elapsed = time;
-    counts = growthFrame(layout, elapsed);
-    events.play(playing, counts.done);
-    events.stats(counts);
-    schedule();
-  }
-
   function draw(time) {
     const dt = clamp(time - lastTime, 1, 34);
     lastTime = time;
     frame = null;
     if (disposed || !width || !height) return;
-    if (playing) {
-      elapsed += dt;
-      counts = growthFrame(layout, elapsed);
-      events.stats(counts);
-      if (counts.done) {
-        playing = false;
-        events.play(false, true);
-      }
-    }
     if (energy > .001) {
       layout.step(energy, held);
       if (!held) energy *= .94;
@@ -128,10 +119,9 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     ctx.clearRect(0, 0, width, height);
     const active = hot ?? selected;
     for (const p of nodes) {
-      const origin = p.origin ?? p;
-      p.sx = width / 2 + (origin.x + (p.x - origin.x) * p.alpha - cx) * scale;
-      p.sy = height / 2 + (origin.y + (p.y - origin.y) * p.alpha - cy) * scale;
-      p.r = radius(p.visibleDegree, scale);
+      p.sx = width / 2 + (p.x - cx) * scale;
+      p.sy = height / 2 + (p.y - cy) * scale;
+      p.r = radius(p.degree, scale);
       p.lit = p === active;
     }
     for (const highlight of [false, true]) {
@@ -139,29 +129,34 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
       ctx.beginPath();
       for (const { a, b } of edges) {
         const p = points[a], q = points[b];
-        if (!p.alpha || !q.alpha || (p === active || q === active) !== highlight) continue;
+        if ((p === active || q === active) !== highlight) continue;
         if (highlight) p.lit = q.lit = true;
         ctx.moveTo(p.sx, p.sy);
         ctx.lineTo(q.sx, q.sy);
       }
-      ctx.globalAlpha = active && !highlight ? .32 : 1;
-      ctx.lineWidth = highlight ? 2 : .86;
-      ctx.strokeStyle = '#3F3F3F';
+      ctx.globalAlpha = highlight ? 1 : emphasis.edgeOpacity * (active ? .24 : 1);
+      ctx.lineWidth = highlight ? .78 : .66;
+      ctx.strokeStyle = highlight ? '#ffb973' : '#aaa6a4';
       ctx.stroke();
     }
-    ctx.fillStyle = '#B3B3B3';
+    const zoomSize = clamp(Math.sqrt(scale / fitScale), .65, 2);
     for (const p of nodes) {
-      if (!p.alpha) continue;
-      ctx.globalAlpha = p.alpha * (active && !p.lit ? .38 : 1);
-      ctx.beginPath();
-      ctx.arc(p.sx, p.sy, p.r, 0, 2 * Math.PI);
-      ctx.fill();
-      if (p === active || p.id === layout.focus) {
+      const primary = active ? p === active : p.id === layout.focus;
+      const neighbor = active && p.lit && !primary;
+      const bright = p.degree >= emphasis.bright;
+      const r = Math.min(p.r, limits[p.rank] * zoomSize);
+      p.drawRadius = primary ? clamp(r + 1.6, 3.5, 6) : neighbor ? clamp(r, 2, 3) : r;
+      ctx.globalAlpha = active && !p.lit ? .22 : 1;
+      if (primary) {
+        paintLight(ctx, p.sx, p.sy, p.drawRadius, 17, .58);
+      } else if (neighbor || p.degree >= emphasis.warm) {
+        const reach = bright && !neighbor ? Math.min(14, r * 4) : 5;
+        paintLight(ctx, p.sx, p.sy, p.drawRadius, reach, neighbor ? .28 : .39);
+      } else {
+        ctx.fillStyle = p.degree ? '#e1deda' : '#a2a3ab';
         ctx.beginPath();
-        ctx.arc(p.sx, p.sy, p.r + 4, 0, 2 * Math.PI);
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = '#B3B3B3';
-        ctx.stroke();
+        ctx.arc(p.sx, p.sy, r, 0, 2 * Math.PI);
+        ctx.fill();
       }
     }
     // 缩放只调透明度，不因相邻文字相交而间歇性丢弃标题。
@@ -174,9 +169,10 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     ctx.lineJoin = 'round';
     const font = nodes.length <= 16 ? 12 : clamp(14 * Math.sqrt(scale / 1.5), 9, 14);
     function label(p) {
+      if (p === selected && target === 0) return;
       const fontSize = font + (14 - font) * p.weight;
-      const y = p.sy + p.r + 5 + 4 * (p.id === layout.focus ? 1 : p.weight);
-      if (!p.alpha || y < -20 || y > height || p.sx < -24 || p.sx > width + 24) return;
+      const y = p.sy + p.drawRadius + 5 + 4 * (p.id === layout.focus ? 1 : p.weight);
+      if (y < -20 || y > height || p.sx < -24 || p.sx > width + 24) return;
       const edge = clamp(1 - Math.abs(p.sx - clamp(p.sx, 0, width)) / 24, 0, 1);
       const alpha = Math.max(p.weight, labelAlpha * (active && !p.lit ? .5 : 1));
       if (alpha <= 0) return;
@@ -184,9 +180,9 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
       ctx.font = fontSize + 'px -apple-system, "PingFang SC", sans-serif';
       const margin = ctx.measureText(title).width / 2 + 5;
       const x = clamp(p.sx, margin, width - margin);
-      ctx.globalAlpha = alpha * p.alpha * edge;
+      ctx.globalAlpha = alpha * edge;
       ctx.lineWidth = 3;
-      ctx.strokeStyle = '#1d1d1d';
+      ctx.strokeStyle = '#17171a';
       ctx.fillStyle = p === active ? '#fff' : '#c4c4c4';
       // 连续缩放时保留标题及选中节点描边，停手后恢复所有描边。
       if (zoomTimer === null || p === active) ctx.strokeText(title, x, y);
@@ -200,7 +196,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     }
     if (active) label(active);
     ctx.globalAlpha = 1;
-    if (playing || (!held && energy > .001) || labelAlpha !== target || fading) schedule();
+    if ((!held && energy > .001) || labelAlpha !== target || fading) schedule();
   }
 
   function select(id, locate = false) {
@@ -231,6 +227,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
   const unbind = bindGestures(canvas, {
     get layout() { return layout; },
     get scale() { return scale; },
+    selectEdges: events.selectEdges,
     hover(point) {
       if (hot === point) return;
       hot = point;
@@ -257,9 +254,10 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
   if (!fitted) scaleChanged(false);
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
-  events.stats(counts);
+  events.stats({count:layout.nodes.length,links:layout.edges.length});
   return {
     get nodes() { return layout.nodes; },
+    associationCount: id => graph.neighbors[id].length,
     fit, select, snapshot, resize,
     destroy() {
       if (disposed) return;
@@ -272,11 +270,5 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     },
     slider: value => zoom(minZoom * Math.exp(value / 100 * zoomRatio)),
     change: factor => zoom(scale * factor),
-    toggle() {
-      // 从搜索定位或放大视图开始回放时，保证最早出现的点在视野内。
-      if (counts.done) fit();
-      setPlayback(!playing, counts.done ? 0 : elapsed);
-    },
-    finish() { if (!counts.done) setPlayback(false, Infinity); },
   };
 }

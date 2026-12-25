@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { splitText } from '../../src/lib/document-processing/chunker.js';
 import { digest } from '../../src/lib/crypto.js';
 import type { WorldArticle } from '../../src/integrations/search-index/world.js';
 import { buildChunks, indexSpec, inputHash, manifest, restore, splitMaterial, WorldConflict, worldTerms } from '../../src/modules/external-world/material.js';
@@ -44,17 +45,24 @@ describe('world immutable material and derived index',()=>{
       text: '第一段\n\n' + ' '.repeat(4200) + '末',
       ranges: [[0, 0, 5, 501], [0, 5, 2000, 501], [1950, 2000, 3950, 501], [3900, 3950, 4206, 502]],
     },
-  ])('preserves file and world positions for $name', async ({text, ranges}) => {
+  ])('preserves world positions and lossless file cores for $name', async ({text, ranges}) => {
     const file = await planFileContent(text);
     const sources = splitMaterial(17, material(text), 501);
     const world = buildChunks(header, sources, 7, 601);
-    expect(file.chunks).toHaveLength(ranges.length);
+    // The file pipeline uses independently versioned async source spans on test.
+    expect(file.chunks.map(c => text.slice(c.coreStart, c.coreEnd)).join('')).toBe(text);
+    for (const c of file.chunks) {
+      expect(c.content).toBe(text.slice(c.start, c.end));
+      expect(c.contentHash).toBe(digest(c.content));
+    }
+    const chunks = [...splitText(text)];
+    expect(chunks).toHaveLength(ranges.length);
     expect(world).toHaveLength(ranges.length);
     for (const [ordinal, range] of ranges.entries()) {
       const [start, coreStart, end, lastBlock] = range;
       const content = text.slice(start, end);
       const contentHash = digest(content);
-      expect(file.chunks[ordinal]).toEqual({ordinal, start, end, coreStart, coreEnd: end, content, contentHash});
+      expect(chunks[ordinal]).toEqual({ordinal, start, end, coreStart, coreEnd: end, content, contentHash});
       expect(world[ordinal]).toMatchObject({
         id: 601 + ordinal, ordinal, start_utf16: start, end_utf16: end,
         first_block_id: 501, last_block_id: lastBlock,

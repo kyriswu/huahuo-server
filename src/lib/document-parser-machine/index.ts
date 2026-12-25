@@ -37,8 +37,8 @@ export interface MachineObservation {
 }
 /** Use settled only after proving the remote parser has finished or never received the request. */
 export class ParserExecutionError extends Error {
-  constructor(readonly code: string, readonly outcome: 'settled' | 'unknown' = 'unknown') {
-    super(/^[A-Z][A-Z0-9_]{0,95}$/.test(code) ? code : 'DOCUMENT_PARSER_EXECUTION_FAILED');
+  constructor(readonly code: string, readonly outcome: 'settled' | 'unknown' = 'unknown', options?: ErrorOptions) {
+    super(/^[A-Z][A-Z0-9_]{0,95}$/.test(code) ? code : 'DOCUMENT_PARSER_EXECUTION_FAILED', options);
     this.name = 'ParserExecutionError';
   }
 }

@@ -45,9 +45,7 @@ sql <<'SQL'
 SET ROLE huahuo_migrator;
 BEGIN;
 CONTAINER
-  cat migrations/0069_system_tags.sql migrations/0070_collection_config.sql \
-    migrations/0071_merge_collection_config.sql migrations/0072_retire_collection_platforms.sql \
-    migrations/0073_collection_bilibili_platform.sql migrations/0074_external_world.sql
+  cat migrations/0071_system_tags_collection.sql migrations/0079_external_world.sql
   cat <<'CONTAINER'
 INSERT INTO world_sources(source_key,platform,enabled,scan_state) VALUES
   ('topic-a','bilibili',false,'{}'), ('topic-b','bilibili',true,'{"next_page":4}');

@@ -39,7 +39,7 @@ export function registerJevRoutes(app: FastifyInstance, service: JevService, ver
       : await service.evaluate(request.authScope!, input, { signal });
     return success(data, request.id);
   });
-  app.post('/jev/evaluate', { ...route, config: { internalApi: { auth: 'trusted-scope' } } }, handler);
+  app.post('/jev/evaluate', { ...route, config: { internalApi: { auth: 'trusted-scope', chatExecution: true } } }, handler);
   if (verify) app.post('/jev/service/evaluate', {
     ...route, config: { internalApi: { auth: 'workload', authorize: async request => {
       const identity = await verify(request.raw.socket);

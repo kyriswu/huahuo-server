@@ -1,11 +1,12 @@
 import { ackCpuCompute, loadFunAsrComputeConfig, readCallbackOrigin, type FunAsrComputeConfig } from '../integrations/funasr-compute/config.js';
 import type { AppConfig, Env, Role } from './config.js';
+import { loadTianlaiConfig, type TianlaiConfig } from './tianlai.js';
 
 export type FunAsrWorkflowConfig =
   | { role: 'api-server'; callbackSecret: string; taskCredits: number }
   | { role: 'worker'; compute: Exclude<FunAsrComputeConfig, { provider: 'disabled' }>; callbackOrigin: string;
       apiToken: string; callbackWaitMs: number; taskTimeoutMs: number; computeWaitMs: number;
-      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number; maxComputePods?: number };
+      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number; maxComputePods?: number; worldMaxWaitMs?: number; tianlai?: TianlaiConfig };
 
 export const funAsrCallbackBodyLimit = 16 * 1024 * 1024;
 
@@ -51,9 +52,13 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   const acsPoolLimit = env.FUNASR_COMPUTE_MAX_PODS?.trim();
   if (compute.provider === 'acs' && compute.options.cpuImage && !acsPoolLimit) invalid('FUNASR_COMPUTE_MAX_PODS');
   return { role, compute, callbackOrigin, apiToken, uploadTimeoutMs, callbackWaitMs,
+    tianlai: loadTianlaiConfig(env, compute.provider === 'acs' && Boolean(acsPoolLimit)),
     // Leaving it unset keeps older Workers compatible during the rollout.
     ...(compute.provider === 'acs' && acsPoolLimit && {
       maxComputePods: integer('FUNASR_COMPUTE_MAX_PODS', 1, 1, 5),
+    }),
+    ...(env.WORLD_ENABLED==='true' && env.WORLD_REMOTE_ENABLED==='true' && {
+      worldMaxWaitMs: integer('WORLD_ASR_MAX_WAIT_MS',43_200_000,0,2_147_483_647),
     }),
     taskTimeoutMs: integer('FUNASR_TASK_TIMEOUT_MS', 1_800_000, uploadTimeoutMs + callbackWaitMs + 1000, 43_200_000),
     computeWaitMs: compute.provider === 'acs'

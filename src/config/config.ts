@@ -1,5 +1,6 @@
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
-import { defaultTaskConcurrency, queues, type QueueName } from '../modules/tasks/task-policy.js';
+import { defaultTaskConcurrency, queues, type QueueName, DEFAULT_ASSET_GRAPH_CONCURRENCY,
+  MAX_ASSET_GRAPH_CONCURRENCY, DEFAULT_SCHEDULER_INTERVAL_MS, MIN_SCHEDULER_INTERVAL_MS, MAX_SCHEDULER_INTERVAL_MS } from '../modules/tasks/task-policy.js';
 import { loadMetricsConfig, type MetricsConfig } from './metrics.js';
 import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
@@ -14,6 +15,7 @@ import { ackCpuCompute } from '../integrations/funasr-compute/config.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
 import { loadVoiceprintConfig, type VoiceprintConfig } from './voiceprint.js';
 import { loadJevConfig, type JevConfig } from './jev.js';
+import { loadSpeechConfig, type SpeechConfig } from './speech.js';
 import type { Source, ProviderId } from '../integrations/link-resolution/catalog.js';
 import { scopedConfig } from '../modules/runtime-settings/service.js';
 import { CONTENT_ASSET_EMBEDDING_MODEL, CONTENT_ASSET_EMBEDDING_PROFILE, CONTENT_ASSET_EMBEDDING_MAX_BATCH_SIZE, CONTENT_ASSET_RERANK_MODEL } from '../lib/search-index/model-profile.js';
@@ -27,12 +29,14 @@ export interface AppConfig {
   funAsr?: FunAsrWorkflowConfig;
   voiceprint?: VoiceprintConfig;
   jev?: JevConfig;
+  speech?: SpeechConfig;
   runtimeRevision: number;
   uploadHardMaxBytes: number;
   taskPolicy: { maxAttempts:number;retryBaseMs:number;retryMaxMs:number;concurrency:Record<QueueName,number> };
   queuePrefix:string; workerQueues:QueueName[]; taskLeaseMs:number; taskRedeliveryMs:number; schedulerIntervalMs:number; demoTasks:boolean; testTaskDelayMs:number;
   role: Role; host: string; port: number; databaseUrl: string; poolMax: number;
   httpRequestTimeoutMs: number; httpConnectionTimeoutMs: number;
+  appEventsMaxConnections: number;
   httpTrustProxyHops: number;
   ssl: false | { rejectUnauthorized: true; ca?: string };
   statementTimeout: number; redisCacheUrl: string; redisQueueUrl: string;
@@ -70,7 +74,7 @@ export interface AppConfig {
   worldSag2MaxHops?: number;
   manticore?: { url: string; token: string };
   rag: RagConfig;
-  kb: { contentAssetEnabled: boolean; contentAssetCollection: string; documentCollection: string; indexLayout: 'bm25' | 'sparse-v1' };
+  kb: { contentAssetEnabled: boolean; contentAssetCollection: string };
 }
 export interface MilvusConfig {
   address?: string;
@@ -216,18 +220,11 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if (rag.rerankProvider === 'http' && (!rag.rerankBaseUrl || !rag.rerankApiKey)) fail('RAG_RERANK_CONFIG');
   if(rag.embeddingModel!==CONTENT_ASSET_EMBEDDING_MODEL||rag.embeddingProfile!==CONTENT_ASSET_EMBEDDING_PROFILE)fail('RAG_EMBEDDING_PROFILE');
   if(rag.rerankProvider==='http'&&rag.rerankModel!==CONTENT_ASSET_RERANK_MODEL)fail('RAG_RERANK_MODEL');
-  const indexLayout = env.KB_INDEX_LAYOUT?.trim() || 'bm25';
-  if(indexLayout!=='bm25'&&indexLayout!=='sparse-v1')return fail('KB_INDEX_LAYOUT');
   const kb: AppConfig['kb'] = {
-    indexLayout,
     contentAssetEnabled: false,
     contentAssetCollection: env.KB_CONTENT_ASSET_HYBRID_COLLECTION?.trim() || DEFAULT_CONTENT_ASSET_COLLECTION,
-    documentCollection: env.KB_DOCUMENT_KEYWORD_COLLECTION?.trim() || 'huahuo_kb_keyword_chunks',
   };
-  if(kb.contentAssetCollection===kb.documentCollection||![kb.contentAssetCollection,kb.documentCollection].every(v=>/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(v)))fail('KB_COLLECTIONS');
-  const documentIndexName=kb.documentCollection+(indexLayout==='sparse-v1'?'_sparse_v1':'');
-  if(kb.contentAssetCollection===documentIndexName||documentIndexName.length>255)fail('KB_COLLECTIONS');
-  if(indexLayout==='sparse-v1'&&kb.documentCollection.endsWith('_sparse_v1'))fail('KB_COLLECTIONS');
+  if(!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(kb.contentAssetCollection))fail('KB_COLLECTIONS');
   function searchConnection(endpoint?: string, token?: string): AppConfig['manticore'] {
     if (!endpoint && !token) return;
     if (!endpoint || !token || !/^[a-f0-9]{64}$/u.test(token)) return fail('MANTICORE_CONFIG');
@@ -294,7 +291,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
   if (worldRemote && role==='worker' && workerQueues.includes('maintenance')) {
     if (!env.JUSTONE_API_TOKEN?.trim() && !env.TIKHUB_API_TOKEN?.trim()) fail('WORLD_PROVIDER_NOT_CONFIGURED');
-    if (funAsr?.role!=='worker' || (funAsr.compute.provider!=='fixed' && !ackAudio)) fail('WORLD_FUNASR_ENDPOINT');
+    if (funAsr?.role!=='worker') fail('WORLD_FUNASR_ENDPOINT');
+    if (!storageAliyunOss) fail('WORLD_AUDIO_STORAGE_UNAVAILABLE');
   }
   if (documentAck && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId)
     fail('PROCESSING_NODE_DOCUMENT_ACK_POOL_ID');
@@ -305,23 +303,25 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
     assetGraphEnabled: bool('ASSET_GRAPH_ENABLED',false),
     assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
-    assetGraphConcurrency: integer('ASSET_GRAPH_CONCURRENCY',2,1,500),
+    assetGraphConcurrency: integer('ASSET_GRAPH_CONCURRENCY',DEFAULT_ASSET_GRAPH_CONCURRENCY,1,MAX_ASSET_GRAPH_CONCURRENCY),
     assetGraphReviewProvider: graphReviewProvider === 'deepseek' ? 'deepseek' : 'jev',
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
     jev: role === 'api-server' || role === 'worker' ? loadJevConfig(env, {
       allowMissingModel: role==='worker' && worldEnabled && workerQueues.includes('maintenance'),
     }) : undefined,
+    speech: loadSpeechConfig(role, env),
     telemetry: loadTelemetryConfig(env, packageVersion),
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,
     funAsr,
     taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{...defaultTaskConcurrency}},
-    queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',1000,100,10000),
+    queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',DEFAULT_SCHEDULER_INTERVAL_MS,MIN_SCHEDULER_INTERVAL_MS,MAX_SCHEDULER_INTERVAL_MS),
     demoTasks:env.ENABLE_DEMO_TASKS==='true',testTaskDelayMs:integer('TEST_TASK_DELAY_MS',0,0,5000),
     role, host: env.HOST ?? (['worker','scheduler'].includes(role) ? '127.0.0.1' : '0.0.0.0'),
     port: integer('PORT', ['worker','scheduler'].includes(role) ? 3100 : 3000, 1, 65535),
     databaseUrl, poolMax: integer('DATABASE_POOL_MAX', role === 'migrate' ? 1 : 5, 1, 30),
     httpRequestTimeoutMs, httpConnectionTimeoutMs,
+    appEventsMaxConnections: integer('APP_EVENTS_MAX_CONNECTIONS',10000,1,1000000),
     httpTrustProxyHops: integer('HTTP_TRUST_PROXY_HOPS', 0, 0, 2),
     ssl: sslMode === 'verify-full' ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : false,
     statementTimeout: integer('DATABASE_STATEMENT_TIMEOUT_MS', role === 'migrate' ? 30000 : 5000, 100, 60000),

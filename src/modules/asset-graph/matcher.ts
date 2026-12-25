@@ -7,6 +7,8 @@ import { kbImages } from '../../lib/kb-images.js';
 import type { GraphMatch } from './candidates.js';
 
 export type SemanticItem = {text: string; evidence: string; extraEvidence?: string[]};
+export type DisplayPriority = 1 | 2 | 3;
+export type GraphSelection = {assetId: string; displayPriority: DisplayPriority};
 
 export function evidenceSnippets(item: SemanticItem): string[] {
   return [item.evidence, ...(item.extraEvidence ?? [])];
@@ -64,7 +66,8 @@ export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): G
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       if (response.status === 422) throw invalidOutput();
-      throw new GraphAgentRequestError(response.status === 408 || response.status === 429 || response.status >= 500);
+      throw new GraphAgentRequestError(response.status === 408 || response.status === 429 || response.status >= 500,
+        {cause: new Error('Graph agent HTTP ' + response.status)});
     }
     let raw: unknown;
     try { raw = await readJsonResponse(response, 8192); }
@@ -165,7 +168,7 @@ export async function extractSemantics(value: string, generate: Generate, scope:
   return items;
 }
 
-export async function selectCandidates(candidates: readonly GraphMatch[], generate: Generate, scope: Scope, signal: AbortSignal) {
+export async function selectCandidates(candidates: readonly GraphMatch[], generate: Generate, scope: Scope, signal: AbortSignal): Promise<GraphSelection[]> {
   const chosenIds: string[] = [];
   const input: Array<{source: string; excerpt: string}> = [];
   for (const candidate of candidates.slice(0, 8)) {
@@ -177,11 +180,16 @@ export async function selectCandidates(candidates: readonly GraphMatch[], genera
   }
   if (!input.length) return [];
   const result = await generate({step: 'select', candidates: input}, scope, signal);
-  if (!Array.isArray(result.selected)) throw new GraphInvalidSelectionError('invalid_schema');
+  if (!Array.isArray(result.selected) || !Array.isArray(result.displayPriorities))
+    throw new GraphInvalidSelectionError('invalid_schema');
   if (result.selected.length > 5
     || result.selected.some(i => !Number.isInteger(i) || i < 0 || i >= chosenIds.length)
     || new Set(result.selected).size !== result.selected.length) {
     throw new GraphInvalidSelectionError('invalid_indices');
   }
-  return (result.selected as number[]).map(i => chosenIds[i]!);
+  const priorities = result.displayPriorities;
+  if (priorities.length !== result.selected.length || priorities.some(p => p !== 1 && p !== 2 && p !== 3))
+    throw new GraphInvalidSelectionError('invalid_schema');
+  return (result.selected as number[]).map((i, index) => ({assetId: chosenIds[i]!, displayPriority: priorities[index] as DisplayPriority}))
+    .sort((a, b) => b.displayPriority - a.displayPriority || chosenIds.indexOf(a.assetId) - chosenIds.indexOf(b.assetId));
 }

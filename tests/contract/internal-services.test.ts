@@ -6,7 +6,6 @@ import { registerInternalRoutes } from '../../src/http/internal-routes.js';
 import type { JevService } from '../../src/modules/jev/service.js';
 import { registerRagRoutes } from '../../src/modules/rag/routes.js';
 import type { RagQueryService } from '../../src/modules/rag/query-service.js';
-import type { RagIngestionRepository } from '../../src/modules/rag/repository.js';
 import type { IdentityService } from '../../src/modules/identity/service.js';
 import type { DocumentCallbacks } from '../../src/modules/ingestion/document-callbacks.js';
 import type { RuntimeSettings } from '../../src/modules/runtime-settings/service.js';
@@ -24,10 +23,11 @@ async function fixture() {
     jev: { evaluate: vi.fn() } as unknown as JevService,
     digitalTwin: { read: vi.fn(), save: vi.fn() },
     assets: { readForChat: vi.fn(), queryMessageAssets: vi.fn() },
+    templateImages: { resolve: vi.fn() },
     identity: { config: cfg } as IdentityService, callbacks: callback as unknown as DocumentCallbacks,
     ragQuery: service, settings: { enter: async (done: () => void) => done() } as RuntimeSettings,
   });
-  registerRagRoutes(app, {} as RagIngestionRepository, {} as never, service);
+  registerRagRoutes(app, service);
   const headers = { 'x-huahuo-user-id': randomUUID(), 'x-huahuo-session-id': randomUUID(), 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'contract-service-trace' };
   return { app, query, callback, headers };
 }

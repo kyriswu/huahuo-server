@@ -3,10 +3,11 @@ import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
 import { request as requestHttps, type RequestOptions } from 'node:https';
 
 export interface KubernetesRequest {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   path: string;
   body?: unknown;
   signal?: AbortSignal;
+  responseType?: 'text';
 }
 
 export type KubernetesTransport = (request: KubernetesRequest) => Promise<unknown>;
@@ -29,7 +30,7 @@ export interface KubernetesConnection {
 
 const defaultTimeoutMs = 10_000;
 const maxBodyBytes = 4 * 1024 * 1024;
-const allowedMethods = new Set(['GET', 'POST', 'PUT', 'DELETE']);
+const allowedMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 
 function validFilePath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0');
@@ -43,7 +44,7 @@ function send(url: URL, options: RequestOptions, body?: string) {
   });
 }
 
-async function readJson(response: IncomingMessage): Promise<unknown> {
+async function readBody(response: IncomingMessage, text: boolean): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response) {
@@ -52,7 +53,8 @@ async function readJson(response: IncomingMessage): Promise<unknown> {
     if (size > maxBodyBytes) throw new KubernetesApiError();
     chunks.push(bytes);
   }
-  return size === 0 ? undefined : JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+  const body = Buffer.concat(chunks, size).toString('utf8');
+  return text ? body : size === 0 ? undefined : JSON.parse(body);
 }
 
 export function createKubernetesTransport(connection: KubernetesConnection): KubernetesTransport {
@@ -78,7 +80,7 @@ export function createKubernetesTransport(connection: KubernetesConnection): Kub
 
   return async input => {
     try {
-      const { method, path, body, signal: callerSignal } = input;
+      const { method, path, body, signal: callerSignal, responseType } = input;
       if (!allowedMethods.has(method) || typeof path !== 'string' || !path.startsWith('/')
         || path.startsWith('//') || /[\\#\p{Cc}]/u.test(path)) {
         throw new KubernetesApiError();
@@ -90,14 +92,15 @@ export function createKubernetesTransport(connection: KubernetesConnection): Kub
       const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
       signal.throwIfAborted();
 
-      const headers: OutgoingHttpHeaders = { accept: 'application/json' };
+      // Pod log GETs negotiate the API serializer before streaming plain text.
+      const headers: OutgoingHttpHeaders = { accept: responseType === 'text' ? 'application/json, */*' : 'application/json' };
       let json: string | undefined;
       if (body !== undefined) {
         json = JSON.stringify(body);
         if (json === undefined) throw new KubernetesApiError();
         const bytes = Buffer.byteLength(json);
         if (bytes > maxBodyBytes) throw new KubernetesApiError();
-        headers['content-type'] = 'application/json';
+        headers['content-type'] = method === 'PATCH' ? 'application/merge-patch+json' : 'application/json';
         headers['content-length'] = bytes;
       }
 
@@ -127,7 +130,7 @@ export function createKubernetesTransport(connection: KubernetesConnection): Kub
         response.destroy();
         throw new KubernetesApiError(status);
       }
-      return await readJson(response);
+      return await readBody(response, responseType === 'text');
     } catch (error) {
       if (error instanceof KubernetesApiError) throw error;
       throw new KubernetesApiError();

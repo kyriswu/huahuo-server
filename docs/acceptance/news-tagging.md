@@ -4,7 +4,7 @@
 
 ## 首次启用和恢复
 
-1. 按顺序应用 [0078](../../migrations/0078_news_tagging.sql)、[0079](../../migrations/0079_news_tagging_batches.sql) 和 [0080](../../migrations/0080_news_tagging_ready.sql)。迁移只准备结构和权限。旧版日批清单保留供审计，Worker 和 Scheduler 的清单访问权限已收回。若有旧版进程，升级前先停止旧版打标，避免同时使用两套游标逻辑。
+1. 按顺序应用 [0083](../../migrations/0083_news_tagging.sql)、[0084](../../migrations/0084_news_tagging_batches.sql) 和 [0085](../../migrations/0085_news_tagging_ready.sql)。迁移只准备结构和权限。旧版日批清单保留供审计，Worker 和 Scheduler 的清单访问权限已收回。若有旧版进程，升级前先停止旧版打标，避免同时使用两套游标逻辑。
 2. 设置 `WORLD_ENABLED=true` 后，负责 `maintenance` 队列的 Worker 自动启动打标。已经启用外部世界的环境升级后会自动开始处理，配置 Jev 时可能产生模型费用。Compose 通过 `MANTICORE_WORKER_URL` 和 `MANTICORE_WORKER_TOKEN` 提供正文读取配置。缺少 Manticore 时仍按外部世界原有规则拒绝启动。
 3. 第一笔成功的消费事务锁定 `news_tagging_cursor`，将当日北京时间零点写入 `eligible_from`，即使没有就绪文章也会保存。数据库会一次性查询首次采集时间和事件序号，定位从哪里开始读取。已消费过事件的旧游标可向前回看当日早些时候的就绪事件。读取正文和模型调用发生在事务外。
 4. 每次建任务和领取时都检查 `world_ingest_items.first_seen_at >= eligible_from`。首次发现时间决定范围，文章原始发布时间、重复采集时间和转写结束时间均不改变资格。旧版遗留的范围外任务保持原样，不自动领取。
@@ -72,7 +72,9 @@ startNewsTagging(pool, config, log, undefined, tagger);
 5. `tagged` 为有标签，`unmatched` 为正常判断后无匹配，`insufficient` 为材料不足。任务使用 90 秒租约与 75 秒处理时限。普通失败退避 10、20、40、80 秒，第五次失败进入 `failed`。退出中断不计失败。领取使用跳过锁定行的方式，过期令牌无法覆盖新结果。宕机恢复可能再次调用模型，数据库只接受当前持有者的完整结果。
 6. 已撤回或祖先停用时有效关联视图立即隐藏相关行。收到 `withdrawn` 后清除关联和历史分数，禁止恢复。删除仍被文章引用的标签会返回已有的 `SYSTEM_TAG_IN_USE`。打标表不保存原文和用户身份。
 
-## 验证记录
+## 开发分支验证记录
+
+测试分支的正式编号和升级结果见[测试发布候选](external-world.md#2026-12-24-测试发布候选)。
 
 - Node 26.11.0、pnpm 10.15.1。后端编译、全仓类型检查及变更文件 ESLint 通过。153 个文件共 2015 项单元及契约测试通过，包括 [分类及模型适配器测试](../../tests/unit/news-tagging.test.ts)。模型传输使用本地模拟。
 - 独立 PostgreSQL、Redis、Manticore 环境从空库迁移至 0080。外部世界套件 12 个文件共 96 项通过。[打标集成测试](../../tests/integration/world-tagging.test.ts)覆盖从采集入库到正文就绪、切片前打标、首次启用当天补入、过往文章延迟转写排除、游标并发与重放、跨日暂停恢复、旧版任务隔离、随外部世界自动启动、缺少 Jev 时保留待办、暂停采集后处理积压、Jev 返回 503 后延迟重试、模型替换、租约和撤回。检查 public 物理外键数为零并核验索引和角色权限。没有读写开发库或生产库。

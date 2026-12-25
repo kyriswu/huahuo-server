@@ -9,7 +9,7 @@ export type GraphSource = GraphSourceInput & {
 };
 
 export function graphEligibleAssetSql(asset: 'a' | 'neighbor') {
-  return `${asset}.state='active' AND ${asset}.asset_kind<>'file'`;
+  return `${asset}.state='active' AND NOT ${asset}.default_asset_unedited AND ${asset}.asset_kind<>'file'`;
 }
 
 export function acceptsGraphOutline(kind: string) {

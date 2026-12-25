@@ -1,3 +1,4 @@
+import { PublishedTemplates } from './published.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 
@@ -12,14 +13,8 @@ type Edit =
   | { action: 'save' | 'publish'; draftRevision: number; catalog: Catalog }
   | { action: 'restore'; draftRevision: number; version: number };
 
-export async function readPublished(tx: pg.PoolClient, scene: SceneKey) {
-  const { rows: [version] } = await tx.query<{ catalog: Catalog; revision: number; constants: TemplateConstant[] }>(
-    `SELECT p.catalog,p.revision,s.constants FROM ai_template_published p
-     JOIN ai_template_scenes s ON s.scene_key=p.scene_key WHERE p.scene_key=$1`, [scene],
-  );
-  if (!version) throw new DomainError(503, 'AI_TEMPLATE_CATALOG_UNAVAILABLE');
-  return version;
-}
+const publications = new PublishedTemplates();
+export const readPublished = (tx: pg.PoolClient, scene: SceneKey) => publications.read(tx, scene);
 
 export class AiTemplateCatalog {
   constructor(private readonly pool: pg.Pool) {}

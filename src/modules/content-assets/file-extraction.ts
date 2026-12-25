@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
-import { fullDocumentPages, isDocumentImport, nativeDocumentOptions } from './file-formats.js';
-import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
+import { fullDocumentPages, nativeDocumentOptions } from './file-formats.js';
 import { transaction, type Scope } from '../identity/store.js';
 import { DomainError } from '../../lib/domain-error.js';
 import { kbImages } from '../../lib/kb-images.js';
-import { ManagedDocumentExtractor } from '../ingestion/document-extraction.js';
+import { ManagedDocumentExtractor, ManagedExtractionError } from '../ingestion/document-extraction.js';
 import { decodeDocumentReference } from '../ingestion/document-reference.js';
 import { DocumentPreparationError } from '../rag/document-preparation.js';
 import type { StoragePort } from '../storage/port.js';
@@ -24,7 +23,7 @@ import { digest } from '../../lib/crypto.js';
 export interface FileExtractionInput {
   sessionId?: string;
   authMethod?: Scope['authMethod'];
-  source?: 'single-image';
+  source: 'single-image';
   assetId: string;
   rawRevision: string;
   resourceId: string;
@@ -34,7 +33,7 @@ export interface FileExtractionInput {
   mimeType: string;
   sizeBytes?: number;
 }
-interface OriginalFile extends FileExtractionInput { raw: string; driver: string; bucket: string | null; storedSize: string }
+interface OriginalFile extends Omit<FileExtractionInput,'source'> { raw: string; driver: string; bucket: string | null; storedSize: string }
 
 interface ImageNoteInput {
   source: 'image-interpretation';
@@ -95,24 +94,6 @@ export async function fileOriginal(db: Pick<pg.PoolClient,'query'>, userId: stri
   return rows[0];
 }
 
-export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope, original: OriginalFile | undefined,
-  config?: AppConfig): Promise<boolean> {
-  if (!original || /^(?:image|audio|video)\//iu.test(original.mimeType)) return false;
-  if (!isDocumentImport(original.fileName)) return false;
-  const { assetId, rawRevision } = original;
-  const {resourceId,objectKey,objectVersion,fileName,mimeType} = original;
-  const sizeBytes = Number(original.storedSize);
-  const input: FileExtractionInput = {sessionId:scope.sessionId,authMethod:scope.authMethod,assetId,rawRevision,resourceId,objectKey,objectVersion,fileName,mimeType,sizeBytes};
-  const id = randomUUID();
-  await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,scope.userId,JSON.stringify(input)]);
-  await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id,pending_document_node_id)
-    VALUES($1,$2,$3,'extraction','queued',$4,$5,$1,$6)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts(),
-    config && initialDocumentQueue(config,original,sizeBytes)]);
-  await enqueueIntent(tx,id);
-  await event(tx,id);
-  return true;
-}
-
 export class AssetFileExtractionJobs {
   readonly extractor: ManagedDocumentExtractor;
   private readonly imageStorage: StorageService;
@@ -156,14 +137,15 @@ export class AssetFileExtractionJobs {
   }
 
   private async executeShared(a: Attempt,userId:string,input:FileParseTaskInput) {
-    if (!this.config.manticore) throw new Error('FILE_DOCUMENT_STORE_UNAVAILABLE');
+    if (!this.config.manticore) throw new ManagedExtractionError('FILE_DOCUMENT_STORE_UNAVAILABLE',true);
     const {documentId,resourceId,objectVersion,fileName,mimeType,objectKey}=input;
-    const current = async () => (await this.pool.query<FileDocument & {
+    const current = async (db:Pick<pg.PoolClient,'query'>=this.pool) => (await db.query<FileDocument & {
       object_key:string;storage_driver:string;storage_bucket:string|null;
     }>(`SELECT d.*,r.object_key,r.storage_driver,r.storage_bucket
       FROM file_documents d JOIN resources r ON r.user_id=d.user_id AND r.resource_id=d.resource_id AND r.object_version=d.object_version
-      WHERE d.id=$1 AND d.user_id=$2 AND d.task_id=$3 AND r.status='ready' AND r.reference_count>0`,
-      [documentId,userId,a.task.id])).rows[0];
+      WHERE d.id=$1 AND d.user_id=$2 AND d.task_id=$3 AND d.resource_id=$4 AND d.object_version=$5
+        AND r.status='ready' AND r.reference_count>0`,
+      [documentId,userId,a.task.id,resourceId,objectVersion])).rows[0];
     const reference=decodeDocumentReference(a.task.external_reference??null);
     const file=await current();
     if (!file && !reference) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
@@ -202,13 +184,19 @@ export class AssetFileExtractionJobs {
           },
         });
     }
-    if (reference || !isReadyFileDocument(file)) await this.extractor.acknowledgeCompleted(a);
+    if (reference?.phase==='complete') await this.extractor.acknowledgeCompleted(a);
+    if(a.task.cancel_requested_at)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
+    a.diagnosticStage='document_publish';
     return {digest:hash(documentId),bytes:0,apply:async(tx:pg.PoolClient)=>{
+      const document=await current(tx);
+      if(!document)return;
+      if(!isReadyFileDocument(document))throw new ManagedExtractionError('FILE_DOCUMENT_NOT_PUBLISHED',true);
       await this.assets.publishFileDocumentForAssets(tx,{userId,sessionId:'',traceId:a.task.trace_id},documentId);
     }};
   }
 
   async execute(a: Attempt): Promise<{digest:string;bytes:number;apply?:(tx:pg.PoolClient)=>Promise<void>}> {
+    a.diagnosticStage='document_source';
     const {task} = a;
     const userId = task.user_id;
     if (!userId || task.workspace_id || task.input_id !== task.id) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_INPUT_MISSING');
@@ -217,14 +205,18 @@ export class AssetFileExtractionJobs {
     if (!row) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_INPUT_MISSING');
     if (task.kind===fileDocumentParseKind) return this.executeShared(a,userId,JSON.parse(row.body));
     const input: FileExtractionInput | ImageNoteInput = JSON.parse(row.body);
-    if (input.source==='image-interpretation') return this.interpretImages(a,input,userId);
+    if (input.source==='image-interpretation') {
+      a.diagnosticStage='image_interpretation';
+      return this.interpretImages(a,input,userId);
+    }
+    if (input.source!=='single-image') throw new DocumentPreparationError('DOCUMENT_EXTRACTION_INPUT_MISSING');
     const state = decodeDocumentReference(task.external_reference ?? null);
     // The parser receipt and the asset write share a commit. A redelivery only acknowledges that receipt.
     if (state?.phase !== 'complete') {
       // This URI identifies the immutable input for reconciliation. The parser receives the file bytes.
       const source = {url:'urn:uuid:'+input.resourceId,fileName:input.fileName,mimeType:input.mimeType};
       const validate = async () => {
-        const current = await fileOriginal(this.pool,userId,input.assetId,input.rawRevision,input.source==='single-image'?input.resourceId:undefined);
+        const current = await fileOriginal(this.pool,userId,input.assetId,input.rawRevision,input.resourceId);
         if (!current || current.resourceId !== input.resourceId || current.objectVersion !== input.objectVersion)
           throw new DocumentPreparationError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
         const bucket = this.config.storageDriver === 'aliyun-oss' ? this.config.storageAliyunOss?.bucket
@@ -233,20 +225,18 @@ export class AssetFileExtractionJobs {
           throw new DocumentPreparationError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE');
       };
       await this.extractor.parse(a,source,{sourceResourceId:input.resourceId,parseRunId:task.id},{
-        ...(input.source !== 'single-image' && { options: nativeDocumentOptions(input.fileName) }),
         validate,
         sizeBytes: input.sizeBytes,
         open:signal=>signal ? this.storage.read(input.objectKey,undefined,input.objectVersion,signal)
           : this.storage.read(input.objectKey,undefined,input.objectVersion),
-        save:async(tx,text,document)=>{
-          const photo=input.source==='single-image';
-          if (!photo) fullDocumentPages(input.fileName, { metadata: document.metadata });
-          const outcome=await this.assets.saveExtractedFileText(tx,{userId,sessionId:input.sessionId ?? '',authMethod:input.authMethod,traceId:task.trace_id},input,photo?text:replaceContentAssetImages(text,''));
-          if (photo) await tx.query('UPDATE content_jobs SET outcome=$2 WHERE task_id=$1',[task.id,outcome]);
+        save:async(tx,text)=>{
+          const outcome=await this.assets.saveExtractedFileText(tx,{userId,sessionId:input.sessionId ?? '',authMethod:input.authMethod,traceId:task.trace_id},input,text);
+          await tx.query('UPDATE content_jobs SET outcome=$2 WHERE task_id=$1',[task.id,outcome]);
         },
       });
     }
     await this.extractor.acknowledgeCompleted(a);
+    a.diagnosticStage='document_publish';
     return {digest:hash(''),bytes:0};
   }
 }

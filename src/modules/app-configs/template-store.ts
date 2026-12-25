@@ -1,9 +1,10 @@
+import { isHomeModule, type HomeModules } from './home-modules.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
 import type { AliyunOssStorageAdapter } from '../../integrations/object-storage/aliyun-oss.js';
 import { assertAdminSession, type AdminScope } from '../admin/service.js';
-import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
+import { activeSessionSql, assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { isAppConfigKey } from './constraints.js';
 import { groupCount, publishedRandomFields, sampleConfig, type RandomFields } from './random-fields.js';
 import { configFileLimit } from './file-limits.js';
@@ -159,7 +160,8 @@ export class TemplateStore {
     private readonly pool: pg.Pool,
     private readonly oss: AliyunOssStorageAdapter | undefined,
     private readonly base: string,
-    secret?: string
+    secret?: string,
+    private readonly homeModules?: HomeModules
   ) {
     this.uploads = new ConfigUploads(oss, base, secret);
   }
@@ -268,6 +270,7 @@ export class TemplateStore {
       if (input.expectedRevision !== undefined) {
         const revision = await this.bindExisting(tx, key, name, input, input.expectedRevision, definition);
         await audit(tx, scope, 'app_config.bind', key, revision, trace);
+        this.homeModules?.invalidateAfterCommit(tx, key);
         return { revision };
       }
       const row = (
@@ -282,6 +285,7 @@ export class TemplateStore {
       ).rows[0];
       if (!row) conflict();
       await audit(tx, scope, 'app_config.create', key, row.revision, trace);
+      this.homeModules?.invalidateAfterCommit(tx, key);
       return { revision: row.revision as number };
     });
   }
@@ -329,18 +333,24 @@ export class TemplateStore {
 
   async readAuthenticated(scope: Scope, key: string) {
     checkKey(key);
-    const value = await transaction(this.pool, async (tx) => {
+    if (this.homeModules && !scope.chatExecution && isHomeModule(key)) {
+      await assertScope(this.pool, scope);
+      return this.homeModules.read(key, 'authenticated');
+    }
+    if (scope.chatExecution) return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
-      const row = (
-        await tx.query<{ value: JsonValue; random_fields: RandomFields | null }>(
-          "SELECT value,random_fields FROM app_configs WHERE key=$1 AND published AND access_scope='authenticated'",
-          [key]
-        )
-      ).rows[0];
+      const { rows: [row] } = await tx.query<{ value: JsonValue; random_fields: RandomFields | null }>(
+        "SELECT value,random_fields FROM app_configs WHERE key=$1 AND published AND access_scope='authenticated'", [key]);
       if (!row) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
-      return sampleConfig(row.value, row.random_fields);
+      return { [key]: sampleConfig(row.value, row.random_fields) };
     });
-    return { [key]: value };
+    const {rows: [row]} = await this.pool.query<{key: string | null; value: JsonValue; random_fields: RandomFields | null}>(
+      `SELECT c.key,c.value,c.random_fields FROM (${activeSessionSql}) session
+       LEFT JOIN app_configs c ON c.key=$3 AND c.published AND c.access_scope='authenticated'`,
+      [scope.sessionId, scope.userId, key]);
+    if (!row) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
+    if (!row.key) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
+    return { [key]: sampleConfig(row.value, row.random_fields) };
   }
 
   records(scope: AdminScope, key: string, trace: string, update?: RecordUpdate) {
@@ -378,6 +388,7 @@ export class TemplateStore {
         Object.assign(config, await this.replace(tx, scope, key, config, previous, update.rows));
         config.revision++;
         await audit(tx, scope, 'app_config.update', key, config.revision, trace);
+        this.homeModules?.invalidateAfterCommit(tx, key);
       }
       const rows = update?.rows ?? previous;
       if (!update) adaptRandomInputs(definition, rows);

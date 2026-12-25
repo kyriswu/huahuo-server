@@ -5,7 +5,7 @@
 - PDF、DOCX、XLSX、PPTX、TXT、MD、CSV、HTML、HTM 由同一[格式数组](../../src/modules/content-assets/file-formats.ts)选择文档解析流程。原件保存在对象存储。轻量文本及符合条件的 PDF 由 Worker 就地解析，其余文件使用已有异步解析节点。
 - 同一账号、资源 ID 和对象版本对应 PostgreSQL 中唯一的 `file_documents` 记录以及一个 `file-document.parse` 任务。文件资产导入和聊天附件准备都登记该记录。已就绪的解析直接复用；新文件返回处理中，解析与写入完成后发布。资产原件替换或单独编辑产生新的不可变文档版本。
 - PostgreSQL 的文件元数据保存内容哈希、字数、分片数、页数以及一个 Markdown 概览字段，其中包含整体摘要和章节标题、摘要、原文起止位置。摘要沿用 Markdown 结构并提取章节开头、中间和结尾的代表性句子。资产正文和聊天附件仅存文档引用，解析回调中的正文在结果确认后释放。
-- Manticore 保存每个文档的正文分片，按章节边界、段落和句子切分，每片最多 2,000 个 Unicode 码点，最多重叠 50 个码点。分片包含 UTF-16 原文范围 `[startOffset,endOffset)`，及用于无重复恢复全文的核心范围。所有文档均通过连续分片的核心范围恢复全文，重叠区只读取一次。完整正文读取后核对原文长度和 SHA-256。
+- Manticore 保存每个文档的正文分片，按章节范围使用同一 LangChain.js 递归切片器，每片最多 2,000 个 Unicode 码点，最多重叠 50 个码点。分片包含 UTF-16 原文范围 `[startOffset,endOffset)`，及用于无重复恢复全文的核心范围。所有文档均通过连续分片的核心范围恢复全文，重叠区只读取一次。完整正文读取后核对原文长度和 SHA-256。关键词查询支持同一分片内任意位置的多词组合。
 - 解析结果先写入 Manticore 并核对写入回执，再更新 PostgreSQL 中的发布状态。任务失败可沿用原有任务重试机制。源文件和资产、消息引用都解除后，Worker 清理无引用文档及分片。
 
 ## Agent 读取接口
@@ -32,7 +32,7 @@ Agent `readChatMaterials` 逐次选择摘要、范围、全文或关键词，正
 
 文件资产的关键词查找走 Manticore，使用中文单字索引及短语匹配。授权条件由 PostgreSQL 核实账号、资产当前正文引用、有效状态和筛选范围。直接从首页的 `GET /api/v1/content-assets?keyword=...` 可查文件全文的关键词，保留标题、标签、文件名匹配及既有分页顺序。列表预览从摘要生成，详情和原文分栏可按现有响应契约读取正文。
 
-`POST /api/v1/content-assets/search` 按资产返回，`POST /api/v1/kb/content-assets/query` 和资产来源的 `/api/v1/rag/query` 返回正文片段。只查文件时使用 `keyword`，显式 `dense` 仅查非文件资产。其它资产继续使用 Milvus `hybrid` 索引，文件与其它资产混搜时各引擎的排名用 RRF 合并。单独的 `/api/v1/rag/ingestions` 与文本资料导入仍是工作区资料入口。
+`POST /api/v1/content-assets/search` 按资产返回，`POST /api/v1/kb/content-assets/query` 和资产来源的 `/api/v1/rag/query` 返回正文片段。只查文件时使用 `keyword`，显式 `dense` 仅查非文件资产。其它资产继续使用 Milvus `hybrid` 索引，文件与其它资产混搜时各引擎的排名用 RRF 合并。独立资料导入及其查询接口已退役，文件统一经资产和聊天附件入口关联共享文档。
 
 ## 测试环境接入
 
@@ -45,7 +45,7 @@ Agent `readChatMaterials` 逐次选择摘要、范围、全文或关键词，正
    ```
 
    Worker 账户使用同样的分片表权限。将账户创建时返回的 Bearer 令牌分别存入 `huahuo-api-env`、`huahuo-worker-env` 的 `MANTICORE_TOKEN`。两角色的 `MANTICORE_URL=http://huahuo-manticore.ns-applications.svc.cluster.local:9308`。生产环境使用其独立地址和独立业务账户。集群内网络策略开放 API、Worker 及其发布验证 Job。
-3. 先发布兼容既有接口的 Agent，再完成 PostgreSQL 0065 和 API、Worker、Scheduler、Admin 的维护发布。测试用新上传文档验证，不执行历史正文迁移。未配置 Manticore 的部署保留既有读取和索引配置。
+3. 先发布兼容既有接口的 Agent，再完成 PostgreSQL 0065 和 API、Worker、Scheduler、Admin 的维护发布。测试用新上传文档验证，不执行历史正文迁移。文件解析要求部署可用的 Manticore 连接，缺少配置时返回服务不可用。
 4. 使用合成文档验证 Agent 附件准备、同一原件保存为资产、摘要和章节范围、长文续读、关键词检索、消息引用及账号隔离。
 
 ## 本地验证

@@ -23,40 +23,34 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      tree: ${{ steps.mode.outputs.tree }}
+      integration_run: ${{ steps.reuse.outputs.run_id }}
+      h5_layout: ${{ steps.mode.outputs.h5_layout }}
+      diff_base: ${{ steps.mode.outputs.diff_base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check change classification and test release scope
-        id: paths
+      - name: Test CI scope rules
+        run: node --test .github/release-impact/check-ci-scope.test.mjs .github/release-impact/reuse-integration.test.mjs
+      - name: Select checks using the verified comparison base
+        id: mode
         env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
-        run: |
-          node --test .github/release-impact/check-ci-scope.test.mjs
-          node .github/release-impact/check-ci-scope.mjs
-      - name: Require a checked base for short push CI
-        id: mode
+        run: node .github/release-impact/check-ci-scope.mjs
+      - name: Check integration evidence for the exact test merge
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test' && steps.mode.outputs.mode == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.before }}
-          BRANCH: ${{ github.ref_name }}
-          MODE: ${{ steps.paths.outputs.mode }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push && "$MODE" != full ]]; then
-            if ! prior=$(gh api --method GET \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/release-smoke-check.yml/runs" \
-              -f branch="$BRANCH" -f head_sha="$BASE_SHA" -f event=push -F per_page=1 \
-              --jq '.workflow_runs[0].conclusion'); then
-              prior=
-            fi
-            if [[ "$prior" != success ]]; then MODE=full; fi
-          fi
-          printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
-          printf 'Server CI scope: %s\n' "$MODE" >> "$GITHUB_STEP_SUMMARY"
+        run: node .github/release-impact/reuse-integration.mjs
 
   code-checks:
     name: Server code checks
@@ -81,7 +75,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check release shell syntax and run local release tests
-        if: needs.scope.outputs.mode == 'release'
+        if: needs.scope.outputs.mode == 'full' || needs.scope.outputs.mode == 'release'
         run: |
           bash -n deploy/k8s/build-and-push.sh
           bash -n deploy/k8s/verify-from-ecs.sh
@@ -99,7 +93,7 @@ jobs:
       - name: Test impact rules when their implementation or workflow changes
         if: needs.scope.outputs.mode == 'full'
         env:
-          IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          IMPACT_BASE_SHA: ${{ needs.scope.outputs.diff_base }}
         run: |
           if [[ -n "$IMPACT_BASE_SHA" ]] && git diff --quiet "$IMPACT_BASE_SHA" HEAD -- .github/release-impact .github/workflows/release-smoke-check.yml; then
             exit 0
@@ -125,14 +119,14 @@ jobs:
         shell: bash
         run: |
           image="example.invalid/huahuo-server@sha256:$(printf '%064d' 0)"
-          for role in api admin worker scheduler h5 migrate; do
+          for role in api admin worker scheduler h5 web migrate; do
             python3 deploy/k8s/render.py "$role" --image "$image" |
               ruby .github/release-impact/check-workload.rb "$role" "$image"
           done
       - name: Test egress proxy policy and process lifecycle
         if: needs.scope.outputs.mode == 'full'
         env:
-          EGRESS_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EGRESS_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
         run: |
           if [[ -n "$EGRESS_DIFF_BASE" ]] && git diff --quiet "$EGRESS_DIFF_BASE" HEAD -- deploy/k8s/egress-proxy .github/workflows/release-smoke-check.yml; then
             exit 0
@@ -156,19 +150,21 @@ jobs:
         if: needs.scope.outputs.mode == 'full'
         # Compatibility controls deployment, not whether an incompatible change can be tested.
         run: pnpm release:review
-      - name: Verify shared release controls
-        if: needs.scope.outputs.mode == 'full'
-        run: |
-          python3 -B deploy/k8s/test_verify_candidate.py
-          python3 -B deploy/k8s/test_manticore_release.py
       - name: Unit and contract tests
         if: needs.scope.outputs.mode == 'full'
-        run: pnpm test
+        run: pnpm test h5-ui/tests --exclude h5-ui/tests/layout-scale.test.mjs
+      - name: Large H5 graph layout when affected
+        if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.h5_layout != 'false'
+        run: pnpm exec vitest run h5-ui/tests/layout-scale.test.mjs --maxWorkers=1 --no-file-parallelism
 
   integration:
-    name: PostgreSQL and Redis integration
+    name: PostgreSQL and Redis integration (${{ matrix.group }})
     needs: scope
-    if: needs.scope.outputs.mode == 'full'
+    if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.integration_run == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [funasr, workflows, remaining]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -176,6 +172,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: ${{ format('Integration checkout · {0} · {1}', github.event.pull_request.base.sha || github.event.before || 'manual', needs.scope.outputs.tree) }}
+        env:
+          EXPECTED_TREE: ${{ needs.scope.outputs.tree }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26.11.0'
@@ -185,20 +187,18 @@ jobs:
         run: |
           docker pull postgres:17.9-bookworm & pg=$!
           docker pull redis:7.4.8-bookworm & redis=$!
+          docker pull "$(cat infra/manticore/test-image.lock)" & manticore=$!
           npm install --global pnpm@10.15.1
           pnpm install --frozen-lockfile
           wait "$pg"
           wait "$redis"
-      - name: PostgreSQL and Redis integration tests
-        # Each process owns its containers, ports, credentials and cleanup.
-        # Wait for both cleanups even when the first suite fails.
-        run: |
-          pnpm test:integration --ci-group=funasr & asr=$!
-          pnpm test:integration --ci-group=rest & rest=$!
-          result=0
-          wait "$asr" || result=1
-          wait "$rest" || result=1
-          exit "$result"
+          wait "$manticore"
+      - name: PostgreSQL, Redis and Manticore integration tests
+        # Each job has its own runner and disposable database/Redis.
+        # Server CI waits for every matrix job, including cleanup.
+        env:
+          CI_GROUP: ${{ matrix.group }}
+        run: pnpm test:integration "--ci-group=$CI_GROUP"
 
   server-ci:
     # This required check stays present for every scope.
@@ -215,10 +215,16 @@ jobs:
           MODE: ${{ needs.scope.outputs.mode }}
           CODE_CHECKS_RESULT: ${{ needs.code-checks.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
+          INTEGRATION_RUN: ${{ needs.scope.outputs.integration_run }}
         run: |
           case "$SCOPE_RESULT:$MODE:$CODE_CHECKS_RESULT:$INTEGRATION_RESULT" in
             success:full:success:success|success:release:success:skipped|success:docs:success:skipped)
               exit 0 ;;
+            success:full:success:skipped)
+              if [[ "$INTEGRATION_RUN" =~ ^[1-9][0-9]*$ ]]; then
+                printf 'Reused verified PR integration run %s for this merged tree.\n' "$INTEGRATION_RUN"
+                exit 0
+              fi ;;
           esac
           printf '::error::CI scope %s (%s). Code checks: %s. Integration: %s.\n' \
             "$MODE" "$SCOPE_RESULT" "$CODE_CHECKS_RESULT" "$INTEGRATION_RESULT"

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { worldObjectKey } from '../external-world/ledger.js';
+import { mayFetchWorldDetail } from '../external-world/discovery.js';
 import { currentRuntimeConfig } from '../runtime-settings/service.js';
 import type pg from 'pg';
 import type { FunAsrEvent } from '../../integrations/funasr/client.js';
@@ -17,15 +19,16 @@ import { enqueueVoiceprintMatch } from '../voiceprint/match-jobs.js';
 import { hasVoiceprintCandidates } from '../voiceprint/model.js';
 
 export type ChatMediaKind = 'audio' | 'video';
-type JobSource = { link_task_id: null; chat_media_kind: null; asset_id: string; raw_revision_id: string }
-  | { link_task_id: string; chat_media_kind: null; asset_id: null; raw_revision_id: null }
-  | { link_task_id: null; chat_media_kind: ChatMediaKind; asset_id: null; raw_revision_id: null };
+type JobSource = { world_article_id?: null; link_task_id: null; chat_media_kind: null; asset_id: string; raw_revision_id: string }
+  | { world_article_id?: null; link_task_id: string; chat_media_kind: null; asset_id: null; raw_revision_id: null }
+  | { world_article_id?: null; link_task_id: null; chat_media_kind: ChatMediaKind; asset_id: null; raw_revision_id: null }
+  | { world_article_id: string; link_task_id: null; chat_media_kind: null; asset_id: null; raw_revision_id: null };
 export type FunAsrJob = JobSource & {
   task_id: string; submission_id: string; resource_id: string;
   allocation_id: string | null; ack_pool_key: string | null; base_url: string | null; remote_task_id: string | null;
   callback_url: string | null; gpu_recovered_at: Date | null;
   gpu_waiting_at: Date | null; gpu_enqueued_at: Date | null;
-  deadline_at: Date | null; upload_attempts: number; poll_attempts: number;
+  deadline_at: Date | null; upload_attempts: number; prior_upload_attempts: number; poll_attempts: number;
   event_id: string | null; event_hash: string | null;
   error_code: string | null; delivery: 'callback' | 'poll' | null; asset_applied: boolean; finished_at: Date | null;
   chat_audio_version: string | null; chat_audio_ready_at: Date | null;
@@ -148,13 +151,13 @@ export class FunAsrStore {
   }
 
   async forTask(tx: pg.PoolClient, id: string) {
-    const job = (await tx.query<FunAsrJob & { has_transcript: boolean; poll_wait_ms: number; database_now: Date }>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
-      chat_media_kind,chat_audio_version,chat_audio_ready_at,
+    const job = (await tx.query<FunAsrJob & { has_transcript: boolean; poll_wait_ms: number; database_now: Date; gpu_accepted_at: Date | null }>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
+      world_article_id,chat_media_kind,chat_audio_version,chat_audio_ready_at,
       allocation_id,ack_pool_key,base_url,remote_task_id,callback_url,gpu_recovered_at,gpu_waiting_at,gpu_enqueued_at,
-      deadline_at,clock_timestamp() AS database_now,
+      deadline_at,gpu_accepted_at,clock_timestamp() AS database_now,
       greatest(0,extract(epoch FROM poll_at-clock_timestamp())*1000)::int AS poll_wait_ms,
-      upload_attempts,poll_attempts,event_id,event_hash,
-      (transcript IS NOT NULL OR (chat_media_kind IS NOT NULL AND EXISTS (
+      upload_attempts,prior_upload_attempts,poll_attempts,event_id,event_hash,
+      (transcript IS NOT NULL OR (world_article_id IS NOT NULL AND error_code IS NOT DISTINCT FROM 'FUNASR_NO_SPEECH') OR (chat_media_kind IS NOT NULL AND EXISTS (
         SELECT 1 FROM chat_attachment_contents c WHERE c.task_id=funasr_jobs.task_id AND c.content_text IS NOT NULL
       ))) AS has_transcript,
       error_code,delivery,asset_applied,finished_at
@@ -164,6 +167,7 @@ export class FunAsrStore {
   }
 
   async isCurrent(tx: pg.PoolClient, userId: string, job: FunAsrJob) {
+    if (job.world_article_id) return mayFetchWorldDetail(tx,Number(job.world_article_id));
     if (job.asset_id !== null) return this.assets.isAudioTranscriptionCurrent(tx,userId,assetInput(job));
     if (job.chat_media_kind !== null) {
       const active = await tx.query(`SELECT 1 FROM chat_attachment_contents c
@@ -182,6 +186,15 @@ export class FunAsrStore {
   }
 
   async audioSource(tx: pg.PoolClient, user: string, job: FunAsrJob, driver: string, bucket: string | undefined, estimate = false) {
+    if (job.world_article_id) {
+      if (driver!=='aliyun-oss' || !bucket) return;
+      const {rows:[source]} = await tx.query<{object_version:string;size_bytes:string}>(`
+        SELECT object_version,size_bytes FROM world_asr_parts
+        WHERE article_id=$1 AND task_id=$2 AND object_id=$3 AND bucket=$4 AND ready_at IS NOT NULL`,
+      [job.world_article_id,job.task_id,job.resource_id,bucket]);
+      return source && {...source,object_key:worldObjectKey(job.resource_id),file_name:'audio.wav',
+        mime_type:'audio/wav',generated_pcm:true};
+    }
     if (job.chat_media_kind === 'video') {
       return (await tx.query<AudioResource>(`SELECT task_id::text AS object_key,chat_audio_version AS object_version,
         chat_audio_bytes AS size_bytes,'audio/wav' AS mime_type,'audio.wav' AS file_name,true AS generated_pcm
@@ -205,7 +218,7 @@ export class FunAsrStore {
   }
 
   async voiceprintInput(tx: pg.PoolClient, userId: string, job: FunAsrJob) {
-    if (job.chat_media_kind !== null) return null;
+    if (job.world_article_id || job.chat_media_kind !== null) return null;
     if (job.link_task_id !== null) {
       // Link audio can outlive ASR. A succeeded import must still belong to an active asset.
       const parent = await tx.query(`
@@ -235,7 +248,7 @@ export class FunAsrStore {
   }
 
   async associateSpeakers(tx: pg.PoolClient, userId: string, job: FunAsrJob, matches: readonly NamedSpeakerLink[]) {
-    if (!matches.length || job.chat_media_kind !== null) return;
+    if (!matches.length || typeof job.world_article_id==='string' || job.chat_media_kind !== null) return;
     if (job.link_task_id !== null) {
       await tx.query(`UPDATE funasr_jobs SET speaker_links=coalesce(speaker_links,'[]'::jsonb)||$3::jsonb
         WHERE task_id=$1 AND event_id=$2 AND EXISTS (
@@ -355,6 +368,14 @@ export class FunAsrStore {
       const rounded = Math.round((seconds ?? NaN) * 1000);
       return Number.isSafeInteger(rounded) && rounded >= 0 ? rounded : null;
     };
+    if (typeof job.world_article_id==='string') {
+      // Retain only article text. A successful silent part is a valid receipt.
+      await tx.query(`UPDATE funasr_jobs SET remote_task_id=$2,event_id=$3,event_hash=$4,delivery=$5,
+        error_code=$6,transcript=$7,receipt_audio_ms=$8,receipt_processing_ms=$9 WHERE task_id=$1`,
+      [job.task_id,receipt.taskId,receipt.eventId,digest,delivery,error,transcript ? {text:transcript.text} : null,
+        milliseconds(receipt.result?.durationSeconds),milliseconds(receipt.result?.processingSeconds)]);
+      return true;
+    }
     const cancelled = Boolean(task.cancel_requested_at);
     if (job.chat_media_kind !== null) {
       const applied = !cancelled && await this.isCurrent(tx, task.user_id!, job);

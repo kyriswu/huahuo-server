@@ -144,6 +144,11 @@ function planFingerprint(options: AcsFunAsrOptions, plan: BatchPlan): string {
     // Keep the fingerprint of allocations created with the original host size and QoS.
     if (cpu !== defaultAcsGpuHostResources.cpu || memoryGiB !== defaultAcsGpuHostResources.memoryGiB) identity.push(cpu, memoryGiB);
     if (candidate.qos === 'best-effort') identity.push('qos', candidate.qos);
+    if (candidate.inference) {
+      const { workers, cpuThreads, nanoBatchSize } = candidate.inference;
+      identity.push('inference', workers, cpuThreads);
+      if (nanoBatchSize !== undefined) identity.push('nanoBatchSize', nanoBatchSize);
+    }
     return identity;
   });
   const configuration = [options.namespace, options.image, options.apiSecretName,
@@ -202,7 +207,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     }
   }
 
-  async start(id: string, signal?: AbortSignal, options?: { preferDefault?: boolean }): Promise<void> {
+  async start(id: string, signal?: AbortSignal, options?: { preferDefault?: boolean; gpuOnly?: boolean }): Promise<void> {
     const name = allocationName(id);
     signal?.throwIfAborted();
     const previous = await this.getAllocation(name, signal);
@@ -211,10 +216,11 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const startupDeadline = Date.now() + this.options.startupTimeoutSeconds * 1000;
     // A replacement can start at the existing default batch. Keep the original
     // fingerprint and persist the offset before creating any candidate Jobs.
+    const plan = options?.gpuOnly ? this.options : this.plan;
     const batchOffset = options?.preferDefault
-      ? Math.max(0, this.plan.candidates.findIndex(candidate => 'cpuImage' in candidate || candidate.qos !== 'best-effort')) : 0;
-    const data = { fingerprint: this.fingerprint, attempt, startupDeadline: String(startupDeadline),
-      phase: 'submitting', submissionComplete: 'false', candidateCount: String(this.plan.candidates.length),
+      ? Math.max(0, plan.candidates.findIndex(candidate => 'cpuImage' in candidate || candidate.qos !== 'best-effort')) : 0;
+    const data = { fingerprint: options?.gpuOnly ? planFingerprint(this.options,plan) : this.fingerprint, attempt, startupDeadline: String(startupDeadline),
+      phase: 'submitting', submissionComplete: 'false', candidateCount: String(plan.candidates.length),
       batchOffset: String(batchOffset), jobUids: '[]' };
     let claimed: Allocation;
     try {
@@ -402,8 +408,15 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       { name: 'DEVICE', value: gpu ? 'cuda:0' : 'cpu' },
       { name: 'API_TOKEN', valueFrom: { secretKeyRef: { name: apiSecretName, key: 'API_TOKEN' } } },
     ];
-    if (gpu && gpuWorkerLimit !== undefined) {
-      env.push({ name: 'GPU_WORKERS', value: String(gpuWorkerLimit) });
+    if (gpu) {
+      const workers = gpu.inference?.workers ?? gpuWorkerLimit;
+      if (workers !== undefined) env.push({ name: 'GPU_WORKERS', value: String(workers) });
+      if (gpu.inference) {
+        env.push({ name: 'CPU_THREADS', value: String(gpu.inference.cpuThreads) });
+        if (gpu.inference.nanoBatchSize !== undefined) {
+          env.push({ name: 'GPU_NANO_BATCH_SIZE', value: String(gpu.inference.nanoBatchSize) });
+        }
+      }
     }
     if (callbackOrigin) {
       env.push(
@@ -580,9 +593,14 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const latest = await this.getAllocation(record.name, signal);
     if (!latest) return { state: 'missing' };
     if (latest.phase !== 'selected' || latest.uid !== record.uid || latest.podUid !== winner.uid) return { state: 'starting' };
-    return { state: 'ready', baseUrl: url, ...(typeof capacity === 'number' && {
-      slots: capacity, ...(job.expiresAt && { expiresAt: job.expiresAt }), bestEffort: job.bestEffort ?? false,
-    }), ...(job.device === 'cpu' && { device: job.device }), ...(winner.startup && { startup: winner.startup }) };
+    // The persisted plan and owned Job ordinal identify the winning hardware
+    // across Worker restarts, even if a legacy batch was used.
+    const candidate = this.batchPlan(record).candidates[Number(job.name.slice(record.name.length + 1))];
+    return { state: 'ready', baseUrl: url,
+      ...(candidate && 'model' in candidate && candidate.inference && { candidate }),
+      ...(typeof capacity === 'number' && {
+        slots: capacity, ...(job.expiresAt && { expiresAt: job.expiresAt }), bestEffort: job.bestEffort ?? false,
+      }), ...(job.device === 'cpu' && { device: job.device }), ...(winner.startup && { startup: winner.startup }) };
   }
 
   private async clearJobs(current: Snapshot, keep?: string): Promise<void> {

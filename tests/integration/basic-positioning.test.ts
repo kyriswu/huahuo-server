@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { migrate } from '../../src/db/migrate.js';
 import { BasicPositioning } from '../../src/modules/basic-positioning/service.js';
 import type { Snapshot } from '../../src/modules/basic-positioning/questionnaire.js';
@@ -25,6 +26,7 @@ let workers: ReturnType<typeof createTaskWorkers>;
 let workerPool: ReturnType<typeof poolFor>;
 let apiPool: ReturnType<typeof poolFor>;
 let publisher: QueuePublisher;
+let schedulerPool: ReturnType<typeof poolFor>;
 const calls: { prompt: string; stream: boolean; input: Snapshot; session?: string }[] = [];
 const reportText = [
   '## 你的基础资料', '- 产品或服务：室内设计、旧房改造', '## 建议的目标受众', '装修业主',
@@ -33,11 +35,13 @@ const reportText = [
 ].join('\n');
 let responseText = reportText;
 let responseStatus = 200;
+let afterAgentDispatch:(()=>Promise<void>)|undefined;
 const agent = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk);
   const { prompt, stream, text } = JSON.parse(Buffer.concat(chunks).toString());
   calls.push({ prompt, stream, input: JSON.parse(text), session: String(req.headers['x-huahuo-session-id']) });
+  await afterAgentDispatch?.();
   res.writeHead(responseStatus, { 'content-type': 'application/json' }).end(JSON.stringify({ text: responseText }));
 });
 
@@ -55,7 +59,9 @@ beforeAll(async () => {
   const worker = loadTestConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
   workerPool = poolFor(worker);
   workers = createTaskWorkers(workerPool, worker);
-  publisher = new QueuePublisher(loadTestConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
+  const schedulerConfig=loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
+  publisher=new QueuePublisher(schedulerConfig);
+  schedulerPool=poolFor(schedulerConfig);
   await vi.waitFor(() => expect(workers.healthy()).toBe(true));
 }, 20000);
 
@@ -63,7 +69,7 @@ afterAll(async () => {
   await workers?.close();
   agent.closeAllConnections();
   agent.close();
-  await Promise.all([api?.close(), apiPool?.end(), workerPool?.end(), publisher?.close(), root.end()]);
+  await Promise.all([api?.close(), apiPool?.end(), workerPool?.end(), schedulerPool?.end(), publisher?.close(), root.end()]);
 });
 
 async function account(userId?: string) {
@@ -217,7 +223,7 @@ it('freezes complete submissions, deduplicates by key and promotes only the newe
   }
 }, 25000);
 
-it('submits the seven-question branch and renews an expired session without losing its frozen answers', async () => {
+it('finishes the frozen seven-question analysis after logout and exposes it on another device', async () => {
   const user = await account(), device = await account(user.scope.userId);
   const answers = ['新手','家居','设计','家装','设计书籍','设计实习','室内设计'];
   await publish(4);
@@ -227,16 +233,14 @@ it('submits the seven-question branch and renews an expired session without losi
       answers: expected.no_business.map(({ id }, i) => ({ questionId: id, answer: answers[i] })) })).json().data.taskId;
     const url = '/api/v1/tasks/' + task;
     await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [user.scope.sessionId]);
-    await deliver(task, 'failed');
-    expect(calls).toHaveLength(count);
-    expect((await device.get(url)).json().data.task.error).toMatchObject({ code: 'AUTH_SESSION_EXPIRED', retryable: true });
-    expect((await device.write(url + '/retry', {})).statusCode).toBe(200);
+    expect((await user.get(url)).statusCode).toBe(401);
     responseText = reportText;
     await deliver(task, 'succeeded');
     const call = calls.at(-1)!;
     expect(call.input.businessMode).toBe('no_business');
     expect(call.input.answers.map(a => a.answer)).toEqual(answers);
-    expect(call.session).toBe(device.scope.sessionId);
+    expect(calls).toHaveLength(count+1);
+    expect(call.session).toBe(user.scope.sessionId);
     expect((await device.get()).json().data.report).toMatchObject({
       markdown: reportText, facts: { intendedAudiences: [{ value: '新手', sourceAnswerIds: ['a1'] }],
         educationMajor: { value: '室内设计', sourceAnswerIds: ['a7'] } },
@@ -246,6 +250,28 @@ it('submits the seven-question branch and renews an expired session without losi
     responseText = reportText;
   }
 }, 15000);
+
+it('hides runtime retry after an uncertain positioning dispatch loses its last lease',async()=>{
+  await publish(7);
+  const user=await account(),response=await submit(user),id=response.json().data.taskId,count=calls.length;
+  const path='/api/v1/tasks/'+id;
+  await root.query('UPDATE tasks SET max_attempts=1 WHERE id=$1',[id]);
+  afterAgentDispatch=async()=>{
+    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '2 seconds' WHERE id=$1",[id]);
+    expect((await createTaskScheduler(schedulerPool,{publish:async()=>{}}).recover()).failures).toEqual([]);
+  };
+  try {
+    await deliver(id,'failed');
+    expect((await root.query('SELECT provider_started_at,completed_at FROM basic_positioning_analyses WHERE task_id=$1',[id])).rows[0])
+      .toMatchObject({provider_started_at:expect.any(Date),completed_at:null});
+    expect((await user.get(path)).json().data.retryActions).toMatchObject([{action:'runtime',allowed:false}]);
+    expect((await user.write(path+'/retry',{})).statusCode).toBe(409);
+    expect(calls).toHaveLength(count+1);
+  } finally {
+    afterAgentDispatch=undefined;
+    await root.query("UPDATE ai_template_scenes SET published_revision=1 WHERE scene_key='basic_positioning'");
+  }
+});
 
 it('stores the original Markdown and reads the same report across sessions without a second generation', async () => {
   const user = await account(), otherDevice = await account(user.scope.userId);

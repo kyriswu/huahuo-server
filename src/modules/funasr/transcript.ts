@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { AssetReadCache } from '../content-assets/asset-read-cache.js';
 import type { ContentAssetService } from '../content-assets/service.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { idempotent } from '../../lib/idempotency.js';
@@ -6,7 +7,7 @@ import { advanceContentAssetMetadataRevision } from '../content-assets/content-c
 import { originalAudioResource } from '../content-assets/original-audio.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { audioSpeakerNumbers, editAudioTranscript, findAudioTranscript, persistAudioTranscript,
-  readAudioTranscript, readAudioTranscriptText, readLegacyAudioTranscript } from './transcript-data.js';
+  readAudioTranscript, readAudioTranscriptText, readLegacyAudioTranscript, isAudioTranscriptText } from './transcript-data.js';
 
 interface Asset {
   title: string;
@@ -24,7 +25,7 @@ export type SpeakerNameEdit = { speakerName: string } & (
 );
 
 export class FunAsrTranscripts {
-  constructor(private readonly pool: pg.Pool, private readonly secret: string, private readonly assets: ContentAssetService) {}
+  constructor(private readonly pool: pg.Pool, private readonly secret: string, private readonly assets: ContentAssetService, private readonly cache?: AssetReadCache) {}
 
   private async readAsset(tx: pg.PoolClient, scope: Scope, id: string, edit = false) {
     await assertScope(tx, scope);
@@ -41,6 +42,7 @@ export class FunAsrTranscripts {
   }
 
   async read(scope: Scope, id: string) {
+    const cached = await this.cache?.prepare(scope, 'transcript-text', id, isAudioTranscriptText);
     return transaction(this.pool, async tx => {
       const { asset, resourceId, ref } = await this.readAsset(tx, scope, id);
       const header = {
@@ -50,7 +52,8 @@ export class FunAsrTranscripts {
       };
       if (!ref) return { ...header, durationMs: null, language: null, text: null, contentRevision: null };
 
-      const { text, contentRevision, durationSeconds, language } = await readAudioTranscriptText(tx, ref);
+      const { text, contentRevision, durationSeconds, language } = cached
+        ? await cached(tx, ref.cacheStamp, () => readAudioTranscriptText(tx, ref)) : await readAudioTranscriptText(tx, ref);
       return {
         ...header, text, contentRevision, durationMs: Math.round(durationSeconds * 1000), language,
       };
@@ -58,10 +61,12 @@ export class FunAsrTranscripts {
   }
 
   async fullText(scope: Scope, id: string) {
+    const cached = await this.cache?.prepare(scope, 'transcript-text', id, isAudioTranscriptText);
     return transaction(this.pool, async tx => {
       const { ref } = await this.readAsset(tx, scope, id);
       if (!ref) throw new DomainError(404, 'TRANSCRIPT_NOT_FOUND');
-      const { text, contentRevision } = await readAudioTranscriptText(tx, ref);
+      const { text, contentRevision } = cached
+        ? await cached(tx, ref.cacheStamp, () => readAudioTranscriptText(tx, ref)) : await readAudioTranscriptText(tx, ref);
       return { transcriptionId: ref.transcriptionId, text, contentRevision };
     });
   }

@@ -11,22 +11,24 @@ import { ParserMachineError,ParserExecutionDeferred,type ParserContext } from '.
 import {ProcessingNodes} from '../processing-nodes/service.js';
 import {nodeDocumentConfig,type ProcessingNode} from '../processing-nodes/model.js';
 import { DocumentExtractionClient, DocumentExtractionError, documentFileFailure, type ExtractionResponse,
-  type ExtractionDocument, type NativeDocumentOptions } from '../../integrations/document-extraction.js';
+  type ExtractionDocument, type NativeDocumentOptions, type DocumentSubmission } from '../../integrations/document-extraction.js';
 import { transaction,DomainError } from '../identity/store.js';
-import {type TaskRow} from '../tasks/model.js';
+import {fileDocumentParseKind,retryDelay,type TaskRow} from '../tasks/model.js';
 import {finalizeUnsuccessfulTaskTx} from '../tasks/reservations.js';
+import {finalizeBusinessFailureTx} from '../tasks/business-finalization.js';
+import {SearchIndexError} from '../../lib/search-index/types.js';
 import type { Attempt, TaskEngine } from '../tasks/engine.js';
 import type { StoragePort } from '../storage/port.js';
 import {DocumentPreparationError,validateSourceUri, type DocumentSource} from '../rag/document-preparation.js';
-import type { DocumentParserSnapshot } from '../rag/processing-profile.js';
 import {DocumentCallbacks} from './document-callbacks.js';
-import {decodeDocumentReference,encodeDocumentReference,type DocumentParseState as ParseState} from './document-reference.js';
+import {decodeDocumentReference,encodeDocumentReference,identifiedParserIntent,type DocumentParseState as ParseState} from './document-reference.js';
 import {ownedObjectKey} from '../storage/object-locator.js';
 import {lockOwnedAttemptTx} from '../tasks/lifecycle.js';
-import { deferParserAttempt } from './parser-task-continuation.js';
+import { deferParserAttempt,sharedDocumentReceipt,sharedReceiptRecoveryExhausted } from './parser-task-continuation.js';
 import {lightweightFormat, probeDocument} from './lightweight-document.js';
 import {stageExternalDocument} from './external-document.js';
 import {currentApplicationMetrics, observeTaskMetrics, type DocumentStage} from '../../plugins/metrics.js';
+interface DocumentParserSnapshot { sourceResourceId: string; parseRunId: string; }
 export interface SavedExtraction {
   response:ExtractionResponse; content:string; contentHash:string; artifactUri:string; canonicalUri:string; manifestUri:string;
   requestId:string; fingerprint:string;
@@ -45,6 +47,8 @@ interface NativeOriginal {
 }
 type SaveArtifacts = (tx: pg.PoolClient, saved: SavedExtraction) => Promise<void>;
 type SubmissionSource = DocumentSource & { sizeBytes?: number; open?: (signal?: AbortSignal) => Promise<Readable>; cleanup?: () => Promise<void> };
+const submissionWindowMs = 120_000;
+const submissionPollMs = 10_000;
 const documentStage = (stage: DocumentStage, seconds: number) =>
   observeTaskMetrics(currentApplicationMetrics(), metrics => metrics.recordDocumentStage?.(stage, seconds));
 
@@ -61,15 +65,16 @@ function observeDocling(document: ExtractionDocument) {
   ] as const;
   for (const [stage, seconds] of pairs) if (typeof seconds === 'number') documentStage(stage, seconds);
 }
-export class ManagedExtractionError extends Error {constructor(readonly code:string,readonly retryable=false){super(code);}}
+export class ManagedExtractionError extends Error {constructor(readonly code:string,readonly retryable=false,options?:ErrorOptions){super(code,options);}}
 function decode(value:string|null|undefined):ParseState|undefined{
-  try{return decodeDocumentReference(value??null);}catch{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');}
+  try{return decodeDocumentReference(value??null);}catch(error){throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID',false,{cause:error});}
 }
 const admissionTimeout = (reason: 'startup' | 'capacity') => new ManagedExtractionError(
   reason === 'startup' ? 'DOCUMENT_PARSER_STARTUP_TIMEOUT' : 'DOCUMENT_PARSER_QUEUE_TIMEOUT');
 function preparationFailure(error: unknown) {
   if(error instanceof ManagedExtractionError||error instanceof DocumentPreparationError)return error;
-  if(error instanceof DomainError)return new ManagedExtractionError(error.code,error.statusCode===503);
+  if(error instanceof SearchIndexError)return new ManagedExtractionError(error.code,error.retryable,{cause:error});
+  if(error instanceof DomainError)return new ManagedExtractionError(error.code,error.statusCode===503,{cause:error});
 }
 export class ManagedDocumentExtractor {
   private readonly nodes:ProcessingNodes;
@@ -90,7 +95,7 @@ export class ManagedDocumentExtractor {
   }
   async pending(a:Attempt):Promise<boolean>{const state=await this.state(a);return state?.phase==='bound'||state?.phase==='intent'||state?.phase==='job'||state?.phase==='cancelling';}
   private async saveState(tx:pg.PoolClient,a:Pick<Attempt,'task'>,state:ParseState){
-    const external=state.phase==='intent'?'unknown':['job','cancelling'].includes(state.phase)?'submitted':'none';
+    const external=state.phase==='intent'?'unknown':['job','cancelling'].includes(state.phase)&&state.receiptAttempt===undefined?'submitted':'none';
     const reference=state.phase==='bound'?state:{...state,admissionWait:undefined};
     await tx.query(`UPDATE tasks SET external_state=$2,external_reference=$3,
       pending_document_node_id=CASE WHEN $4 THEN pending_document_node_id ELSE NULL END WHERE id=$1`,
@@ -124,7 +129,8 @@ export class ManagedDocumentExtractor {
     await this.saveState(tx,{task}, {...state,phase:'cancelled',...{remoteState}});
     await this.callbacks.consume(tx,state.requestId);
     await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND state='running'",[task.id]);
-    await finalizeUnsuccessfulTaskTx(tx,{...task,external_state:'none'},{state:'cancelled',errorCode:state.timedOut?'DOCUMENT_EXTRACTION_TIMEOUT':'TASK_CANCELLED'});
+    const finalize=task.kind===fileDocumentParseKind?finalizeBusinessFailureTx:finalizeUnsuccessfulTaskTx;
+    await finalize(tx,{...task,external_state:'none'},{state:'cancelled',errorCode:state.timedOut?'DOCUMENT_EXTRACTION_TIMEOUT':'TASK_CANCELLED'});
   }
   private async settleCancellation(a:Attempt,state:ParseState,remoteState?:string){
     await transaction(this.pool,async tx=>{
@@ -141,8 +147,39 @@ export class ManagedDocumentExtractor {
     const saved=await this.storage.put(key,Readable.from([bytes]),mime,bytes.byteLength);
     if(saved.sha256!==hash)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_ARTIFACT_CHANGED');
   }
+  private async matchesSharedReceipt(tx:pg.PoolClient,task:TaskRow,state:ParseState){
+    if(state.local)return state.phase==='complete';
+    const receipt=await this.callbacks.receiptStatus(tx,state.requestId);
+    return Boolean(receipt?.terminal_state&&receipt.task_id===task.id&&receipt.fingerprint===state.fingerprint
+      &&receipt.job_id===state.jobId&&receipt.consumed===(state.phase==='complete')
+      &&(state.phase!=='complete'||receipt.terminal_state==='completed'));
+  }
+  /** A terminal callback is sufficient to release its original parser slot
+   * before doing local index work. Keep the immutable receipt for write retries. */
+  private async confirmSharedReceipt(a:Attempt,expected:ParseState){
+    const state=await transaction(this.pool,async tx=>{
+      const task=await this.fence(tx,a),current=decode(task.external_reference);
+      if(!current||current.requestId!==expected.requestId||current.fingerprint!==expected.fingerprint
+        ||current.phase!==expected.phase||current.jobId!==expected.jobId)
+        throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');
+      if(!await this.matchesSharedReceipt(tx,task,current))throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');
+      const marked={...current,receiptAttempt:current.receiptAttempt??a.attempt};
+      if(a.attempt-marked.receiptAttempt>task.max_attempts)
+        throw new ManagedExtractionError('DOCUMENT_COMPLETION_INTERRUPTED');
+      if(current.receiptAttempt===undefined||task.external_state!=='none')await this.saveState(tx,a,marked);
+      return marked;
+    });
+    if(!state.local){
+      try{await this.nodes.acknowledgeSettled({requestId:state.requestId,fingerprint:state.fingerprint});}
+      catch(error){throw new ManagedExtractionError('DOCUMENT_PARSER_SETTLEMENT_PENDING',true,{cause:error});}
+    }
+    return state;
+  }
   async acknowledgeCompleted(a:Attempt){
-    const state=await this.state(a);if(state?.phase!=='complete'||state.local)return;
+    a.diagnosticStage='document_acknowledgement';
+    const state=await this.state(a);if(state?.phase!=='complete')return;
+    if(a.task.kind===fileDocumentParseKind){await this.confirmSharedReceipt(a,state);return;}
+    if(state.local)return;
     try{await this.nodes.acknowledgeSettled({requestId:state.requestId,fingerprint:state.fingerprint});}
     catch(error){if(!(error instanceof ParserMachineError&&['DOCUMENT_PARSER_LEASE_LOST','DOCUMENT_PARSER_NOT_UNCERTAIN'].includes(error.code)))throw error;}
   }
@@ -165,7 +202,8 @@ export class ManagedDocumentExtractor {
     await this.recordParseFailure(tx,task,state,code,retryable);
     await tx.query("UPDATE task_attempts SET state='failed',finished_at=now(),error_code=$3 WHERE task_id=$1 AND attempt_no=$2",
       [task.id,task.attempt_no,code]);
-    await finalizeUnsuccessfulTaskTx(tx,{...task,external_state:'none'},{state:'failed',errorCode:code,retryable});
+    const finalize=task.kind===fileDocumentParseKind?finalizeBusinessFailureTx:finalizeUnsuccessfulTaskTx;
+    await finalize(tx,{...task,external_state:'none'},{state:'failed',errorCode:code,retryable});
   }
   private async observeStoppedJob(a: Attempt, requestId: string, jobId: string, sendCancel: boolean) {
     try {
@@ -187,8 +225,97 @@ export class ManagedDocumentExtractor {
       return false;
     }
   }
+  private async observeSubmission(a:Attempt,state:ParseState & DocumentSubmission) {
+    try{
+      const node=await this.nodes.assigned(state.requestId);
+      const runtime=await this.nodes.runtime(node);
+      const timeout=AbortSignal.timeout(5000);
+      const context=await runtime.machine.context(a.signal?AbortSignal.any([a.signal,timeout]):timeout);
+      return await new DocumentExtractionClient(nodeDocumentConfig(node),this.fetchImpl).submissionStatus(state,context);
+    }catch{
+      // A network failure or an unrecognized response cannot prove non-admission.
+      return 'pending' as const;
+    }
+  }
+  private async confirmExpiredSubmission(tx:pg.PoolClient,task:TaskRow,expected:ParseState & DocumentSubmission){
+    const current=decode(task.external_reference);
+    if(!identifiedParserIntent(current)||current.requestId!==expected.requestId||current.fingerprint!==expected.fingerprint
+      ||current.jobId!==expected.jobId||current.submitBy!==expected.submitBy)
+      throw new ParserExecutionDeferred('external',0);
+    const receipt=await this.callbacks.receiptStatus(tx,current.requestId);
+    if(!receipt||receipt.task_id!==task.id||receipt.fingerprint!==current.fingerprint||receipt.job_id!==current.jobId||receipt.consumed)
+      throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');
+    if(receipt.terminal_state)throw new ParserExecutionDeferred('external',0);
+    return current;
+  }
+  private async recoverSubmission(a:Attempt,state:ParseState & DocumentSubmission):Promise<never>{
+    const status=await this.observeSubmission(a,state);
+    if(status==='accepted'){
+      await this.recordJob(a,state);
+      throw new ParserExecutionDeferred('external',0);
+    }
+    if(status!=='expired')throw new ParserExecutionDeferred('external',submissionPollMs);
+    const cancelled=await transaction(this.pool,async tx=>{
+      const task=await this.fence(tx,a);
+      const current=await this.confirmExpiredSubmission(tx,task,state);
+      if(task.cancel_requested_at){
+        await this.releaseAssignment(tx,current);
+        await this.cancelTask(tx,task,current);
+        return true;
+      }
+      await this.recordParseFailure(tx,task,current,'DOCUMENT_EXTRACTION_SUBMISSION_TIMEOUT',true);
+      return false;
+    });
+    throw new ManagedExtractionError(cancelled?'DOCUMENT_EXTRACTION_CANCELLED':'DOCUMENT_EXTRACTION_SUBMISSION_TIMEOUT',!cancelled);
+  }
+  private async stopSharedReceipt(a:Attempt,engine:TaskEngine,failure:{code:string;retryable:boolean}){
+    const stop=await engine.runTransaction(async tx=>{
+      const task=await lockOwnedAttemptTx(tx,a);
+      if(!task)return {action:'stale'} as const;
+      const receipt=sharedDocumentReceipt(task);
+      if(!receipt)return;
+      const state={...receipt,receiptAttempt:receipt.receiptAttempt??a.attempt};
+      const verified=await this.matchesSharedReceipt(tx,task,state);
+      const settled=verified&&(state.local||Boolean((await tx.query('SELECT 1 FROM processing_node_assignments WHERE request_id=$1 AND settled',[state.requestId])).rowCount));
+      const pending=verified&&!settled;
+      const interrupted=failure.code==='DOCUMENT_COMPLETION_INTERRUPTED';
+      const code=!verified?'DOCUMENT_EXTRACTION_STATE_INVALID':pending?'DOCUMENT_PARSER_SETTLEMENT_PENDING':failure.code;
+      const retryable=verified&&(pending||interrupted||failure.retryable);
+      const exhausted=sharedReceiptRecoveryExhausted(task,state);
+      if(receipt.receiptAttempt===undefined&&verified)await this.saveState(tx,a,state);
+      if(retryable&&!exhausted){
+        if(pending||state.phase==='complete')
+          return {action:'defer',delay:retryDelay(a.attempt-state.receiptAttempt)} as const;
+        if(!task.cancel_requested_at&&task.attempt_no-task.resume_count<task.max_attempts)
+          return {action:'retry'} as const;
+      }
+      // A failed acknowledgement retains the callback and assignment. An
+      // explicit recovery can verify and resume that receipt without a POST.
+      if(settled&&state.phase!=='complete'&&!interrupted){
+        await this.finishBusinessStop(tx,task,state,code,retryable);
+        return {action:'settled'} as const;
+      }
+      const cancelled=Boolean(task.cancel_requested_at)&&settled;
+      await tx.query(`UPDATE task_attempts SET state=$3,finished_at=now(),error_code=$4
+        WHERE task_id=$1 AND attempt_no=$2 AND state='running'`,
+        [task.id,a.attempt,cancelled?'abandoned':'failed',cancelled?null:code]);
+      await finalizeBusinessFailureTx(tx,task,cancelled?{state:'cancelled',errorCode:'TASK_CANCELLED'}:
+        {state:'failed',errorCode:code,retryable});
+      return {action:'settled'} as const;
+    });
+    if(!stop)return;
+    if(stop.action==='retry')return 'default' as const;
+    if(stop.action==='defer')return engine.defer(a,stop.delay);
+    a.stepOutcome=stop.action==='settled'?'recorded':'stale';
+    return stop.action==='settled';
+  }
   /** Close a stopped business request without loading its source or using the caller's session. */
   async stopBusiness(a: Attempt, engine: TaskEngine, failure?: { code: string; retryable: boolean }): Promise<boolean | undefined> {
+    if(failure&&a.task.kind===fileDocumentParseKind){
+      const shared=await this.stopSharedReceipt(a,engine,failure);
+      if(shared==='default')return;
+      if(shared!==undefined)return shared;
+    }
     if (!failure && !decode(a.task.external_reference)?.stopError) return;
     if (failure?.retryable && a.task.attempt_no-a.task.resume_count<a.task.max_attempts) return;
     const stop = await engine.runTransaction(async tx => {
@@ -234,6 +361,18 @@ export class ManagedDocumentExtractor {
       return true;
     }
     const deadline = performance.now() + stop.remainingMs;
+    if(identifiedParserIntent(stop.state)){
+      const state=stop.state,status=await this.observeSubmission(a,state);
+      if(status==='accepted'){
+        await this.recordJob(a,state);
+        return deferParserAttempt(engine,a,0);
+      }
+      if(status==='expired')return engine.recordOwnedFailure(a,async(tx,task)=>{
+        const current=await this.confirmExpiredSubmission(tx,task,state);
+        await this.finishBusinessStop(tx,task,current,stop.code);
+      });
+      return deferParserAttempt(engine,a,Math.min(submissionPollMs,stop.remainingMs));
+    }
     if (stop.state.jobId && await this.observeStoppedJob(a,stop.state.requestId,stop.state.jobId,stop.sendCancel)) {
       return engine.recordOwnedFailure(a,async (tx,task) => {
         const state = decode(task.external_reference);
@@ -259,7 +398,7 @@ export class ManagedDocumentExtractor {
       return false;
     });
     if(cancelled)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
-    throw new ManagedExtractionError(error.code,error.retryable);
+    throw error instanceof ManagedExtractionError ? error : new ManagedExtractionError(error.code,error.retryable,{cause:error});
   }
   private async deferAdmission(a: Attempt, state: ParseState, deferred: ParserExecutionDeferred): Promise<never> {
     if (!deferred.admission) throw deferred;
@@ -293,7 +432,7 @@ export class ManagedDocumentExtractor {
         await this.saveState(tx,a,{...current,phase:'failed',terminalError:'DOCUMENT_EXTRACTION_TIMEOUT'});
         await this.callbacks.consume(tx,current.requestId);
       }
-      return {node, cancelled, jobId:current.phase==='job'?current.jobId:undefined};
+      return {node, cancelled, jobId:current.phase==='job'||identifiedParserIntent(current)?current.jobId:undefined};
     });
     if(!expired)return;
     if(expired.node&&expired.jobId){
@@ -329,6 +468,7 @@ export class ManagedDocumentExtractor {
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,save:SaveArtifacts):Promise<SavedExtraction>;
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,original:NativeOriginal):Promise<void>;
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,output:SaveArtifacts|NativeOriginal):Promise<SavedExtraction|void>{
+    a.diagnosticStage='document_source';
     const original = typeof output==='function' ? undefined : output;
     let externalSource = false;
     let previous=await this.state(a);
@@ -345,6 +485,11 @@ export class ManagedDocumentExtractor {
       }
     }
     const resume=previous?.phase==='job'||previous?.phase==='cancelling';
+    if(identifiedParserIntent(previous)){
+      a.diagnosticStage='document_parser';
+      if(externalInbox?.terminal_state)throw new ParserExecutionDeferred('external',0);
+      return this.recoverSubmission(a,previous);
+    }
     if(previous?.phase==='intent')throw new ManagedExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_UNKNOWN');
     if(previous?.phase==='bound'){
       if(await this.cancellationRequested(this.pool,a))
@@ -382,6 +527,7 @@ export class ManagedDocumentExtractor {
       }
     };
     const persist = async (response: ExtractionResponse, configHash: string, local: boolean) => {
+      a.diagnosticStage='document_write_back';
       const began = performance.now();
       const content = response.results[0]!.content;
       const finish = async (tx:pg.PoolClient, save: () => Promise<void>, artifacts?: Pick<SavedExtraction,'canonicalUri'|'artifactUri'|'manifestUri'>) => {
@@ -390,7 +536,8 @@ export class ManagedDocumentExtractor {
             (original?.canSubmit && !await original.canSubmit(tx))))
           throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
         await saveOutput(save);
-        await this.saveState(tx,a,{...state,phase:'complete',...artifacts,...(local?{local:true}:{})});
+        await this.saveState(tx,a,{...state,phase:'complete',...artifacts,...(local?{local:true}:{}),
+          ...(a.task.kind===fileDocumentParseKind?{receiptAttempt:state.receiptAttempt??a.attempt}:{})});
         if (!local) await this.callbacks.consume(tx,state.requestId);
       };
       if (typeof output !== 'function') {
@@ -419,6 +566,7 @@ export class ManagedDocumentExtractor {
         : await this.submissionSource(a,source,snapshot,true);
       const format = lightweightFormat(candidate);
       if (format && candidate.open) {
+        a.diagnosticStage='document_probe';
         const began = performance.now();
         const result = await probeDocument(format,candidate.open,candidate.sizeBytes,a.signal);
         documentStage('probe',(performance.now()-began)/1000);
@@ -442,15 +590,18 @@ export class ManagedDocumentExtractor {
             throw businessFailure ?? preparationFailure(error) ?? error;
           }
         }
+        if (result.pageCount) state.pageCount = result.pageCount;
         if (a.signal?.aborted) throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
       }
     }
+    a.diagnosticStage='document_admission';
     // Existing bound attempts keep their request identity and any assignment.
     if(!resume&&previous?.phase!=='bound') {
       state.startedAt = Date.now();
       await this.setState(a,state);
     }
     const complete = async (node:ProcessingNode, context?:ParserContext) => {
+        a.diagnosticStage='document_parser';
         const extraction=nodeDocumentConfig(node);
         // The ACK Docling service accepts file bytes. Registered URI parsers
         // keep their existing protocol and assigned endpoint.
@@ -461,6 +612,8 @@ export class ManagedDocumentExtractor {
         try{
           const inbox=!context ? externalInbox : await this.callbacks.forRequest(state.requestId);
           if(inbox?.terminal_state){
+            // Leave the active machine before resolving a shared terminal receipt.
+            if(context&&a.task.kind===fileDocumentParseKind)throw new ParserExecutionDeferred('external',0);
             if(inbox.job_id!==state.jobId)throw new DocumentExtractionError('DOCUMENT_CALLBACK_JOB_CONFLICT','unknown');
             if(state.timedOut||await transaction(this.pool,tx=>this.cancellationRequested(tx,a)))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled',false,undefined,inbox.terminal_state);
             if(inbox.terminal_state!=='completed')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED','settled',inbox.terminal_state==='failed');
@@ -471,6 +624,7 @@ export class ManagedDocumentExtractor {
           if(resume&&inbox?.expired)throw new ParserExecutionDeferred('external',0);
           if(!resume&&state.startedAt!==undefined)documentStage('node_admission',(Date.now()-state.startedAt)/1000);
           if(!resume)try{
+            a.diagnosticStage='document_source';
             if(original)await original.validateContent?.();
             else if(streamInput && externalSource) {
               const signal = a.signal ? AbortSignal.any([context.signal,a.signal]) : context.signal;
@@ -478,8 +632,9 @@ export class ManagedDocumentExtractor {
             } else requestSource=await this.submissionSource(a,source,snapshot,streamInput);
           }catch(error){
             const failure=preparationFailure(error);
-            throw new DocumentExtractionError(failure?.code??'DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',failure?.retryable??true);
+            throw new DocumentExtractionError(failure?.code??'DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',failure?.retryable??true,undefined,undefined,{cause:error});
           }
+          a.diagnosticStage='document_parser';
           const prepared=await transaction(this.pool,async tx=>{await this.fence(tx,a);return this.callbacks.prepare(tx,{requestId:state.requestId,fingerprint,taskId:a.task.id,contexts,timeoutMs:extraction.timeoutMs,maxResponseBytes:extraction.maxResponseBytes});});
           const nativeOptions = node.ackPool && lightweightFormat(requestSource)==='pdf'
             ? { ...original?.options, ocrEnabled: original?.options?.ocrEnabled ?? true, nativeFastPath: true }
@@ -493,8 +648,8 @@ export class ManagedDocumentExtractor {
             exportImages:streamInput ? true : undefined,
             beforeSubmit:async()=>{
               if (original) try { await original.validate?.(); }
-              catch (error) { if (error instanceof DocumentPreparationError) throw new DocumentExtractionError(error.code,'settled'); throw error; }
-              await transaction(this.pool,async tx=>{
+              catch (error) { if (error instanceof DocumentPreparationError) throw new DocumentExtractionError(error.code,'settled',false,undefined,undefined,{cause:error}); throw error; }
+              const intent=await transaction(this.pool,async tx=>{
               await this.fence(tx,a);
               const row=(await tx.query('SELECT external_reference FROM tasks WHERE id=$1',[a.task.id])).rows[0];
               const current=decode(row?.external_reference);
@@ -504,26 +659,37 @@ export class ManagedDocumentExtractor {
                 if(original?.canSubmit && !await original.canSubmit(tx))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
               }catch(error){
                 const failure=preparationFailure(error);
-                if(failure)throw new DocumentExtractionError(failure.code,'settled',failure.retryable);
+                if(failure)throw new DocumentExtractionError(failure.code,'settled',failure.retryable,undefined,undefined,{cause:error});
                 throw error;
               }
               if(await this.cancellationRequested(tx,a))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
               // Startup/queueing can outlast a signed URL. Recheck before recording
               // intent so an expired source never becomes an ambiguous submission.
               try{if (!original && !requestSource.open) validateSourceUri(requestSource.url,this.config);}
-              catch(error){if(error instanceof DocumentPreparationError)throw new DocumentExtractionError(error.code,'settled',error.retryable);throw error;}
-              if((await this.callbacks.forRequest(state.requestId,tx))?.expired)
+              catch(error){if(error instanceof DocumentPreparationError)throw new DocumentExtractionError(error.code,'settled',error.retryable,undefined,undefined,{cause:error});throw error;}
+              const identified=node.ackPool&&extraction.mode==='async'?await this.callbacks.identifySubmission(tx,state.requestId):undefined;
+              if((identified??await this.callbacks.forRequest(state.requestId,tx))?.expired)
                 throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TIMEOUT','settled');
               await this.nodes.markStarted(state.requestId,tx);
-              state.phase='intent';await this.saveState(tx,a,state);
-            });},
-            submitted:async jobId=>{state.phase='job';state.jobId=jobId;await this.recordJob(a,state);},
+              const next:ParseState={...state,phase:'intent'};
+              if(identified){
+                next.jobId=identified.id;
+                next.submitBy=Math.min(Date.now()+submissionWindowMs,identified.deadline_at.getTime());
+              }
+              await this.saveState(tx,a,next);
+              return next;
+            });
+              Object.assign(state,intent);
+              if(identifiedParserIntent(state))return {jobId:state.jobId,submitBy:state.submitBy};
+            },
+            submitted:async jobId=>{await this.recordJob(a,{...state,jobId});state.phase='job';state.jobId=jobId;},
             cancellation:()=>this.cancellation(a,state),
             callbackUrl:prepared.url,singleStep:true, deadlineAt:prepared.row.deadline_at.getTime(),
             received:async(jobId,result)=>{
               const token=new URL(prepared.url).pathname.split('/').at(-1)!;
               await this.callbacks.receive(prepared.row.id,token,{event:'extraction.completed',event_id:digest(jobId),job_id:jobId,state:'completed',result});
               if(!(await this.callbacks.forRequest(state.requestId))?.terminal_state)throw new ParserExecutionDeferred('external',0);
+              if(a.task.kind===fileDocumentParseKind)throw new ParserExecutionDeferred('external',0);
             },
           },resume?state.jobId:undefined);
           }
@@ -542,7 +708,14 @@ export class ManagedDocumentExtractor {
             throw failure;
           }
           if(Buffer.byteLength(response.results[0]!.content)>DOCUMENT_CANONICAL_MAX_BYTES)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CONTENT_TOO_LARGE','settled');
-        }catch(error){if(error instanceof DocumentExtractionError)providerFailure=error;throw error;}
+        }catch(error){
+          if(error instanceof DocumentExtractionError){
+            if(identifiedParserIntent(state)&&(error.outcome==='unknown'||error.code==='DOCUMENT_EXTRACTION_SUBMISSION_TIMEOUT'))
+              throw new ParserExecutionDeferred('external',0);
+            providerFailure=error;
+          }
+          throw error;
+        }
         finally { await requestSource.cleanup?.().catch(() => undefined); }
         observeDocling(response.results[0] as ExtractionDocument);
         return persist(response,extraction.configHash,false);
@@ -551,8 +724,10 @@ export class ManagedDocumentExtractor {
       if(resume&&externalInbox?.terminal_state&&!externalInbox.consumed){
         // A persisted terminal receipt needs no parser call. Finish it even if
         // Redis lost the active job, then clear the original assignment.
-        const saved=await complete(await this.nodes.assigned(state.requestId));
-        await this.acknowledgeCompleted(a);
+        const shared=a.task.kind===fileDocumentParseKind;
+        if(shared)Object.assign(state,await this.confirmSharedReceipt(a,state));
+        const saved=await complete(await this.nodes.assigned(state.requestId,shared));
+        if(!shared)await this.acknowledgeCompleted(a);
         return saved;
       }
       return await this.nodes.withNode('document',{
@@ -572,11 +747,11 @@ export class ManagedDocumentExtractor {
           const task=await this.fence(tx,a);
           await this.recordParseFailure(tx,task,state,settled.code,settled.retryable);
         });
-        throw new ManagedExtractionError(settled.code,settled.retryable);
+        throw new ManagedExtractionError(settled.code,settled.retryable,{cause:settled});
       }
       const failure=businessFailure??preparationFailure(error)??
-        (error instanceof ParserMachineError ? new ManagedExtractionError(error.code,!['DOCUMENT_PARSER_DUPLICATE','DOCUMENT_PARSER_CONFLICT'].includes(error.code))
-        : new ManagedExtractionError('DOCUMENT_EXTRACTION_UNKNOWN',true));
+        (error instanceof ParserMachineError ? new ManagedExtractionError(error.code,!['DOCUMENT_PARSER_DUPLICATE','DOCUMENT_PARSER_CONFLICT'].includes(error.code),{cause:error})
+        : new ManagedExtractionError('DOCUMENT_EXTRACTION_UNKNOWN',true,{cause:error}));
       if(!resume&&(!failure.retryable||a.task.attempt_no-a.task.resume_count>=a.task.max_attempts)){
         const current=await this.state(a);
         if(current?.phase==='bound'&&current.requestId===state.requestId)return this.closeBound(a,current,failure);

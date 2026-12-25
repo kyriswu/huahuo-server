@@ -191,10 +191,17 @@ it('lists recent document tasks by default and filters by user, status, and time
         id, user, JSON.stringify({ fileName, ...(id === image ? { source: 'single-image' } : {}), secret: 'not administrative metadata' }),
       ]);
       await root.query(`INSERT INTO tasks(id,user_id,input_id,kind,queue,state,trace_id,created_at,external_reference,error_code)
-        VALUES($1,$2,$1,'content-asset.extract-original','extraction',$3,$1::uuid::text,$4,$5,$6)`, [
+        VALUES($1,$2,$1,$7,'extraction',$3,$1::uuid::text,$4,$5,$6)`, [
         id, user, id === failed ? 'failed' : 'waiting_external', times[index],
-        id === active ? JSON.stringify({ requestId }) : null, id === failed ? 'DOCUMENT_PARSER_QUEUE_TIMEOUT' : null,
+        id === active ? 'xberg-job:'+requestId : null, id === failed ? 'DOCUMENT_PARSER_QUEUE_TIMEOUT' : null,
+        id === image ? 'content-asset.extract-original' : 'file-document.parse',
       ]);
+      if (id!==image) {
+        await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
+          VALUES($1,$2,$3,'application/pdf',1,$1,'fixture','local','ready')`,[id,user,fileName]);
+        await root.query(`INSERT INTO file_documents(id,user_id,resource_id,object_version,task_id)
+          VALUES($1,$2,$1,'fixture',$1)`,[id,user]);
+      }
     }
     await root.query(`INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot,started)
       VALUES($1,$2,'document','{}',true)`, [requestId, randomUUID()]);
@@ -226,6 +233,8 @@ it('lists recent document tasks by default and filters by user, status, and time
     expect(recentUser.json().data.items.map((item: { taskId: string }) => item.taskId)).toEqual([failed, active]);
   } finally {
     await root.query('DELETE FROM processing_node_assignments WHERE request_id=$1', [requestId]);
+    await root.query('DELETE FROM file_documents WHERE task_id=ANY($1::uuid[])', [taskIds]);
+    await root.query('DELETE FROM resources WHERE resource_id=ANY($1::uuid[])', [taskIds]);
     await root.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [taskIds]);
     await root.query('DELETE FROM task_inputs WHERE id=ANY($1::uuid[])', [taskIds]);
   }

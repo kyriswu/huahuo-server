@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261214-chat-attachment-steps",
-  "baseRevision": "d034c39779fb417b653c6450b5f5d1a843a9cd46",
+  "id": "20261224-world-asr",
+  "baseRevision": "06cda1897c48a318251382fa4d01b82933927bae",
   "services": [
     "worker",
     "scheduler",
@@ -10,35 +10,37 @@
   ],
   "database": {
     "migrations": [
-      "0067_chat_attachment_questions.sql",
-      "0068_chat_execution_steps.sql",
-      "0069_system_tags.sql",
-      "0070_collection_config.sql",
-      "0071_merge_collection_config.sql",
-      "0072_retire_collection_platforms.sql",
-      "0073_collection_bilibili_platform.sql",
-      "0074_external_world.sql"
+      "0089_world_asr.sql"
     ],
-    "verifySql": "scripts/release/changes/20261214-chat-attachment-steps/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261224-world-asr/verify-db.sql",
     "compatibilityEvidence": {
-      "test": "tests/integration/chat.test.ts"
+      "test": "tests/integration/world-schema.test.ts",
+      "caseName": "world ingestion tables and runtime grants preserves legacy discovery and lease writes across audio handoff"
     },
     "dataChange": {
-      "mode": "inline",
-      "reason": "附件提问放宽聊天输入约束，执行步骤新增可空字段。系统标签与个人资产标签独立。0070 初始化关闭的采集计划。0071 原地改名一条计划，将三条平台策略合入 JSONB，逐条比对后移走旧记录。0072 仅移除确认已空的旧平台表。0073 将公众号采集开关、默认配额和已选主题原样转给 B 站，保留主题配额、全局计划、小红书和抖音。新装环境无已选主题。0074 追加外部世界四表、编号初始值及最小授权，不回填历史文章。"
+      "mode": "none",
+      "reason": "新增分 P 明细和可空来源字段，旧任务沿用用户调度规则，无需回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [
-      {"key":"WORLD_ENABLED","operation":"add","roles":["worker","scheduler"],"required":false,"hasDefault":true},
-      {"key":"WORLD_REMOTE_ENABLED","operation":"add","roles":["worker","scheduler"],"required":false,"hasDefault":true},
-      {"key":"WORLD_SOURCE_FILE","operation":"add","roles":["worker","scheduler"],"required":false,"hasDefault":true},
-      {"key":"MANTICORE_WORKER_URL","operation":"add","roles":["worker"],"required":false,"hasDefault":true},
-      {"key":"MANTICORE_WORKER_TOKEN","operation":"add","roles":["worker"],"required":false,"hasDefault":true}
+      {
+        "key": "WORLD_ASR_MAX_WAIT_MS",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
     ],
-    "verifyFile": "scripts/release/changes/20261214-chat-attachment-steps/verify-config.mjs",
-    "reviewedFiles": [".env.example","compose.yaml","src/config/config.ts"]
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/config.ts",
+      "src/config/funasr.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -46,23 +48,16 @@
     "reference": null
   },
   "compatibility": {
-    "database": false,
-    "api": false,
+    "database": true,
+    "api": true,
     "tasks": true,
     "configuration": true
   },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "聊天支持附件提问、执行步骤和断线回看，API 与 Worker 共同处理新消息。Admin 管理系统标签和采集配置。Scheduler 和 Worker 只读所需配置，外部世界采集默认关闭。H5 不变，保留旧轮播图表及全部记录。",
-    "steps": "核对基准和迁移账本，协调客户端切换并排空受影响请求。停止旧 Admin 和采集配置写入。按 0066 图谱迁移后的账本顺序执行至 0074，核对聊天约束、标签与采集配置索引、旧表退出和权限。按 Worker、Scheduler、API、Admin 顺序更新，验证附件提问、步骤回放、原有会话、系统标签和小红书、抖音、B 站配置读取。",
-    "recovery": "暂停新附件提问，保留迁移、聊天及任务数据。核对实际账本及在途任务。0071 提交后保留合并后的配置。0072 受阻时先核对旧表状态及依赖。0073 失败时检查平台策略和主题关联后按账本重试，提交后仅使用支持 B 站采集配置的 Admin。停用外部世界采集时保留新增表、原文及待办。",
-    "pendingPrerequisites": [
-      "发布前按目标环境最近一次成功部署复核基准、各角色镜像和迁移账本。",
-      "确认旧采集配置的调用方已退出，停止旧 Admin 和相关写入后方可改表。",
-      "确认客户端已适配聊天附件和执行步骤，协调切换窗口。",
-      "确认目标已包含 test 的 0066 图谱迁移和 Manticore 全文配置。使用旧聊天编号的环境保留原代码和账本。",
-      "开启外部世界前由维护身份建表并检查三张 RT 表及读写权限，配置获准使用的材料源，完成异机恢复演练。远程采集默认关闭，启用前核对平台额度、Worker 和 Scheduler 开关、FunASR 同步转写与实际多分 P 样本。"
-    ]
+    "mode": "staged",
+    "impact": "公共音频由统一 ASR 池派发，API 接收回调，Scheduler 负责入库补偿。",
+    "steps": "核对 0089 账本和校验和，已执行时只同步权限。按测试库共享登录及迁移角色继承关系验收，拒绝管理账号和 PUBLIC 的直接授权。暂停远程采集，待原采集租约结束后更新 API、Scheduler 和全部 Worker。确认共享 OSS 和 GPU 池配置后恢复采集。",
+    "recovery": "暂停新增采集，保留新版本处理在途回调和入库，待公共转写清空后恢复旧镜像。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }

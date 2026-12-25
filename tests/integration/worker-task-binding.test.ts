@@ -66,10 +66,7 @@ it('binds a new workspace task once and uses standard delivery, retry, repair an
   const publisher = new QueuePublisher(config('scheduler'));
   const scheduler = createTaskScheduler(schedulerPool, publisher);
   const workerConfig = config('worker');
-  const worker = assembleTaskWorkers(pool, workerConfig, { bind, rag: {
-    async execute() { throw new Error('UNEXPECTED_RAG_TASK'); },
-    async close() {},
-  } });
+  const worker = assembleTaskWorkers(pool, workerConfig, { bind });
   try {
     const lost = await accept('repair THREE '), expired = await accept('resume FOUR ');
     const misplaced = await publisher.queues.get('generation')!.add('execute', { taskId: lost }, { jobId: randomUUID() });

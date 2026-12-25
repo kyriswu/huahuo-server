@@ -10,27 +10,42 @@ interface ContentAsset { parts: Record<string, Part> }
 
 type ListMedia = { imageResourceIds: string[]; iconResourceIds: string[]; channelIconUrl?: string };
 
+export const listThumbnailLimit = 2;
+
 export async function contentAssetListImageViews<T extends ListMedia>(storage: StorageService, scope: Scope, items: T[]) {
-  const ids = [...new Set(items.flatMap(item => item.channelIconUrl
-    ? item.imageResourceIds : [...item.imageResourceIds, ...item.iconResourceIds]))];
   const urls = new Map<string, string>();
-  try {
+  const attempted = new Set<string>();
+  const resolveImages = async (candidates: string[]) => {
+    const ids = [...new Set(candidates)].filter(id => !attempted.has(id));
     for (let offset = 0; offset < ids.length; offset += 1000) {
-      const links = await storage.playbacks(scope, ids.slice(offset, offset + 1000), undefined, 'thumbnail');
+      const batch = ids.slice(offset, offset + 1000);
+      for (const id of batch) attempted.add(id);
+      const links = await storage.playbacks(scope, batch, undefined, 'thumbnail');
       for (const link of links) {
         if (link.mimeType.toLowerCase().startsWith('image/') && link.url.startsWith('https://')) urls.set(link.resourceId, link.url);
       }
     }
+  };
+  try {
+    await resolveImages(items.flatMap(item => [
+      ...item.imageResourceIds.slice(0, listThumbnailLimit), ...(item.channelIconUrl ? [] : item.iconResourceIds),
+    ]));
+    // A historical original can lack an accessible URL. Only then resolve later candidates.
+    await resolveImages(items.flatMap(({ imageResourceIds }) =>
+      imageResourceIds.slice(0, listThumbnailLimit).some(id => !urls.has(id))
+        ? imageResourceIds.slice(listThumbnailLimit) : []));
   } catch (error) {
     if (!(error instanceof DomainError) || error.code !== 'DIRECT_READ_NOT_CONFIGURED') throw error;
   }
   return items.map(({ imageResourceIds, iconResourceIds, channelIconUrl, ...item }) => {
     const iconResourceId = iconResourceIds.find(id => urls.has(id));
     const iconUrl = channelIconUrl ?? (iconResourceId && urls.get(iconResourceId)) ?? null;
-    const thumbnails = imageResourceIds.flatMap(id => {
+    const thumbnails: { url: string }[] = [];
+    for (const id of imageResourceIds) {
+      if (thumbnails.length === listThumbnailLimit) break;
       const url = urls.get(id);
-      return url ? [{ url }] : [];
-    });
+      if (url) thumbnails.push({ url });
+    }
     return { ...item, thumbnails, iconUrl };
   });
 }

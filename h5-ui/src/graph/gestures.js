@@ -2,7 +2,6 @@
 function hitNode(layout, x, y) {
   let best = null, distance = Infinity;
   for (const p of layout.nodes) {
-    if (!p.alpha) continue;
     const d = Math.hypot(p.sx - x, p.sy - y);
     if (d < distance && d < Math.max(8, p.r + 4)) {
       best = p;
@@ -16,7 +15,6 @@ function hitEdge(layout, x, y) {
   let best = null, distance = 4;
   for (const edge of layout.edges) {
     const p = layout.points[edge.a], q = layout.points[edge.b];
-    if (!p.alpha || !q.alpha) continue;
     const dx = q.sx - p.sx, dy = q.sy - p.sy;
     const t = ((x - p.sx) * dx + (y - p.sy) * dy) / (dx * dx + dy * dy);
     if (t <= 0 || t >= 1) continue;
@@ -31,7 +29,7 @@ function hitEdge(layout, x, y) {
 
 export function bindGestures(canvas, view) {
   const pointers = new Map();
-  let start, node, moved, tap;
+  let start, node, moved, tap, multi, threshold;
   function coords(event) {
     const box = canvas.getBoundingClientRect();
     return { x: event.clientX - box.left, y: event.clientY - box.top };
@@ -50,31 +48,39 @@ export function bindGestures(canvas, view) {
     canvas.setPointerCapture(event.pointerId);
     pointers.set(event.pointerId, p);
     if (pointers.size === 1) {
+      view.press?.();
+      multi = false;
+      threshold = view.dragThreshold?.(event.pointerType) ?? 5;
       start = p;
-      node = hitNode(view.layout, p.x, p.y);
+      node = (view.hitNode ? view.hitNode(p.x,p.y) : hitNode(view.layout,p.x,p.y));
       moved = false;
-      view.hover(node);
+      view.hover?.(node);
     } else {
       node = null;
+      multi = true;
       moved = true;
-      view.release();
+      view.release?.();
     }
   };
   canvas.onpointermove = event => {
     const p = coords(event);
     const last = pointers.get(event.pointerId);
     if (!last) {
-      if (!pointers.size && event.pointerType === 'mouse') view.hover(hitNode(view.layout, p.x, p.y));
+      if (!pointers.size && event.pointerType === 'mouse') view.hover?.((view.hitNode ? view.hitNode(p.x,p.y) : hitNode(view.layout,p.x,p.y)));
       return;
     }
     const before = pointers.size === 2 ? pair() : null;
     pointers.set(event.pointerId, p);
     if (before) {
       const after = pair();
-      view.zoom(view.scale * after.gap / before.gap, before.x, before.y);
-      view.move(null, after.x - before.x, after.y - before.y);
-    } else if (pointers.size === 1) {
-      if (!moved && Math.hypot(p.x - start.x, p.y - start.y) < 5) return;
+      const target = view.scale * after.gap / before.gap;
+      if (view.pinch) view.pinch(before, after, target);
+      else {
+        view.zoom(target, before.x, before.y);
+        view.move(null, after.x - before.x, after.y - before.y);
+      }
+    } else if (pointers.size === 1 && !(multi && view.pinch)) {
+      if (!moved && Math.hypot(p.x - start.x, p.y - start.y) < threshold) return;
       const from = moved ? last : start;
       moved = true;
       view.move(node, p.x - from.x, p.y - from.y);
@@ -83,9 +89,12 @@ export function bindGestures(canvas, view) {
   function end(event) {
     if (!pointers.delete(event.pointerId)) return;
     if (pointers.size) return;
-    view.release();
+    view.release?.();
+    view.idle?.();
     if (event.type === 'pointerup' && !moved) {
-      tap = { node, edge: node ? null : hitEdge(view.layout, start.x, start.y) };
+      const edge = node || view.selectEdges === false ? null :
+        (view.hitEdge ? view.hitEdge(start.x,start.y) : hitEdge(view.layout,start.x,start.y));
+      tap = { node, edge };
     }
   }
   canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = end;
@@ -94,7 +103,7 @@ export function bindGestures(canvas, view) {
     if (tap) view.tap(tap.node, tap.edge);
     tap = null;
   };
-  canvas.onpointerleave = () => { if (!pointers.size) view.hover(null); };
+  canvas.onpointerleave = () => { if (!pointers.size) view.hover?.(null); };
   function wheel(event) {
     event.preventDefault();
     const { x, y } = coords(event);

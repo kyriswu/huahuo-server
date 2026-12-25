@@ -33,16 +33,21 @@ export class AssetTitleJobs {
   constructor(private readonly pool: pg.Pool, private readonly agent: AiTemplateAgentClient,
     private readonly config?: AppConfig) {}
 
-  private async current(tx: pg.PoolClient, userId: string, input: TitleInput) {
+  private async current(tx: pg.PoolClient, userId: string, input: TitleInput, taskId: string) {
+    // Take the asset lock before reading the task snapshot. If an automatic
+    // outline transaction was in flight, the next statement sees both commits.
+    await tx.query('SELECT 1 FROM content_assets WHERE content_asset_id=$1 AND user_id=$2 FOR UPDATE', [input.assetId,userId]);
     return (await tx.query<{ content_asset_revision: string; content_asset_revision_id: string }>(`
       SELECT a.content_asset_revision,a.content_asset_revision_id FROM content_assets a
       JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
       JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
       WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.processing_status='ready'
-        AND a.title=$3 AND p.part_revision_id=$4 AND a.content_asset_revision_id=$5 AND p.pending_file_document_id IS NULL
+        AND a.title=$3 AND p.part_revision_id=$4 AND a.content_asset_revision_id::text=(
+          SELECT i.body::jsonb->>'assetRevision' FROM task_inputs i WHERE i.id=$5 AND i.user_id=$2
+            AND i.body::jsonb->>'assetId'=$1::text) AND p.pending_file_document_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM content_events e WHERE e.user_id=a.user_id
           AND e.object_kind='content_asset' AND e.object_id=a.content_asset_id AND e.tombstone)
-      FOR UPDATE OF a`, [input.assetId,userId,input.title,input.rawRevision,input.assetRevision])).rows[0];
+      FOR UPDATE OF a`, [input.assetId,userId,input.title,input.rawRevision,taskId])).rows[0];
   }
 
   async execute(attempt: Attempt) {
@@ -54,7 +59,7 @@ export class AssetTitleJobs {
         'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL', [task.id,task.user_id]);
       if (!row) throw new TitleError('ASSET_TITLE_INPUT_INVALID');
       const input = JSON.parse(row.body) as TitleInput;
-      const asset = await this.current(tx,task.user_id,input);
+      const asset = await this.current(tx,task.user_id,input,task.id);
       if (!asset) return;
       // The Agent does not promise deduplication. Never replay an uncertain call.
       if (task.external_state !== 'none') throw new TitleError(titleOutcomeUnknown);
@@ -67,7 +72,7 @@ export class AssetTitleJobs {
       if (!session.rowCount) throw new TitleError('AUTH_SESSION_EXPIRED');
       if (!await lockOwnedAttemptTx(tx,attempt)) throw new TitleError('TASK_LEASE_LOST');
       await tx.query("UPDATE tasks SET external_state='unknown' WHERE id=$1", [task.id]);
-      return { input, userId: task.user_id, authMethod: input.authMethod, revision: asset.content_asset_revision_id };
+      return { input, userId: task.user_id, authMethod: input.authMethod };
     });
     if (!prepared) return { digest: hash('superseded'), bytes: 0 };
     const { input,userId,authMethod } = prepared;
@@ -92,8 +97,8 @@ export class AssetTitleJobs {
     }
     if (title === noTitle) return { digest: hash(noTitle), bytes: 0 };
     return { digest: hash(title), bytes: Buffer.byteLength(title), apply: async (tx: pg.PoolClient) => {
-      const asset = await this.current(tx,userId,input);
-      if (!asset || asset.content_asset_revision_id !== prepared.revision) return;
+      const asset = await this.current(tx,userId,input,attempt.task.id);
+      if (!asset) return;
       await tx.query(`UPDATE content_assets SET title=$3
         WHERE content_asset_id=$1 AND user_id=$2`, [input.assetId,userId,title]);
       await advanceContentAssetMetadataRevision(tx,userId,input.assetId,asset);

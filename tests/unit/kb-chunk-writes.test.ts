@@ -34,41 +34,27 @@ vi.mock('../../src/modules/kb/split.js',async importOriginal=>({
 }));
 beforeEach(()=>vi.clearAllMocks());
 
-it('keeps the text source row locked for status checks without selecting its body',async()=>{
- const {sourceState:readSourceState}=await vi.importActual<typeof import('../../src/modules/kb/repository.js')>('../../src/modules/kb/repository.js');
- const query=vi.fn<(sql:string,values:unknown[])=>Promise<{rows:{revision:string;content:string}[]}>>(
-  async()=>({rows:[{revision:'saved-revision',content:'saved text'}]}));
- const tx={query} as unknown as Pick<pg.PoolClient,'query'>;
- const source={source_type:'text' as const,source_id:'source',user_id:'user',workspace_id:'workspace'};
-
- await expect(readSourceState(tx,source,true,'status')).resolves.toEqual({revision:'saved-revision',deleted:false,format:'markdown'});
- const statusSql=query.mock.lastCall?.[0];
- expect(statusSql).toContain('FOR UPDATE OF j');
- expect(statusSql).not.toContain('raw_content');
- await expect(readSourceState(tx,source)).resolves.toMatchObject({content:'saved text'});
- expect(query).toHaveBeenLastCalledWith(expect.stringContaining('j.raw_content AS content'),['source','user','workspace']);
-});
-
 const tokenizer={id:'fixture',model:'fixture',maxInputTokens:1000,count:async(text:string)=>text.length};
 const vectorFor=(text:string)=>[1,Number.parseInt(digest(text).slice(0,12),16)];
-async function realDrafts(content:string,mode:IndexMode){
+async function realPlan(content:string,mode:IndexMode){
  const actual=await vi.importActual<typeof import('../../src/modules/kb/split.js')>('../../src/modules/kb/split.js');
- return (await actual.splitKnowledgeContent(content,mode,{tokenizer})).chunks;
+ return actual.splitKnowledgeContent(content,mode,{tokenizer});
 }
+async function realDrafts(content:string,mode:IndexMode){return (await realPlan(content,mode)).chunks;}
 
-function fixture(mode:IndexMode,options:{
+function fixture(_mode:IndexMode,options:{
  count?:number;failBatch?:number;leaseLost?:boolean;planned?:boolean;changedHash?:boolean;
- body?:string;drafts?:KbDraft[];legacyCount?:number;invalidOrdinal?:boolean;reuse?:boolean;maxRetries?:number;
+ body?:string;drafts?:KbDraft[];emptyReason?:'no_model_input';legacyCount?:number;invalidOrdinal?:boolean;reuse?:boolean;maxRetries?:number;
  snapshot?:KbSnapshot;previous?:{build:KbBuild;pointIds:string[]};revision?:string;
 }={}){
- const sourceType=mode==='hybrid'?'content_asset':'text';
+ const sourceType='content_asset' as const;
  const settings=config(),body='Repeated paragraph.\n';
  if(options.maxRetries!==undefined)settings.rag.embeddingMaxRetries=options.maxRetries;
  const snapshot=options.snapshot??snapshotForSource(settings,sourceType,'markdown');
  const drafts:KbDraft[]=options.drafts??Array.from({length:options.count??513},(_,ordinal)=>({ordinal,start:ordinal*body.length,end:(ordinal+1)*body.length,
-  coreStart:ordinal*body.length,coreEnd:(ordinal+1)*body.length,sectionId:null,headingPath:[],content:body,embeddingText:body,
-  contentHash:digest(body),inputHash:digest(body),charCount:body.length,tokenCount:body.length}));
- const source:KbSource={type:sourceType,id:'source',revision:options.revision??'revision',userId:'user',...(sourceType==='text'?{workspaceId:'workspace'}:{}),content:options.body??body.repeat(drafts.length),format:'markdown'};
+  coreStart:ordinal*body.length,coreEnd:(ordinal+1)*body.length,sectionId:null,headingPath:[],content:body,embeddingText:body,sparseText:body,
+  contentHash:digest(body),inputHash:digest(JSON.stringify([body,body])),charCount:body.length,tokenCount:body.length}));
+ const source:KbSource={type:sourceType,id:'source',revision:options.revision??'revision',userId:'user',content:options.body??body.repeat(drafts.length),format:'markdown'};
  const build:KbBuild={id:options.revision? 'build-'+options.revision:'build',source_type:source.type,source_id:source.id,source_revision:source.revision,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId??null}:{}),
   task_id:'task',content_hash:digest(source.content),config_hash:snapshot.configHash,snapshot,status:'pending',published:false,cleanup_status:'pending',chunk_count:options.legacyCount??drafts.length,
   planned:options.planned??false,toc_status:'pending',toc:null};
@@ -88,7 +74,7 @@ function fixture(mode:IndexMode,options:{
   const last=i===drafts.length-1;
   return {ordinal:last&&options.invalidOrdinal?drafts.length:draft.ordinal,point_id:pointIds[i]!,
    source_start:draft.start,source_end:draft.end,content_hash:last&&options.changedHash?'changed':draft.contentHash,
-   input_hash:mode==='hybrid'?draft.inputHash:undefined,index_status:last?'pending':'ready'};
+   input_hash:draft.inputHash,index_status:last?'pending':'ready'};
  }):[];
  const inserts:unknown[][]=[],reuses:unknown[][]=[];
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
@@ -109,11 +95,11 @@ function fixture(mode:IndexMode,options:{
   if(query.startsWith('INSERT INTO kb_')){
    expect(query).toContain('ON CONFLICT(build_id,ordinal) DO NOTHING');inserts.push(values);
    if(inserts.length===options.failBatch)throw new Error('BATCH_WRITE_FAILED');
-   const width=mode==='hybrid'?13:8;
+   const width=13;
    for(let offset=0;offset<values.length;offset+=width){
     const row=values.slice(offset,offset+width);
     stored.push({ordinal:Number(row[1]),point_id:String(row[2]),source_start:Number(row[3]),source_end:Number(row[4]),
-     content_hash:String(row[5]),input_hash:mode==='hybrid'?String(row[11]):undefined,index_status:String(row[7])});
+     content_hash:String(row[5]),input_hash:String(row[11]),index_status:String(row[7])});
    }
    return {rows:[],rowCount:values.length/width};
   }
@@ -156,9 +142,9 @@ function fixture(mode:IndexMode,options:{
  const upsert=vi.fn<(points:readonly IndexPoint[])=>Promise<void>>(async()=>{}),close=vi.fn(async()=>{});
  const deletePoints=vi.fn<(ids:readonly string[])=>Promise<void>>(async()=>{});
  const common={ensureReady:async()=>{},upsert,deletePoints,close,searchKeyword:async()=>[]};
- const index=mode==='hybrid'?{...common,kind:'hybrid' as const,search:async()=>[],hybridSearch:async()=>[]}:{...common,kind:'keyword' as const};
+ const index={...common,kind:'hybrid' as const,search:async()=>[],hybridSearch:async()=>[]};
  vi.mocked(sourceContent).mockResolvedValue(source);vi.mocked(sourceState).mockResolvedValue({revision:source.revision,content:source.content,deleted:!source.content.trim(),format:'markdown'});
- vi.mocked(splitKnowledgeContent).mockResolvedValue({chunks:drafts});
+ vi.mocked(splitKnowledgeContent).mockResolvedValue({chunks:drafts,emptyReason:options.emptyReason});
  const embed=vi.fn(async(texts:string[])=>texts.map(vectorFor));
  const embedding=vi.fn<(snapshot:KbSnapshot)=>EmbeddingAdapter>(()=>({model:'fixture',dimensions:2,embed}));
  const jobs=new KnowledgeIndexJobs(pool,settings,{index:()=>index,tokenizer:async()=>tokenizer,embedding});
@@ -188,13 +174,6 @@ it('batches repeated content asset chunks across boundaries while reusing only r
  expect(f.sql.mock.calls.some(([query])=>query.includes("SET published=true,status='ready'"))).toBe(true);
 });
 
-it('batches keyword metadata without reuse lookups or embedding calls',async()=>{
- const f=fixture('keyword');await f.run();
- expect(f.reuses).toEqual([]);expect(f.inserts.map(values=>values.length/8)).toEqual([256,256,1]);
- expect(f.stored.map(row=>row.point_id)).toEqual(f.pointIds);
- expect(f.upsert.mock.calls.flatMap(([points])=>points)).toHaveLength(513);expect(f.embed).not.toHaveBeenCalled();
-});
-
 it('does not publish a partially inserted plan when a later batch fails',async()=>{
  const f=fixture('hybrid',{failBatch:2});await expect(f.run()).rejects.toThrow('BATCH_WRITE_FAILED');
  expect(f.sql.mock.calls.some(([query])=>query==='ROLLBACK')).toBe(true);
@@ -214,26 +193,30 @@ it('resumes the persisted pending ordinal and still rejects a changed plan befor
  expect(changed.upsert).not.toHaveBeenCalled();
 });
 
-it('publishes both searchable paragraphs with exact source offsets and omits a bare URL',async()=>{
+it('publishes merged searchable paragraphs with exact source offsets and removes a bare URL from index inputs',async()=>{
  const body='正文\n\nhttps://example.org/a\n\n尾段';
  const drafts=await realDrafts(body,'hybrid');
  const f=fixture('hybrid',{body,drafts,reuse:false});
  await f.run();
- expect(f.embed.mock.calls.flatMap(([inputs])=>inputs)).toEqual(['正文\n\n','尾段']);
- expect(f.stored.map(row=>body.slice(row.source_start,row.source_end))).toEqual(['正文\n\n','尾段']);
- expect(f.stored.map(row=>row.ordinal)).toEqual([0,1]);
+ const inputs=f.embed.mock.calls.flatMap(([inputs])=>inputs);
+ expect(inputs).toHaveLength(1);
+ expect(inputs[0]).toContain('正文');
+ expect(inputs[0]).toContain('尾段');
+ expect(inputs[0]).not.toContain('https://');
+ expect(f.stored.map(row=>body.slice(row.source_start,row.source_end))).toEqual([body]);
+ expect(f.stored.map(row=>row.ordinal)).toEqual([0]);
  expect(f.sql.mock.calls.find(([query])=>query.includes("SET published=true,status='ready'"))?.[1]).toEqual([f.build.id,null]);
 });
 
 it.each(['https://example.org/a','https://example.org/'+'x'.repeat(610)])('publishes a body containing only a URL without embedding or upsert (%s)',async body=>{
  const drafts=await realDrafts(body,'hybrid');
- const f=fixture('hybrid',{body,drafts,reuse:false});
+ const {emptyReason}=await realPlan(body,'hybrid');
+ const f=fixture('hybrid',{body,drafts,reuse:false,emptyReason});
  await f.run();
  expect(f.inserts).toHaveLength(0);
  expect(f.embed).not.toHaveBeenCalled();
  expect(f.upsert).not.toHaveBeenCalled();
  expect(f.sql.mock.calls.find(([query])=>query.includes("SET published=true,status='ready'"))?.[1]).toEqual([f.build.id,'no_model_input']);
- expect((await realDrafts(body,'keyword')).map(draft=>draft.content).join('')).toBe(body);
 });
 
 it.each([{legacyCount:3},{invalidOrdinal:true}])('fails a stale persisted plan before writing index points (%j)',async oldPlan=>{
@@ -246,7 +229,7 @@ it.each([{legacyCount:3},{invalidOrdinal:true}])('fails a stale persisted plan b
 });
 
 it.each([false,true])('only marks a partial hybrid build retryable if every failed item can retry (%s)',async retryable=>{
- const body='正文\n\n尾段';
+ const body='# 第一节\n正文\n\n# 第二节\n尾段';
  const drafts=await realDrafts(body,'hybrid');
  if(!retryable)drafts[1]!.embeddingText=' ';
  const f=fixture('hybrid',{body,drafts,reuse:false,maxRetries:0});
@@ -281,8 +264,8 @@ it.each([false,true])('reuses four sections under new indexing settings and reti
 });
 
 async function applyDiffEdit(body:string,revision:string,points:Map<string,IndexPoint>,previous?:{build:KbBuild;pointIds:string[]}){
- const drafts=await realDrafts(body,'hybrid');
- const edit=fixture('hybrid',{body,drafts,reuse:false,revision,previous});
+ const {chunks:drafts,emptyReason}=await realPlan(body,'hybrid');
+ const edit=fixture('hybrid',{body,drafts,emptyReason,reuse:false,revision,previous});
  const misses=edit.pointIds.filter(id=>!points.has(id)).length;
  if(body.trim())await edit.run();
  else await edit.cleanup();
@@ -313,12 +296,21 @@ it.each(Array.from({length:25},(_,index)=>1200+index))('matches a fresh split th
  }
 },30_000);
 
-it.each([255,256,257,513])('embeds one changed block when reordering %i blocks across write batches',async count=>{
- const paragraphs=Array.from({length:count},(_,i)=>i===0?'a'.repeat(499):i===1?'b'.repeat(500):i===2?'c'.repeat(501):'duplicate '+i%20);
+it.each([255,256,257,513])('embeds one changed section when reordering %i explicit sections across write batches',async count=>{
+ const paragraphs=Array.from({length:count},(_,i)=>'# Sample '+i%20+'\n'+(i===0?'a'.repeat(499):i===1?'b'.repeat(500):i===2?'c'.repeat(501):'duplicate '+i%20));
  const points=new Map<string,IndexPoint>();
  // Keep the final separator stable when moving repeated paragraphs.
  const first=await applyDiffEdit(paragraphs.join('\n\n')+'\n\n','one',points);
- paragraphs[128]='changed paragraph';
+ paragraphs[128]='# Sample 8\nchanged paragraph';
  const next=await applyDiffEdit(paragraphs.reverse().join('\n\n')+'\n\n','two',points,first);
  expect(next.embedded).toBe(1);
+});
+
+it('consolidates unheaded paragraphs and recomputes only the changed combined chunks on reorder',async()=>{
+ const paragraphs=Array.from({length:255},(_,i)=>'sample paragraph '+i);
+ const points=new Map<string,IndexPoint>();
+ const first=await applyDiffEdit(paragraphs.join('\n\n')+'\n\n','one',points);
+ expect(first.pointIds.length).toBeLessThan(paragraphs.length/10);
+ const next=await applyDiffEdit(paragraphs.reverse().join('\n\n')+'\n\n','two',points,first);
+ expect(next.embedded).toBeLessThan(paragraphs.length/10);
 });

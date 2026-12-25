@@ -9,11 +9,15 @@ export interface Attempt {
   owner: string;
   version: number;
   attempt: number;
+  /** Local monotonic time sampled before the database grants or renews the lease. */
+  leaseStartedAt?: number;
   beforeCommit?: (tx: pg.PoolClient) => Promise<void>;
   signal?: AbortSignal;
   /** An attempt holding a session during storage I/O can renew its lease on that connection. */
   heartbeatClient?: pg.PoolClient;
   stepOutcome?: TaskStepOutcome;
+  /** In-memory phase for diagnosing a failed delivery in the structured log. */
+  diagnosticStage?: string;
 }
 
 export interface TaskCompletion {

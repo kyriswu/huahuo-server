@@ -13,7 +13,7 @@ export function acceptanceConfig(role:'api-server'|'worker'|'scheduler'|'migrate
     throw new Error('RAG_ACCEPTANCE_REQUIRES_ISOLATED_DEPENDENCIES');
   const cfg=loadTestConfig(role,{...env,...testJwtEnv,DATABASE_URL:database,APP_ENV:'test',ALLOW_MOCK_PROVIDERS:'true',
     APP_TOKEN_SECRET:'rag-acceptance-fixture-'.repeat(3),APP_PUBLIC_BASE_URL:'http://rag-acceptance.test',LOG_LEVEL:'silent',
-    REDIS_KEY_PREFIX:prefix,STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:storage,KB_INDEX_LAYOUT:'sparse-v1',
+    REDIS_KEY_PREFIX:prefix,STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:storage,
     RAG_PROVIDER_MODE:'mock',RAG_RERANK_PROVIDER:'disabled',RAG_SOURCE_ALLOWED_HOSTS:'fixture.test',WORKER_QUEUES:'indexing'});
   configureTestMilvus(cfg);
   cfg.kb.contentAssetEnabled=true;

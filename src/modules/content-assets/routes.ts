@@ -1,4 +1,6 @@
 import { assetSources, sourceKinds, sourceKindSchema, sourcePairCount, sourcesForKind, type SourceFor } from '../../contracts/asset-source.js';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { registerRecorderSyncRoutes } from '../recorder-sync/routes.js';
 import { ChatSource } from './chat-source.js';
 import { AssetProcessingSchema } from '../funasr/recording-status.js';
@@ -13,17 +15,26 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import { Envelope, Id, Text, Strict } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
 import { idempotencyKey } from '../identity/routes.js';
-import type { InsightExecutor } from './insight-executor.js';
 import { ASSET_TAG_PAGE_SIZE, ContentAssetService, contentAssetPartTitles } from './service.js';
 import type { StorageService } from '../storage/service.js';
-import { contentAssetImageViews, contentAssetListImageViews, contentAssetPartImageView } from './content-asset-image-view.js';
+import { contentAssetImageViews, contentAssetListImageViews, listThumbnailLimit, contentAssetPartImageView } from './content-asset-image-view.js';
 import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './content-asset-detail-view.js';
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
 import { withRequestCancellation } from '../../http/request-cancellation.js';
-import { createGraphReadGate } from '../asset-graph/query.js';
+import { createBackgroundReadGate, withBackgroundRead } from '../../http/background-reads.js';
+import type { WorkGate } from '../../lib/work-gate.js';
+import { createGraphReadGate, createGraphTopologyReadGate } from '../asset-graph/query.js';
 import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
+const compress = promisify(gzip);
+function acceptsGzip(header = '') {
+  return header.split(',').some(value => {
+    const [name, ...parameters] = value.trim().toLowerCase().split(';');
+    const quality = parameters.find(parameter => parameter.trim().startsWith('q='));
+    return name?.trim() === 'gzip' && (!quality || Number(quality.trim().slice(2)) > 0);
+  });
+}
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
 const empty=Type.Object({},Strict), fp=Type.Object({folderId:Id},Strict), contentAssetParams=Type.Object({contentAssetId:Id},Strict);
 const auth=async(req:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');req.authScope=readTrustedScope(req.headers,req.id);idempotencyKey(req,req.method==='GET'?'forbidden':'required');};
@@ -62,8 +73,9 @@ const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional
 export const assetGraphPath = '/api/v1/asset-graph';
 const assetGraphResponse = Envelope(Type.Object({
   scope: Type.Union([Type.Literal('overview'), Type.Literal('focus')]),
+  relatedAssetCount: Type.Optional(Type.Integer({minimum:0,description:'关联首屏中该资产的可见关联资产总数，双向去重，不含自身。'})),
   nodes: Type.Array(Type.Object({assetId:Id, title:Type.String(), kind:AssetKindSchema, createdAt:Type.String()},Strict),{maxItems:100}),
-  edges: Type.Array(Type.Object({sourceId:Id,targetId:Id},Strict),{maxItems:200}),
+  edges: Type.Array(Type.Object({sourceId:Id,targetId:Id,displayPriority:Type.Integer({minimum:1,maximum:3})},Strict),{maxItems:200}),
   hasMore: Type.Boolean(), nextCursor: Type.Union([Type.String(),Type.Null()]),
   nodesTruncated: Type.Boolean(), edgesTruncated: Type.Boolean(),
 },Strict));
@@ -110,7 +122,7 @@ const decimalCount = Type.String({pattern:'^(0|[1-9][0-9]*)$'});
 const contentAssetListItem=Type.Object({
  tags:Type.Array(Type.Object({displayName:Type.String()},Strict)),
  wordCount:decimalCount, imageCount:Type.Optional(decimalCount), durationMs:Type.Optional(decimalCount),
- thumbnails:Type.Array(Type.Object({url:imageUrl},Strict)),
+ thumbnails:Type.Array(Type.Object({url:imageUrl},Strict), { maxItems: listThumbnailLimit, description: '按原图顺序返回前两张可用缩略图。imageCount 为原图总数。' }),
  iconUrl:Type.Union([imageUrl, Type.Null()]), subtitle:Type.Union([linkSubtitle, Type.Null()]),
  originalResourceId:Type.Optional(Id),processing:Type.Optional(AssetProcessingSchema),contentAssetId:Id,
  folderId:Type.Union([Id,Type.Null()]),title:Type.String(),state:Type.Literal('active'),contentAssetRevisionId:Id,
@@ -133,16 +145,58 @@ const partView = Type.Union([
  },Strict),
 ]);
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
-export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,insight?:InsightExecutor){const guard=auth;
- const graphReads=createGraphReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5);
+export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,
+ backgroundReads:WorkGate=createBackgroundReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5)){const guard=auth;
+ const poolMax=contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5;
+ const graphReads=createGraphReadGate(poolMax);
+ const topologyReads=createGraphTopologyReadGate(poolMax,graphReads);
+ const graphAssetsResponse=Envelope(Type.Array(Type.Object({
+  assetId:Id,title:Type.String(),kind:AssetKindSchema,createdAt:Type.String(),
+ },Strict),{maxItems:100}));
  app.get(assetGraphPath,{preHandler:guard,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
-  cursor:Type.Optional(Type.String({maxLength:512}))},Strict),response:{200:assetGraphResponse,...errors}}},
+  cursor:Type.Optional(Type.String({maxLength:512})),
+  view:Type.Optional(Type.Union([Type.Literal('topology'),Type.Literal('assets')])),
+  ids:Type.Optional(Type.String({maxLength:3700})),q:Type.Optional(Type.String({maxLength:240})),
+ },Strict),response:{200:{content:{'application/json':{schema:Type.Union([assetGraphResponse,graphAssetsResponse])},
+  'application/octet-stream':{schema:Type.String({format:'binary'})}}},...errors}}},
   async (req,reply)=>withRequestCancellation(reply,async signal=>{
-   const input=req.query as {focusAssetId?:string;cursor?:string},caller=scope(req);
+   const input=req.query as {focusAssetId?:string;cursor?:string;view?:'topology'|'assets';ids?:string;q?:string},caller=scope(req);
+   const sphere = req.headers.accept?.includes('profile="sphere"') ?? false;
+   if(input.view && (input.focusAssetId!==undefined || input.cursor!==undefined))
+    throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
+   if(input.view==='topology'){
+    if(input.ids!==undefined || input.q!==undefined)throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
+    const started=performance.now();
+    let outcome:GraphReadOutcome='success';
+    try{
+     return await topologyReads(caller.userId,signal,async()=>{
+      const buffer=await contentAssets.assetGraphTopology(caller,signal,sphere,
+       seconds=>app.metrics?.recordGraphConnectionWait('topology',seconds));
+      reply.type('application/octet-stream').header('Vary','Accept, Accept-Encoding');
+      if(acceptsGzip(req.headers['accept-encoding'])&&buffer.length>=32768){
+       const compressed=await compress(buffer,{level:1});
+       signal.throwIfAborted();
+       return reply.header('Content-Encoding','gzip').send(compressed);
+      }
+      return reply.send(buffer);
+     });
+    }catch(error){
+     outcome=signal.aborted?'cancelled':error instanceof DomainError&&error.code==='ASSET_GRAPH_BUSY'?'busy':'failure';
+     if(error instanceof DomainError&&error.statusCode===503)reply.header('Retry-After','1');
+     throw error;
+    }finally{
+     try{app.metrics?.recordGraphRead('topology',outcome,(performance.now()-started)/1000);}catch{/* Diagnostics must not affect the response. */}
+    }
+   }
+   if(input.view==='assets'){
+    const rows=await graphReads(caller.userId,signal,()=>contentAssets.assetGraphAssets(caller,input,signal));
+    return success(rows,req.id);
+   }
+   if(input.ids!==undefined || input.q!==undefined)throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
    const view=input.focusAssetId?'focus':'overview',started=performance.now();
    let outcome:GraphReadOutcome='success';
    try{
-    const result=await graphReads(caller.userId,signal,()=>contentAssets.assetGraph(caller,input,signal,
+    const result=await graphReads(caller.userId,signal,()=>contentAssets.assetGraph(caller,sphere ? {...input,sphere} : input,signal,
      seconds=>app.metrics?.recordGraphConnectionWait(view,seconds)));
     return success(result,req.id);
    }catch(error){
@@ -198,12 +252,23 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.get('/api/v1/folders/:folderId',{preHandler:guard,schema:{params:fp,querystring:empty,response:{200:Envelope(folder),...errors}}},async req=>success(await contentAssets.getFolder(scope(req),(req.params as {folderId:string}).folderId),req.id));
  for(const op of ['update','move'] as const){const url=op==='update'?'/api/v1/folders/:folderId':'/api/v1/folders/:folderId/move';app[op==='update'?'patch':'post'](url,{preHandler:guard,schema:{params:fp,body:op==='update'?Type.Object({displayName:Text(120)},Strict):Type.Object({parentFolderId:Type.Union([Id,Type.Null()])},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};const b=req.body as {displayName?:string;parentFolderId?:string|null};const etag=String(req.headers['if-match']??'');return success(op==='update'?await contentAssets.updateFolder(scope(req),p.folderId,b.displayName!,etag,idempotencyKey(req,'required')!):await contentAssets.moveFolder(scope(req),p.folderId,b.parentFolderId??null,etag,idempotencyKey(req,'required')!),req.id);});}
  for(const action of ['delete','restore'] as const)app[action==='delete'?'delete':'post'](`/api/v1/folders/:folderId${action==='restore'?'/restore':''}`,{preHandler:guard,schema:{params:fp,body:empty,querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};return success(await contentAssets.deleteFolder(scope(req),p.folderId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!,action==='restore'),req.id);});
- app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; sourceKind?: string[]; bindingId?:string; name?:string; keyword?:string}}>('/api/v1/content-assets', {
+ app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; sourceKind?: string[]; bindingId?:string; name?:string; keyword?:string; contentAssetId?:string[]}}>('/api/v1/content-assets', {
   preHandler: guard,
+  onSend: async (req, reply, payload) => {
+   if (reply.statusCode !== 200 || typeof payload !== 'string') return payload;
+   reply.header('Vary', 'Accept-Encoding');
+   if (!acceptsGzip(req.headers['accept-encoding']) || Buffer.byteLength(payload) < 2048) return payload;
+   const compressed = await compress(payload, { level: 1 });
+   reply.header('Content-Encoding', 'gzip');
+   return compressed;
+  },
   schema: {
+   description: '按创建时间和资产 ID 倒序读取资产卡片，也可按 ID 批量更新已有卡片。',
    querystring: Type.Object({
     bindingId: Type.Optional(Id),
     cursor: Type.Optional(Type.String({minLength: 1, maxLength: 512})),
+    contentAssetId: Type.Optional(Type.Array(Id, {minItems:1,maxItems:CONTENT_ASSET_PAGE_SIZE,
+     description:'重复传入待更新的资产 ID。只返回本人有效且符合筛选的资产，不能与游标同时使用。'})),
     assetKind: Type.Optional(Type.Array(AssetKindSchema, {minItems: 1, maxItems: sourcePairCount,
      description: '多选时重复传 assetKind。与 sourceKind 同传时按位置一一配对，保留重复类型。'})),
     sourceKind: Type.Optional(Type.Array(sourceKindSchema, {minItems: 1, maxItems: sourcePairCount,
@@ -219,15 +284,19 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
     sourceKinds: sourceKindsSchema,
    }, Strict)), ...errors},
   },
- }, async req => {
+ }, async (req, reply) => {
   const owner = scope(req);
-  const {cursor, assetKind, bindingId, name, keyword} = req.query;
-  if (name !== undefined && keyword !== undefined) throw new DomainError(400, 'BAD_REQUEST');
-  const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, req.query.sourceKind);
-  return success({
-   ...page,
-   items: await contentAssetListImageViews(storage, owner, page.items),
-  }, req.id);
+  const {cursor, assetKind, bindingId, name, keyword, contentAssetId, sourceKind} = req.query;
+  if ((name !== undefined && keyword !== undefined) || (cursor !== undefined && contentAssetId !== undefined)) throw new DomainError(400, 'BAD_REQUEST');
+  const read = async () => {
+   const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, contentAssetId, sourceKind);
+   return success({
+    ...page,
+    items: await contentAssetListImageViews(storage, owner, page.items),
+   }, req.id);
+  };
+  return contentAssetId===undefined ? read()
+    : withBackgroundRead(backgroundReads,owner.userId,reply,'BACKGROUND_READ_BUSY',read);
  });
  app.post('/api/v1/content-asset-imports',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:Type.Object({sourceKind:Type.String({enum:sourcesForKind('file')}),title:Text(240),mimeType:Type.Union([Type.Literal('text/plain'),Type.Literal('text/markdown')]),content:Type.String({minLength:1,maxLength:EDITABLE_MARKDOWN_MAX_CHARS}),folderId:Type.Optional(Type.Union([Id,Type.Null()])),sourceUrl:Type.Optional(Type.String({maxLength:2048})),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64)},Strict),{maxItems:100}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const result=await contentAssets.importContentAsset(scope(req),req.body as Parameters<ContentAssetService['importContentAsset']>[1],idempotencyKey(req,'required')!);return success({...result,contentAsset:await contentAssetView(req,result.contentAsset)},req.id);});
  app.post<{Body:Parameters<ContentAssetService['createContentAsset']>[1]}>('/api/v1/content-assets',{
@@ -243,14 +312,12 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.post<{Params:{contentAssetId:string}}>('/api/v1/content-assets/:contentAssetId/insight',{
   preHandler:guard, bodyLimit:1024,
   schema:{params:contentAssetParams,querystring:empty,
-    description:'洞察一下。请求无正文或为空对象，需要幂等键。成功后直接保存到 germination。',
+    description:'洞察一下。读取当前资产文字及原图作为输入，请求无正文或为空对象，需要幂等键。成功后直接保存到 germination。',
     response:{200:insightResponse,202:insightResponse,422:ErrorSchema,...errors}},
  },async (req,reply)=>{
   if (req.body !== undefined && (!req.body || typeof req.body!=='object' || Array.isArray(req.body) || Object.keys(req.body).length))
    throw new DomainError(400,'INSIGHT_INPUT_INVALID');
-  if (!insight) throw new DomainError(503,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
-  const authMethod=req.headers['x-huahuo-auth-method']==='cookie'?'cookie':'bearer';
-  const result=await contentAssets.startInsight({...scope(req),authMethod},req.params.contentAssetId,idempotencyKey(req,'required')!,insight);
+  const result=await contentAssets.startInsight(scope(req),req.params.contentAssetId,idempotencyKey(req,'required')!);
   return reply.code(result.insightStatus==='processing'?202:200).send(success(result,req.id));
  });
  app.get<{Params:{contentAssetId:string};Querystring:{revisionId?:string}}>('/api/v1/content-assets/:contentAssetId',{

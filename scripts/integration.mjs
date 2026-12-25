@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { integrationGroup } from './integration-groups.mjs';
+import { integrationGroup, compatibilityTestPassed } from './integration-groups.mjs';
 import { cloudMilvusConfig, IsolatedCloudMilvus, TestMilvusError } from './integration-milvus.mjs';
 
 // Separate ephemeral dependencies; never read .env or touch the business stack.
@@ -24,6 +24,8 @@ const ragDiff = process.argv.includes('--rag-diff');
 const ragAcceptance = process.argv.includes('--rag-acceptance');
 const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
+const MANTICORE_IMAGE=readFileSync(join(root,'infra/manticore/test-image.lock'),'utf8').trim();
+const MANTICORE_CONFIG='/etc/manticoresearch/huahuo-test.conf';
 const runId = randomBytes(16).toString('hex');
 const database = `huahuo_test_${runId}`;
 const drainDatabase = `${database}_drain`;
@@ -36,9 +38,16 @@ let cloudMilvus;
 class IntegrationError extends Error {
   constructor(code) { super(code); this.name = 'IntegrationError'; }
 }
-function docker(args, code = 'TEST_DOCKER_COMMAND_FAILED') {
-  try { return execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
-  catch { throw new IntegrationError(code); }
+function docker(args, code = 'TEST_DOCKER_COMMAND_FAILED', timeout = 30_000) {
+  try { return execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+  catch (error) {
+    if (code === 'TEST_MANTICORE_BOOTSTRAP_FAILED') {
+      const phase = typeof error.stderr === 'string' && error.stderr.match(/^TEST_MANTICORE_(?:SOCKET_NOT_READY|AUTH_INITIALIZATION_FAILED|AUTH_NOT_READY|SCHEMA_FAILED)$/mu);
+      if (phase) throw new IntegrationError(phase[0]);
+      if (error.code === 'ETIMEDOUT') throw new IntegrationError('TEST_MANTICORE_BOOTSTRAP_TIMEOUT');
+    }
+    throw new IntegrationError(code);
+  }
 }
 function checkInterrupted() { if (interrupted) throw new IntegrationError('TEST_INTERRUPTED'); }
 function inspectOwned(resource) {
@@ -59,6 +68,12 @@ function create(kind, args) {
   // Copy the same bootstrap into this disposable container before its first start.
   if (kind === 'postgres') {
     docker(['cp', join(root, 'infra/postgres/init') + '/.', id + ':/docker-entrypoint-initdb.d/'], 'TEST_BOOTSTRAP_COPY_FAILED');
+  }
+  if (kind === 'manticore') {
+    // The container user must be able to read the same pinned config on both
+    // the Linux CI runner and Desktop. Copy it into the entrypoint-owned tree.
+    docker(['cp',join(root,'deploy/k8s/manticore/environments/test/manticore.conf'),id+':'+MANTICORE_CONFIG],
+      'TEST_MANTICORE_CONFIG_COPY_FAILED');
   }
   docker(['start', id], 'TEST_CONTAINER_START_FAILED');
   return resource;
@@ -101,7 +116,7 @@ try {
   if (realpathSync(process.cwd()) !== root) throw new IntegrationError('SERVER_ROOT_REQUIRED');
   const endpoint = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], 'LOCAL_DOCKER_REQUIRED');
   if (!endpoint.startsWith('unix://') || (process.env.DOCKER_HOST && !process.env.DOCKER_HOST.startsWith('unix://'))) throw new IntegrationError('LOCAL_DOCKER_REQUIRED');
-  docker(['image', 'inspect', PG_IMAGE, REDIS_IMAGE, ...(withMilvus ? [MILVUS_IMAGE] : [])], 'TEST_LOCAL_IMAGES_REQUIRED');
+  docker(['image', 'inspect', PG_IMAGE, REDIS_IMAGE, MANTICORE_IMAGE, ...(withMilvus ? [MILVUS_IMAGE] : [])], 'TEST_LOCAL_IMAGES_REQUIRED');
   tempDirectory = mkdtempSync(join(tmpdir(), 'huahuo-integration-'));
   const credentialsPath = join(tempDirectory, 'postgres.env');
   const variables = { POSTGRES_USER: 'huahuo_bootstrap', POSTGRES_DB: database, POSTGRES_INITDB_ARGS: '--auth-host=scram-sha-256' };
@@ -116,16 +131,16 @@ try {
     '-e', 'ETCD_USE_EMBED=true',
     '-e', 'ETCD_DATA_DIR=/var/lib/milvus/etcd', '-e', 'COMMON_STORAGETYPE=local', '-e', 'DEPLOY_MODE=STANDALONE',
     '-p', '127.0.0.1::19530', '-p', '127.0.0.1::9091', MILVUS_IMAGE, 'milvus', 'run', 'standalone']) : undefined;
-  const manticore = withManticore ? create('manticore', [
+  const manticore = create('manticore', [
     '--memory', '1g', '--cpus', '0.5', '--tmpfs', '/var/lib/manticore:rw',
-    '-v', join(root, 'deploy/k8s/manticore/environments/test/manticore.conf') + ':/etc/huahuo-manticore/manticore.conf:ro',
-    '-p', '127.0.0.1::9308', readFileSync(join(root, 'deploy/k8s/manticore/environments/test/image.lock'), 'utf8').trim(),
-    'searchd', '--config', '/etc/huahuo-manticore/manticore.conf', '--nodetach',
-  ]) : undefined;
+    '-p', '127.0.0.1::9308', MANTICORE_IMAGE,
+    'searchd', '--config', MANTICORE_CONFIG, '--nodetach',
+  ]);
   const pgPort = boundPort(postgres, 5432), redisPort = boundPort(redis, 6379);
   // Allow only process-launch essentials. Inherited DB/model/service credentials,
   // NODE_OPTIONS preloads and dotenv settings cannot reach the test subprocess.
-  const testEnv = {};
+  // Nested fixtures must inspect the same local engine that owns this run.
+  const testEnv = { DOCKER_HOST: endpoint };
   for (const key of ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TZ', 'TERM', 'CI', 'VOLTA_HOME', 'VOLTA_FEATURE_PNPM']) if (process.env[key] !== undefined) testEnv[key] = process.env[key];
   // Opt in explicitly to the local native fixture (input.mp4, expected output.wav and convert).
   const nativeFixture = process.argv.find(arg => arg.startsWith('--video-native-fixture='));
@@ -154,26 +169,33 @@ try {
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
   });
   if (manticore) {
-    const sql = ['file-documents-v1.sql','asset-graph-v1.sql','external-world-v1.sql'].map(name => readFileSync(join(root,'infra/manticore',name),'utf8')).join('\n');
+    const sql = ['file-documents-v1.sql','chat-messages-v1.sql','asset-graph-v1.sql','external-world-v1.sql'].map(name => readFileSync(join(root,'infra/manticore',name),'utf8')).join('\n');
     // Bootstrap only the disposable container. The runner captures the two scoped tokens in memory.
     const tokens = docker(['exec', manticore.id, 'bash', '-ec', `
-      for i in {1..80}; do
-        if test -s /var/run/manticore/searchd.pid && (exec 3<>/dev/tcp/127.0.0.1/9306) 2>/dev/null; then break; fi
+      set -o pipefail
+      deadline=$((SECONDS+30))
+      until (exec 3<>/dev/tcp/127.0.0.1/9306) 2>/dev/null; do
+        if (( SECONDS >= deadline )); then echo TEST_MANTICORE_SOCKET_NOT_READY >&2; exit 1; fi
         sleep 0.2
       done
       export MYSQL_PWD=$(cat /proc/sys/kernel/random/uuid)
-      printf 'admin\\n%s\\n%s\\n' "$MYSQL_PWD" "$MYSQL_PWD" |
-        gosu manticore searchd --config /etc/huahuo-manticore/manticore.conf --auth-non-interactive >/dev/null
-      for i in {1..30}; do
-        mysql --no-defaults -h127.0.0.1 -P9306 -uadmin -BN -e "SELECT 1" >/dev/null 2>&1 && break
+      if ! printf 'admin\\n%s\\n%s\\n' "$MYSQL_PWD" "$MYSQL_PWD" |
+        gosu manticore searchd --config /etc/manticoresearch/huahuo-test.conf --auth-non-interactive >/dev/null; then
+        echo TEST_MANTICORE_AUTH_INITIALIZATION_FAILED >&2; exit 1
+      fi
+      deadline=$((SECONDS+30))
+      until mysql --no-defaults -h127.0.0.1 -P9306 -uadmin --connect-timeout=1 -BN -e 'SELECT 1' >/dev/null 2>&1; do
+        if (( SECONDS >= deadline )); then echo TEST_MANTICORE_AUTH_NOT_READY >&2; exit 1; fi
         sleep 0.2
       done
-      mysql --no-defaults -h127.0.0.1 -P9306 -uadmin -BN <<SQL
+      if ! mysql --no-defaults -h127.0.0.1 -P9306 -uadmin -BN <<SQL
 ${sql}
 CREATE USER 'asset_api' IDENTIFIED BY '$(cat /proc/sys/kernel/random/uuid)';
 CREATE USER 'asset_worker' IDENTIFIED BY '$(cat /proc/sys/kernel/random/uuid)';
 GRANT read ON 'huahuo_file_document_chunks_v1' TO 'asset_api';
 GRANT write ON 'huahuo_file_document_chunks_v1' TO 'asset_api';
+GRANT read ON 'huahuo_chat_messages_v1' TO 'asset_api';
+GRANT write ON 'huahuo_chat_messages_v1' TO 'asset_api';
 GRANT read ON 'huahuo_file_document_chunks_v1' TO 'asset_worker';
 GRANT write ON 'huahuo_file_document_chunks_v1' TO 'asset_worker';
 GRANT read ON 'huahuo_asset_graph_slots_v1' TO 'asset_worker';
@@ -187,7 +209,9 @@ GRANT write ON 'world_source_blocks_v1' TO 'asset_worker';
 GRANT read ON 'world_search_chunks_v1' TO 'asset_api';
 GRANT read ON 'world_search_chunks_v1' TO 'asset_worker';
 GRANT write ON 'world_search_chunks_v1' TO 'asset_worker';
-SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t')[0]);
+SQL
+      then echo TEST_MANTICORE_SCHEMA_FAILED >&2; exit 1; fi
+    `], 'TEST_MANTICORE_BOOTSTRAP_FAILED', 90_000).split('\n').map(line => line.split('\t')[0]);
     if (tokens.length !== 2 || tokens.some(token => !/^[a-f0-9]{64}$/.test(token))) throw new IntegrationError('TEST_MANTICORE_ROLES_FAILED');
     testEnv.TEST_MANTICORE_URL = 'http://127.0.0.1:' + boundPort(manticore, 9308);
     [testEnv.TEST_MANTICORE_READER, testEnv.TEST_MANTICORE_WRITER] = tokens;
@@ -231,7 +255,9 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
   const rehearsalExit = await new Promise((resolve, reject) => {
     // Rehearse each isolated database, but publish the shared schema diff once.
     const env = { ...testEnv };
-    if (!group || group.name === 'rest') env.GITHUB_STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
+    if (process.env.GITHUB_STEP_SUMMARY && (!group || ['rest', 'remaining'].includes(group.name))) {
+      env.GITHUB_STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
+    }
     child = spawn('node', ['--import', 'tsx', 'src/entrypoints/release-rehearsal.ts'], { cwd: root, env, stdio: 'inherit' });
     child.once('error', () => reject(new IntegrationError('TEST_PROCESS_START_FAILED')));
     child.once('exit', code => resolve(code));
@@ -239,13 +265,10 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
   checkInterrupted();
   if (rehearsalExit !== 0) throw new IntegrationError('TEST_RELEASE_REHEARSAL_FAILED');
 
-  // Mirror the shared test runtime's existing reads with minimal grants for
-  // the disposable suite's separate Worker and Admin logins.
+  // Only the disposable Admin login needs a fixture for the shared runtime’s existing recorder access.
   const fixtureOwner = new pg.Client({ connectionString: testEnv.TEST_DATABASE_MIGRATION_URL });
   try {
     await fixtureOwner.connect();
-    await fixtureOwner.query(`GRANT SELECT (id, user_id, revoked_at, expires_at, access_expires_at)
-      ON public.user_sessions TO huahuo_worker`);
     await fixtureOwner.query(`GRANT SELECT (user_id, device_id, unbound_at, bound_at, binding_id)
       ON public.recorder_bindings TO huahuo_admin`);
   } finally { await fixtureOwner.end(); }
@@ -260,10 +283,12 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
       ? ['exec','vitest','run','tests/integration/world-', 'tests/integration/system-tags.test.ts', 'tests/integration/migration-upgrade.test.ts',
         'tests/integration/no-foreign-keys.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude','**/.local/**']
       : withManticore
-      ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', 'tests/integration/document-extraction.test.ts', 'tests/integration/release-gates.test.ts',
-        '-t', 'Manticore|publishes incremental graph links|indexes imported documents for RAG|applies the default document parsing and outline policy|publishes shared file metadata only']
+      ? ['exec', 'vitest', 'run', 'tests/integration/chat.test.ts', 'tests/integration/knowledge-base.test.ts', 'tests/integration/document-extraction.test.ts', 'tests/integration/release-gates.test.ts',
+        '-t', '^chat\\b|Manticore|publishes incremental graph links|indexes imported documents for RAG|applies the default document parsing and outline policy|publishes shared file metadata only']
       : args.length === 1 && args[0] === '--jev'
       ? ['exec', 'vitest', 'run', 'tests/integration/jev.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude', '**/.local/**']
+      : args.length === 1 && args[0] === '--speech'
+      ? ['exec', 'vitest', 'run', 'tests/integration/speech.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude', '**/.local/**']
       : ragAcceptance ? ['exec','vitest','run','tests/integration/rag-acceptance.test.ts'] : group ? group.suite : ragDiff
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
       : voiceprintFixture || process.argv.includes('--voiceprint')
@@ -285,8 +310,7 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
   if (evidenceReport) {
     try {
       const report = JSON.parse(readFileSync(evidenceReport, 'utf8'));
-      if (!report.testResults.some(file => file.name === join(root, evidenceFile)
-        && file.assertionResults.some(test => test.status === 'passed'))) throw new Error();
+      if (!compatibilityTestPassed(report, join(root, evidenceFile), plan.database.compatibilityEvidence.caseName)) throw new Error();
     } catch { throw new IntegrationError('TEST_SCHEMA_COMPATIBILITY_EVIDENCE_NOT_EXECUTED'); }
   }
   console.log(`Real isolated PostgreSQL/Redis${milvus || withCloudMilvus ? '/Milvus' : ''}${manticore ? '/Manticore' : ''} integration ${group ? 'group ' + group.name : 'suite'} passed.`);
@@ -310,6 +334,18 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
       if (state.Status === 'exited' || state.Dead) {
         console.error(JSON.stringify({ code: 'TEST_DEPENDENCY_EXITED', dependency: resource.kind,
           exitCode: state.ExitCode, oomKilled: state.OOMKilled }));
+        if (resource.kind==='manticore') {
+          // Startup logs contain only this disposable instance. Limit diagnostics
+          // to failure lines and omit any authentication-related line.
+          try {
+            const logs=docker(['logs','--tail','40',resource.id]);
+            for(const line of logs.split('\n').filter(line=>/fatal|error|denied|failed|permission/iu.test(line)
+              && !/token|password|authorization|secret|credential/iu.test(line)))
+              console.error(JSON.stringify({code:'TEST_MANTICORE_STARTUP',detail:line.slice(0,300)}));
+          } catch {
+            // Continue removing the disposable container if its logs are unavailable.
+          }
+        }
         process.exitCode ||= 1;
       }
       docker(['rm', '--force', resource.id], 'TEST_CONTAINER_CLEANUP_FAILED');

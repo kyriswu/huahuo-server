@@ -24,7 +24,7 @@ const cleanup = Type.Object({stage:Type.Literal('cleanup'),previous:id,current:i
 export type SavePlan = Static<typeof save>;
 export type IndexPlan = Static<typeof index>;
 export type CleanupPlan = Static<typeof cleanup>;
-export type Action = 'fetch'|'save'|'index'|'idle'|'reconcile'|'repair'|'blocked'|'revoke';
+export type Action = 'fetch'|'waiting_asr'|'save'|'index'|'idle'|'reconcile'|'repair'|'blocked'|'revoke';
 type Operation = {stage:'fetch'} | {stage:'revoke'; at:Date} | SavePlan |
   {stage:'index'; resume?:IndexPlan} | CleanupPlan;
 
@@ -38,7 +38,7 @@ export function operation(item:{next_action:Action; pending_plan:unknown; revoke
     return {stage:'revoke',at};
   }
   ensure(!at,invalid);
-  if (action==='fetch') {
+  if (action==='fetch' || action==='waiting_asr') {
     ensure(plan===null || Value.Check(fetchProgress,plan),invalid);
     return {stage:'fetch'};
   }

@@ -43,7 +43,7 @@
 | `database.migrations` | 相对基准新增 SQL 的完整文件名清单；没有变化填 `[]` |
 | `database.verifySql` | 本期 `scripts/release/changes/<id>/verify-db.sql`；有 SQL 或数据库代码变化必须提供 |
 | `database.preflightSql` | 可选的 `scripts/release/changes/<id>/preflight-db.sql`，在本期第一条待执行迁移前检查旧结构和数据。条件随中间迁移失效时，用 `database.preflightThrough` 填最后适用的迁移文件名 |
-| `database.compatibilityEvidence` | 声明可滚动且 CI 发现改名、删表或删列、变更类型、默认值或新增约束等风险时，提供 `test` 指向在隔离库执行的旧版读写集成用例，或用 `retiredCallers` 引用旧调用方退出的依据 |
+| `database.compatibilityEvidence` | 声明可滚动且 CI 发现改名、删表或删列、变更类型、默认值或新增约束等风险时，用 `test` 指向隔离库集成测试文件，`caseName` 填写 Vitest 报告中的完整旧版读写用例名。候选审查要求明确用例，该用例必须唯一且通过；仅在直接重验旧的文件级清单时要求文件中的每条用例均通过。也可用 `retiredCallers` 引用旧调用方退出的依据 |
 | `database.dataChange` | `none`、`inline` 或 `separate`；后两种必须说明理由 |
 | `configuration` | `reuse` 或 `candidate`；变更键、角色、是否必填/有默认值和已审配置文件，无真实值 |
 | `dependencies` | 必要外部依赖及本期 `verify-external.mjs`；同一文件只运行一次 |
@@ -148,9 +148,9 @@ pnpm release:check
 
 集成运行器只创建临时 PostgreSQL 和 Redis。增量候选从计划的基准 SQL 建库并执行候选增量，空库候选直接应用新基线。两者均执行数据库断言、各角色权限检查和重复迁移，再跑业务集成。隔离结果覆盖标明的迁移路径，实际发布另行核对目标配置、数据规模、锁与外部依赖。
 
-完整 CI 在同一台运行机并行执行两组集成测试。第一组单独跑 `funasr-workflow.test.ts`，第二组自动发现其余文件，新增测试默认进入第二组。每组使用独立的临时 PostgreSQL、Redis 和凭据，单组内串行执行。发布计划指定的兼容性用例由所属组核实通过。两组均通过并完成清理后，集成检查才成功。单元测试用 Vitest 的文件清单核对两组无重复、无遗漏。
+完整 GitHub CI 使用三个标准 runner 并行执行独立集成任务：`funasr` 组覆盖 FunASR，`workflows` 组覆盖文档提取、知识库、声纹以及任务投递、预留、不变量和发布排空，`remaining` 组自动发现其余文件。每组拥有独立的临时 PostgreSQL、Redis 和凭据，组内串行执行。单元和契约测试步骤同时运行已有 H5 功能测试。50,000 节点的大规模布局用例在图谱行为源码、对应容量用例、依赖锁或相关测试运行配置变更时单独串行执行；其他 H5 页面、图谱 CSS/说明、后端及仅修改常规测试命令不触发这一容量检查。完整手动检查或比较基准缺失时执行完整容量用例。发布清单指定的兼容性用例由所属组核实通过。所有集成任务成功且完成清理后，`Server CI` 才成功；用 Vitest 文件清单核对矩阵覆盖无重复、无遗漏。正常 `test` 合并提交的 push CI 可复用该 PR 的完整集成结果。当且仅当合并的两个父提交、基线与实际 checkout 的 Git tree 均与 GitHub 完成的同一 PR 最新通过尝试匹配，三个隔离集成任务逐项通过且在合并前完成时，push 才省略重复集成。类型、Lint、构建、单元契约、发布清单继续按 push 的实际 SHA 执行。任一证据缺失或不吻合时执行完整集成。Actions 摘要记录复用来源。
 
-本机仍可用 `pnpm test:integration` 串行跑全量，或追加 `--ci-group=funasr`、`--ci-group=rest` 单独排查某组。仅跑一组不能代替完整验收。
+本机仍可用 `pnpm test:integration` 串行跑全量，或使用原来的 `--ci-group=funasr`、`--ci-group=rest` 两组分别排查。GitHub 的 `--ci-group=workflows` 与 `--ci-group=remaining` 是 `rest` 的两个子集，用于现场排查指定任务；只运行一个子集不能替代完整验收。Milvus 的隔离本机入口沿用现有两组。
 
 | 失败位置 | 已发生的状态与处理 |
 | --- | --- |
@@ -193,6 +193,8 @@ Server发布独立执行，不查询Agent的提交、CI、发布记录或容器�
 ## 候选审查与自动部署资格
 
 CI审查与自动部署资格分开。`release:review`允许完整审查不兼容候选并运行测试，历史SQL、基准、配置清单和干净工作区约束不放宽。`release:check`默认仍严格拒绝不兼容候选。只读`release-gate`的config/db-preflight/db-verify/runtime/external模式也可检查不兼容候选，结果明确携带`automaticReleaseReady`；这些命令不执行迁移或替换运行角色，检查通过不能当成发布许可。
+
+发布准备按[发布 Skill](../../.agents/skills/huahuo-release/SKILL.md#选择发布方式)核对真实调用方和实际版本交接。兼容的业务变更、数据库增量和任务变更按现有自动发布路径处理。App 联调或上线进度仅作相关 PR 提示。确有旧请求不兼容、数据、权限或任务交接风险时，保留真实兼容性，依据证据选择兼容步骤或维护窗口。
 
 受保护的 `main` 核对同一 `test` 提交的 push CI、PR 和完整变更列表，再读取该 SHA 的清单。兼容项有 `false` 或存在待完成前提时，摘要显示等待原因。已明确采用维护发布的候选显示等待维护确认。普通手动恢复采用同一资格规则。清单缺失或无效时资格检查失败。
 

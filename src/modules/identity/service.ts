@@ -9,8 +9,9 @@ import { SmsProviderError } from '../../integrations/aliyun-sms.js';
 import { AuthMessageError } from '../../integrations/auth-messages.js';
 import { constantEqual, mac, maskedPhone, normalizePhone, otpCode, token } from './crypto.js';
 import { loadEd25519Keys, publicJwks, signAccessToken, verifyAccessToken, type JwtSettings } from './jwt.js';
-import { DomainError, transaction, lock, audit, assertScope, type Scope, rateLimit, afterCommit } from './store.js';
+import { DomainError, transaction, lock, audit, assertScope, type Scope, type AccessScope, rateLimit, afterCommit } from './store.js';
 import type { BearerCache } from './bearer-cache.js';
+import { createDefaultContentAssets } from '../default-content-assets/provision.js';
 export type ClientType='app'|'web';
 export interface LoginInput { phone:string; smsRequestId:string; smsCode:string; clientType:ClientType; clientId:string; agreementAccepted:boolean; agreementVersion:string; privacyVersion:string; clientVersion:string; timeZone?:string; }
 export interface TokenPair { tokenType:'Bearer'; accessToken:string; refreshToken:string; accessTokenExpiresAt:string; expiresIn:number; rotated:boolean; }
@@ -105,6 +106,7 @@ export class IdentityService {
         await tx.query(`INSERT INTO user_sessions(id,user_id,client_id,client_type,access_jti,access_hash,access_expires_at,expires_at,last_seen_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,now())`,[sessionId,userId,input.clientId,input.clientType,accessJti,digest(pair.accessToken),pair.accessTokenExpiresAt,sessionExpiresAt]);
         await tx.query('INSERT INTO refresh_tokens(token_hash,session_id,expires_at,last_used_at) VALUES($1,$2,$3,now())',[digest(pair.refreshToken),sessionId,sessionExpiresAt]);
         await tx.query(`INSERT INTO user_agreement_acceptances(id,user_id,session_id,agreement_version,privacy_version,accepted_via) VALUES($1,$2,$3,$4,$5,$6)`,[randomUUID(),userId,sessionId,input.agreementVersion,input.privacyVersion,input.clientType]);
+        if(firstLogin)await createDefaultContentAssets(tx,userId);
         await audit(tx,{userId,sessionId,traceId},'auth.login',sessionId);
         const state=await status(tx,{userId,sessionId,traceId});
         return {...pair,...state,firstLogin};
@@ -124,7 +126,7 @@ export class IdentityService {
         AND revoked_at IS NULL AND expires_at > statement_timestamp()`, [userId, clientId]);
   }
 
-  async authenticate(authorization: string | undefined, traceId:string, cacheBearer = false):Promise<Scope> {
+  async authenticate(authorization: string | undefined, traceId:string, cacheBearer = false):Promise<AccessScope> {
     const access=authorization?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/)?.[1];
     if(!access)throw new DomainError(401,'UNAUTHORIZED');
     const hash = digest(access);
@@ -137,12 +139,12 @@ export class IdentityService {
     }
     const cache = cacheBearer ? this.bearerCache : undefined;
     const cached = await cache?.read(hash);
-    if (cached?.userId === claims.sub && claims.exp * 1000 > Date.now()) return Object.freeze({ ...cached, traceId });
+    if (cached?.userId === claims.sub && claims.exp * 1000 > Date.now()) return Object.freeze({ ...cached, traceId, accessJti: claims.jti });
     const checkedAt = Date.now();
     // Activity is approximate metadata: update at most once a minute and never
     // wait for a business transaction's row lock.
     // A data-modifying CTE runs even when its RETURNING rows are not consumed.
-    const r=await this.pool.query<{id:string;user_id:string;client_type:ClientType;valid_until:Date}>(`WITH admitted AS MATERIALIZED (
+    const r=await this.pool.query<{id:string;user_id:string;client_type:ClientType;valid_until:Date}>({name:'identity_access_admission',text:`WITH admitted AS MATERIALIZED (
       SELECT s.id,s.user_id,s.client_type,least(s.access_expires_at,s.expires_at) AS valid_until
       FROM user_sessions s JOIN users u ON u.id=s.user_id
       WHERE u.status='active' AND u.deleted_at IS NULL AND s.access_jti=$1 AND s.user_id=$2 AND s.access_hash=$3
@@ -155,7 +157,7 @@ export class IdentityService {
         FOR NO KEY UPDATE OF candidate SKIP LOCKED
       )
       RETURNING s.id
-    ) SELECT id,user_id,client_type,valid_until FROM admitted`,[claims.jti,claims.sub,hash]);
+    ) SELECT id,user_id,client_type,valid_until FROM admitted`,values:[claims.jti,claims.sub,hash]});
     const row = r.rows[0];
     if (!row) {
       await this.checkSessionReplacement(hash);
@@ -165,7 +167,7 @@ export class IdentityService {
     if (row.client_type === 'web') {
       await cache?.remember(hash, admission, checkedAt, Math.min(row.valid_until.getTime(), claims.exp * 1000));
     }
-    return Object.freeze({ ...admission, traceId });
+    return Object.freeze({ ...admission, traceId, accessJti: claims.jti });
   }
 
   private async checkSessionReplacement(accessHash: string): Promise<void> {

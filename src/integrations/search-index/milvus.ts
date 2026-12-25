@@ -243,7 +243,7 @@ class MilvusIndexDriver {
     }
     const terms=Array<string[]>(points.length);
     await drainWork([...groups].map(async ([language,ids])=>{
-      const analyzed=await this.operation('analyze',client=>this.analyze(client,language,ids.map(i=>points[i]!.content)),signal);
+      const analyzed=await this.operation('analyze',client=>this.analyze(client,language,ids.map(i=>points[i]!.sparseText??points[i]!.content)),signal);
       for(const [j,i] of ids.entries())terms[i]=analyzed[j]!;
     }));
     signal?.throwIfAborted();
@@ -271,11 +271,12 @@ class MilvusIndexDriver {
       if(!point.id||!point.sourceId||!point.sourceType||!point.userId||(this.config.accountScope?point.workspaceId!==undefined:!point.workspaceId)||!point.content.trim())incompatible('Incomplete point');
       if(this.config.assetMetadata)assetFields(point.assetMetadata);
       if(Array.from(point.content).length>this.config.maxContentChars||Buffer.byteLength(point.content,'utf8')>65535)incompatible('Chunk exceeds configured storage limit');
+      if(point.sparseText!==undefined&&(!this.config.dictionary||!point.sparseText.trim()||Buffer.byteLength(point.sparseText,'utf8')>65535))incompatible('Invalid sparse input');
       if(this.config.kind!=='keyword')this.validateVector(point.embedding??[],this.config.dimensions??1024);
       else if(point.embedding!==undefined)incompatible('Keyword collection does not accept dense vectors');
     }
     await this.ensureReady();
-    const languages=points.map(p=>detectChunkLanguage(p.content));
+    const languages=points.map(p=>detectChunkLanguage(p.sparseText??p.content));
     const sparse=this.config.dictionary?await this.encodePoints(points,languages,options?.signal):undefined;
     await this.operation('upsert',async client=>{
       const response=await client.upsert({collection_name:this.collection,data:points.map((p,i)=>({

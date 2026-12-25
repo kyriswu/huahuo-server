@@ -3,6 +3,7 @@ import type { MatchPolicy } from '../integrations/voiceprint/client.js';
 import { voiceprintConnection } from '../integrations/voiceprint/connection.js';
 import { voiceprintTarget, type VoiceprintTarget } from '../integrations/voiceprint/schema.js';
 import type { Env } from './config.js';
+import { DEFAULT_VOICEPRINT_DISPATCH_CONCURRENCY, MAX_VOICEPRINT_DISPATCH_CONCURRENCY } from '../modules/tasks/task-policy.js';
 
 export interface VoiceprintConfig {
   url: string;
@@ -40,14 +41,14 @@ export function loadVoiceprintConfig(env: Env): VoiceprintConfig | undefined {
   };
   const consentVersion = env.VOICEPRINT_CONSENT_VERSION?.trim() || 'v1';
   if (!/^[A-Za-z0-9._-]{1,64}$/u.test(consentVersion)) throw new Error('INVALID_CONFIG:VOICEPRINT_CONSENT_VERSION');
-  const integer = (name: string, fallback: number) => {
+  const integer = (name: string, fallback: number, maximum = 32) => {
     const value = Number(env[name]?.trim() || fallback);
-    if (!Number.isInteger(value) || value < 1 || value > 32) throw new Error(`INVALID_CONFIG:${name}`);
+    if (!Number.isInteger(value) || value < 1 || value > maximum) throw new Error(`INVALID_CONFIG:${name}`);
     return value;
   };
   return {
     enrollmentWeight: integer('VOICEPRINT_ENROLLMENT_WEIGHT', 4),
-    dispatchConcurrency: integer('VOICEPRINT_DISPATCH_CONCURRENCY', 6),
+    dispatchConcurrency: integer('VOICEPRINT_DISPATCH_CONCURRENCY', DEFAULT_VOICEPRINT_DISPATCH_CONCURRENCY, MAX_VOICEPRINT_DISPATCH_CONCURRENCY),
     url: url.origin, token, consentVersion, asrEnabled,
     target: voiceprintTarget(env), connection: voiceprintConnection(env),
     policy: { threshold: score('VOICEPRINT_THRESHOLD'), margin: score('VOICEPRINT_MARGIN') },

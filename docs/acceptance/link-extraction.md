@@ -10,17 +10,13 @@
 
 原文入库后，导入任务即为 succeeded，原文 Markdown 可直接使用。新导入的 `result.outline` 包含独立的 `taskId` 和 `state`，继续轮询同一查询接口至纲要终态。成功时 `outline.markdown` 为本次任务生成的纲要，当前选择以资产详情为准；失败时读取 `outline.error.code` 和 `retryable`。允许重试时，携带用户凭据和新的幂等键调用 `POST /api/v1/tasks/{纲要任务ID}/retry`，请求体为 `{"stage":"runtime"}`。原文无需重复导入。历史成功任务没有 `result.outline`。
 
-新导入的小红书纯图笔记在正文为空或只有话题标签时，先保存原帖和图片，再由纲要任务按原帖顺序逐张调用「图片解读」。智能纲要使用图片解读返回的文字。有可读配文的笔记沿用文本纲要流程。已有导入记录不补跑。
+纯图笔记和带配文的文章均保存原帖 Markdown。自动纲要和手动调用 `POST /api/v1/ai-template-runs` 时，服务端读取指定原文版本，按原帖顺序组装文字和所有原图，模型在一次请求中生成纲要。已有导入记录不补跑，用户按当前原文手动整理时可以直接使用这条链路。
 
-Worker 仅从小红书图片 CDN 下载图片，每张最多 20 MiB，支持 JPEG、PNG、WebP 和 GIF。临时转存 OSS 后向 Agent 提交签名地址，解读结束后由现有临时上传清理器回收。图片解读失败时，`result.outline.error.code` 为 `LINK_IMAGE_INTERPRETATION_FAILED`，原帖仍可查看。图片解读服务未配置时返回 `LINK_IMAGE_INTERPRETATION_UNAVAILABLE`。如果图片已解读完毕，纲要模型重试会复用同一份文字。
+内嵌的已认领 Resource 批量签发公网 HTTPS OSS 地址。外站图片沿用公共媒体下载器的 DNS、重定向和文件检查，每张最多 20 MiB，支持 JPEG、PNG、WebP 和 GIF。下载成功后临时转存 OSS 并签发地址，所有原图齐备才调用纲要模型。临时对象在生成结束后由现有清理器回收，原帖继续保留原始图片引用。图片准备失败时，`result.outline.error.code` 返回相应的 `AI_TEMPLATE_IMAGE_*` 错误。手动生成读取当前原文，也使用相同的准备逻辑。
 
-手动调用 `POST /api/v1/ai-template-runs` 整理这类笔记时，使用当前原文版本的图片解读结果。解读正文尚未可用时返回 `400 AI_TEMPLATE_SOURCE_INVALID`，无需向模型提交只有图片链接的 Markdown。编辑原文后按新原文生成。集成用例核对手动接口发给 Agent 的实际正文、解读前的响应及原文编辑后的版本校验。
+隔离集成用例使用真实 PostgreSQL、Redis、Server 和 Worker，配合小红书元数据、下载、OSS 和 Agent 替身，检查单次模型调用的有序原图、有配文和纯图片、九张图、版本冲突、显式重试、无效图片以及临时对象清理。[链接导入用例](../../tests/integration/content-assets.test.ts)
 
-图片解读只作为纲要的输入，内容页继续读取导入时的原帖正文。解读文字装不下单条任务输入时，任务按顺序分段保存，自动生成、失败重试和手动生成使用同一份文字。集成用例覆盖九张图的长文本、跨分段的 Unicode 字符，以及两个生成入口实际发送给 Agent 的完整文本。
-
-本地隔离验收使用真实 Server、Worker、PostgreSQL 和 Redis，以及小红书元数据、下载、OSS 和 Agent 测试替身。覆盖原图顺序、仅话题标签、有配文、历史任务、纲要重试、无效图片和临时对象清理。单元和接口契约共 1,427 项、集成 608 项通过。[链接导入用例](../../tests/integration/content-assets.test.ts)
-
-ai 队列的 Worker 校验原会话后，通过共享的 HUAHUO_AGENT_BASE_URL 调用手动纲要使用的 Agent 接口。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，原文版本变更时任务结束为 AI_TEMPLATE_SOURCE_CHANGED。仅纲要被修改时保留成功结果和用户当前选择。旧导入任务可以继续保存原文。缺少原鉴权方式的纲要任务返回 AUTH_SESSION_EXPIRED，由用户登录后重试。Agent 的执行结果未知时，Worker 保留原文并停止重试。
+生成队列的 Worker 校验租约、账号和资产归属后，通过共享的 HUAHUO_AGENT_BASE_URL 调用手动纲要使用的 Agent 接口。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，原文版本变更时任务结束为 AI_TEMPLATE_SOURCE_CHANGED。仅纲要被修改时保留成功结果和用户当前选择。旧导入任务可以继续保存原文。已受理的链接纲要在原会话失效或旧输入缺少鉴权方式时仍可继续。Agent 的执行结果未知时，Worker 保留原文并停止重试。
 
 按完整 hostname 在本地识别平台。四个来源默认使用 JustOneAPI，可在后台逐个切换到 TikHub。[供应商选型、在途请求与分 P 恢复验收](../link-resolution.md)记录了切换边界及两家供应商的差异。Worker 按路径提取作品 ID。对 xhslink.cn、xhslink.com、www.xhslink.com、v.douyin.com 和 b23.tv，只读短链首个跳转响应的 Location。同平台长链含 ID 时直接请求详情。没有取得 ID 时仅使用已选供应商支持的分享解析，TikHub 的 B 站路径要求先取得 BV 号。跨平台或未收录目标停止处理。仅 Worker 读取所选供应商的 JUSTONE_API_TOKEN 或 TIKHUB_API_TOKEN，缺少令牌时任务记录 LINK_PROVIDER_UNAVAILABLE。下表记录默认供应商的行为。设计与后续确认见[评审稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)。
 

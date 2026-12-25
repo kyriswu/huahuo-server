@@ -9,9 +9,8 @@ const examples = ['.env.example', '.env.compose.local.example', '.env.compose.cl
 const contract = {
   RAG_EMBEDDING_MODEL: 'qwen3.7-text-embedding-flash', RAG_EMBEDDING_DIMENSIONS: '1024', RAG_EMBEDDING_PROFILE: 'qwen3.7-text-embedding-flash-1024-fp16',
   KB_CONTENT_ASSET_HYBRID_COLLECTION: 'huahuo_kb_content_asset_hybrid_chunks',
-  KB_DOCUMENT_KEYWORD_COLLECTION: 'huahuo_kb_keyword_chunks',
 };
-const retired = new Set(['BILLING_POLICY_VERSION','TAG_EXTRACTOR_PROVIDER','MAX_UPLOAD_BYTES','STORAGE_QUOTA_BYTES',
+const retired = new Set(['KB_DOCUMENT_KEYWORD_COLLECTION','KB_INDEX_LAYOUT','BILLING_POLICY_VERSION','TAG_EXTRACTOR_PROVIDER','MAX_UPLOAD_BYTES','STORAGE_QUOTA_BYTES',
   'RAG_TOKENIZER_PATH','RAG_TOKENIZER_CONFIG_PATH','RAG_TOKENIZER_MAX_INPUT_TOKENS','RAG_INGESTION_ENABLED','RAG_MAX_SOURCE_BYTES','RAG_DOWNLOAD_TIMEOUT_MS','TASK_MAX_ATTEMPTS',
   'TOOL_TOKEN_SECRET','INTERNAL_API_BASE_URL','TOOLS_PUBLIC_BASE_URL','MILVUS_BM25_ANALYZER',
   'MILVUS_SEARCH_CONCURRENCY','RAG_DENSE_CANDIDATES','RAG_BM25_CANDIDATES','RAG_HYBRID_CANDIDATES','RAG_RRF_K',
@@ -33,49 +32,20 @@ describe('knowledge deployment configuration contract', () => {
       || /^(?:MANUAL_TEXT_|RAG_CHILD_|RAG_PARENT_|DOCUMENT_PARSER_|DOCUMENT_EXTRACTION_|TASK_RETRY_|WORKER_CONCURRENCY_)/.test(key))).toBe(false);
   });
 
-  it('uses the business-specific layout and collection for each source', () => {
-    const settings = config();
-    const asset = snapshotForSource(settings, 'content_asset', 'markdown');
-    const document = snapshotForSource(settings, 'file', 'markdown');
-    expect(asset.mode).toBe('hybrid');
-    expect(document.mode).toBe('keyword');
-    const { accountScope, assetMetadata, indexLayout, pointIdentityHash } = asset;
-    expect({accountScope,assetMetadata,indexLayout}).toEqual({accountScope:true,assetMetadata:true,indexLayout:'sparse-v1'});
-    expect(asset.target.collection).toBe(settings.kb.contentAssetCollection);
-    expect(asset.configHash).not.toBe(pointIdentityHash);
-    expect(document.target.collection).toBe(settings.kb.documentCollection);
-    expect(snapshotForSource(settings, 'text', 'markdown')).toEqual(document);
+  it('keeps the single current asset target and identity independent of execution tuning',()=>{
+    const settings=config();
+    const prior=snapshotForSource(settings,'content_asset','markdown');
+    expect(prior).toMatchObject({mode:'hybrid',accountScope:true,assetMetadata:true,indexLayout:'sparse-v1',target:{collection:settings.kb.contentAssetCollection}});
+    expect(prior.configHash).not.toBe(prior.pointIdentityHash);
+    const indexing={batchSize:3,concurrency:4,timeoutMs:12000,maxRetries:1};
+    Object.assign(settings.rag,{embeddingBatchSize:3,indexingConcurrency:4,embeddingTimeoutMs:12000,embeddingMaxRetries:1});
+    const tuned=snapshotForSource(settings,'content_asset','markdown');
+    expect(tuned.indexing).toEqual(indexing);
+    expect(tuned.configHash).toBe(prior.configHash);
+    expect(tuned.pointIdentityHash).toBe(prior.pointIdentityHash);
+    settings.rag.embeddingModel='different-model';
+    expect(snapshotForSource(settings,'content_asset','markdown').configHash).not.toBe(prior.configHash);
   });
-
-  it.each([['content_asset','sparse-v1'],['file','bm25'],['text','sparse-v1']] as const)(
-    'keeps %s index identities stable under execution tuning (%s)', (sourceType, layout) => {
-      const settings = config();
-      settings.kb.indexLayout = layout;
-      const prior = snapshotForSource(settings, sourceType, 'markdown');
-      const indexing = {batchSize: 3, concurrency: 4, timeoutMs: 12_000, maxRetries: 1};
-      Object.assign(settings.rag, {
-        embeddingBatchSize: indexing.batchSize, indexingConcurrency: indexing.concurrency,
-        embeddingTimeoutMs: indexing.timeoutMs, embeddingMaxRetries: indexing.maxRetries,
-      });
-      const tuned = snapshotForSource(settings, sourceType, 'markdown');
-      expect(tuned.indexing).toEqual(indexing);
-      expect(tuned.configHash).toBe(prior.configHash);
-      expect(tuned.pointIdentityHash ?? tuned.configHash).toBe(prior.pointIdentityHash ?? prior.configHash);
-    },
-  );
-
-  it('changes the identity when the model or document layout changes', () => {
-    const settings = config();
-    const asset = snapshotForSource(settings, 'content_asset', 'markdown');
-    const document = snapshotForSource(settings, 'file', 'markdown');
-    settings.rag.embeddingModel = 'different-model';
-    const newModel = snapshotForSource(settings, 'content_asset', 'markdown');
-    expect(newModel.configHash).not.toBe(asset.configHash);
-    expect(newModel.pointIdentityHash).not.toBe(asset.pointIdentityHash);
-    settings.kb.indexLayout = 'sparse-v1';
-    expect(snapshotForSource(settings, 'file', 'markdown').configHash).not.toBe(document.configHash);
-  });
-
   it('uses the configured physical asset collection name and accepts a token over TLS', () => {
     const settings = loadConfig('worker', {
       ...env, KB_CONTENT_ASSET_HYBRID_COLLECTION: 'existing_assets',

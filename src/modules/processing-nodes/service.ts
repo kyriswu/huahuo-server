@@ -13,7 +13,7 @@ import {assertSuperadmin,type AdminScope} from '../admin/service.js';
 type Runtime=ReturnType<typeof createDocumentParserMachine>;
 type Factory=(config:ReturnType<typeof nodeConfig>)=>Runtime;
 export type NodeObservation=MachineObservation&{checkedAt:string};
-const routing=(node:ProcessingNode)=>canonical({...node,name:'',revision:0,estimateSeconds:null,capabilities:[...node.capabilities].sort(),eciFallback:node.eciFallback??null});
+const routing=(node:ProcessingNode)=>canonical({...node,name:'',revision:0,estimateSeconds:null,ackBinding:null,capabilities:[...node.capabilities].sort(),eciFallback:node.eciFallback??null});
 const lifecycleRouting=(node:ProcessingNode)=>routing({...node,documentApi:defaultDocumentApi()});
 interface BindOptions {
  recoverAdmission?: boolean | undefined;
@@ -33,6 +33,24 @@ export class ProcessingNodes {
  ackDocumentNode():ProcessingNode|undefined{
   const ack = configuredDocumentAck(this.config.processingNodes);
   return ack && documentAckNode(ack);
+ }
+ async prepareDocumentAckCapacity(): Promise<void> {
+  const ack = configuredDocumentAck(this.config.processingNodes);
+  if (!ack) return;
+  await transaction(this.pool, async tx => {
+   await lock(tx, 'processing-nodes');
+   for (const endpoint of ack.endpoints) {
+    const runtime = await this.runtime(documentAckNode(ack, endpoint), false);
+    try {
+     await runtime.machine.state.status();
+    } catch (error) {
+     if (!(error instanceof ParserMachineError) || error.code !== 'DOCUMENT_PARSER_CONFIG_MISMATCH') throw error;
+     const assigned = await tx.query('SELECT 1 FROM processing_node_assignments WHERE node_id=$1 AND NOT settled LIMIT 1', [endpoint.nodeId]);
+     if (assigned.rowCount) throw new DomainError(409, 'PROCESSING_NODE_NOT_DRAINED');
+     await runtime.machine.state.reconfigureIdleCapacity();
+    }
+   }
+  });
  }
  async list():Promise<ProcessingNode[]>{
   if(!this.config.processingNodes.enabled)return [];
@@ -82,6 +100,7 @@ export class ProcessingNodes {
    const old=(await tx.query('SELECT * FROM processing_node_assignments WHERE request_id=$1',[requestId])).rows[0];
    if(old){
     if(old.capability!==capability)throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
+    let snapshot=old.snapshot as ProcessingNode;
     if(old.settled){
      if(!recoverAdmission)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');
      const current=await this.currentNode(tx,old.node_id);
@@ -92,14 +111,17 @@ export class ProcessingNodes {
       const full=ParserExecutionDeferred.waitingFor('capacity',current.queueSeconds*1000);
       if(!await store.tryLockTransaction(tx))throw full;
       const state=await store.read(tx);
-      if(!store.readyEndpoints(state).some(endpoint=>endpoint.nodeId===current.id))throw unready;
+      const endpoint=store.readyEndpoints(state).find(endpoint=>endpoint.nodeId===current.id);
+      if(!endpoint)throw unready;
       if((await store.reserved(tx,current.id)).length>=current.concurrency)throw full;
       await store.markBusy(tx);
+      snapshot={...snapshot,ackBinding:endpoint.binding};
      }
-     await tx.query('UPDATE processing_node_assignments SET started=false,settled=false,settled_at=NULL WHERE request_id=$1',[requestId]);
+     await tx.query('UPDATE processing_node_assignments SET started=false,settled=false,settled_at=NULL,snapshot=$2 WHERE request_id=$1',
+      [requestId,JSON.stringify(snapshot)]);
     }
     await clearPending();
-    return old.snapshot as ProcessingNode;
+    return snapshot;
    }
    let node:ProcessingNode;
    let estimateSeconds:number|undefined;
@@ -163,9 +185,9 @@ export class ProcessingNodes {
   const row=(await tx.query('SELECT * FROM processing_nodes WHERE id=$1',[id])).rows[0];
   return row?nodeFromRow(row):undefined;
  }
- async assigned(requestId:string):Promise<ProcessingNode>{
+ async assigned(requestId:string,allowSettled=false):Promise<ProcessingNode>{
   const row=(await this.pool.query('SELECT snapshot,settled FROM processing_node_assignments WHERE request_id=$1',[requestId])).rows[0];
-  if(!row)throw new DomainError(409,'PROCESSING_ASSIGNMENT_MISSING');if(row.settled)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');return row.snapshot as ProcessingNode;
+  if(!row)throw new DomainError(409,'PROCESSING_ASSIGNMENT_MISSING');if(row.settled&&!allowSettled)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');return row.snapshot as ProcessingNode;
  }
  async settle(requestId:string){await this.pool.query('UPDATE processing_node_assignments SET settled=true,settled_at=coalesce(settled_at,now()) WHERE request_id=$1',[requestId]);}
  async markStarted(requestId:string, db:Pick<pg.PoolClient,'query'>=this.pool){
@@ -220,8 +242,18 @@ export class ProcessingNodes {
    return transaction(this.pool,async tx=>{
     if(!await store.tryLockTransaction(tx))throw ParserExecutionDeferred.waitingFor('capacity',node.queueSeconds*1000);
     const state=await store.read(tx);
-    if(!store.readyEndpoints(state).some(endpoint=>endpoint.nodeId===node.id))
+    const endpoint=store.readyEndpoints(state).find(endpoint=>endpoint.nodeId===node.id);
+    if(!endpoint)
      throw ParserExecutionDeferred.waitingFor('startup',node.startupSeconds*1000);
+    if(node.ackBinding?.podUid!==endpoint.binding?.podUid||node.ackBinding?.instanceId!==endpoint.binding?.instanceId
+     ||node.ackBinding?.nodeName!==endpoint.binding?.nodeName){
+     // This admission has not published an intent yet. Rebind it to the
+     // new Pod, keeping the existing reservation and task estimate.
+     node={...node,ackBinding:endpoint.binding};
+     const moved=await tx.query('UPDATE processing_node_assignments SET snapshot=$2 WHERE request_id=$1 AND NOT started AND NOT settled',
+      [input.requestId,JSON.stringify(node)]);
+     if(moved.rowCount!==1)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');
+    }
     await store.markBusy(tx);
     return node;
    });
@@ -237,7 +269,7 @@ export class ProcessingNodes {
      const endpoints=store.readyEndpoints(await store.read(tx));
      for(const endpoint of endpoints){
       if((await store.reserved(tx,endpoint.nodeId,input.requestId)).length>=ack.concurrency)continue;
-      const next=documentAckNode(ack,endpoint);
+      const next=documentAckNode(ack,endpoint,endpoint.binding);
       const moved=await tx.query(`UPDATE processing_node_assignments SET node_id=$2,snapshot=$3
        WHERE request_id=$1 AND NOT started AND NOT settled`,[input.requestId,next.id,JSON.stringify(next)]);
       if(moved.rowCount!==1)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');

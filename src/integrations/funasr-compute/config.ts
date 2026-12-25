@@ -90,6 +90,18 @@ function readCandidateResources(raw: unknown, key: string) {
   return { cpu, memoryGiB };
 }
 
+function readCandidateInference(raw: unknown, cpu: number, key: string): NonNullable<AcsGpuCandidate['inference']> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) invalid(key);
+  const { workers, cpuThreads, nanoBatchSize, ...extra } = raw as Record<string, unknown>;
+  if (Object.keys(extra).length > 0 ||
+      typeof workers !== 'number' || !Number.isInteger(workers) || workers < 1 || workers > 2 ||
+      typeof cpuThreads !== 'number' || !Number.isInteger(cpuThreads) || cpuThreads < 1 ||
+      workers * cpuThreads > cpu ||
+      (nanoBatchSize !== undefined && (typeof nanoBatchSize !== 'number' ||
+        !Number.isInteger(nanoBatchSize) || nanoBatchSize < 1 || nanoBatchSize > 32))) invalid(key);
+  return { workers, cpuThreads, ...(nanoBatchSize === undefined ? {} : { nanoBatchSize }) };
+}
+
 const candidateConfigKey = 'FUNASR_COMPUTE_CANDIDATES_JSON';
 
 function candidateHardware({ model, zone, resources }: AcsGpuCandidate): string {
@@ -107,17 +119,19 @@ function readCandidates(raw: string | undefined): AcsFunAsrOptions['candidates']
   const seen = new Set<string>();
   return (items as unknown[]).map(item => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) invalid(key);
-    const { model, zone, driver, qos, resources: hostResources, ...extra } = item as Record<string, unknown>;
+    const { model, zone, driver, qos, resources: hostResources, inference: rawInference, ...extra } = item as Record<string, unknown>;
     if (Object.keys(extra).length > 0 ||
       typeof model !== 'string' || !LABEL_VALUE.test(model) ||
       typeof zone !== 'string' || !DNS_LABEL.test(zone) ||
       typeof driver !== 'string' || !LABEL_VALUE.test(driver) ||
       (qos !== undefined && qos !== 'default' && qos !== 'best-effort')) invalid(key);
     const resources = hostResources === undefined ? undefined : readCandidateResources(hostResources, key);
+    const inference = rawInference === undefined ? undefined : readCandidateInference(rawInference, (resources ?? defaultAcsGpuHostResources).cpu, key);
     const identity = `${candidateHardware({ model, zone, driver, resources })}:${qos ?? 'default'}`;
     if (seen.has(identity)) invalid(key);
     seen.add(identity);
-    return { model, zone, driver, ...(qos === undefined ? {} : { qos }), ...(resources ? { resources } : {}) };
+    return { model, zone, driver, ...(qos === undefined ? {} : { qos }), ...(resources ? { resources } : {}),
+      ...(inference ? { inference } : {}) };
   });
 }
 

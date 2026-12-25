@@ -90,8 +90,8 @@ export function DocumentParseLogs({ onSessionExpired }: { onSessionExpired: () =
     {error && <Alert type="error" showIcon title={error} />}
     {!error && <Table rowKey="taskId" size="small" columns={columns} dataSource={data}
       loading={loading} pagination={false} scroll={{ x: 860 }} locale={{ emptyText: '暂无文档解析记录' }} />}
-    {selected && <Drawer title="解析详情" open onClose={() => setSelected(undefined)}>
-      <Descriptions column={1} items={[
+    {selected && <Drawer title="解析详情" open onClose={() => setSelected(undefined)} size="min(640px, 100vw)">
+      <Descriptions className="log-detail-fields" column={1} items={[
         { label: '用户 ID', children: <CopyValue value={selected.userId} /> },
         { label: '任务 ID', children: <CopyValue value={selected.taskId} /> },
         { label: '错误码', children: selected.errorCode ? <CopyValue value={selected.errorCode} /> : '—' },

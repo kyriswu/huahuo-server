@@ -9,26 +9,35 @@ export interface VoiceprintCapabilities { enroll: boolean; match: boolean }
 export class VoiceprintDispatch {
   private readonly stopped = new AbortController();
   private readonly active = new Set<Promise<void>>();
+  private wake?: () => void;
   private failureSince?: number;
   healthy() { return this.failureSince === undefined || Date.now() - this.failureSince < 15_000; }
   private readonly loop: Promise<void>;
 
-  constructor(engine: TaskEngine, owner: string, concurrency: number, weight: number,
+  constructor(engine: TaskEngine, owner: string, private concurrency: number, weight: number,
     run: (attempt: Attempt) => Promise<unknown>, reportError: () => void, capabilities: VoiceprintCapabilities) {
-    this.loop = this.run(engine, owner, concurrency, weight, run, reportError, capabilities);
+    this.loop = this.run(engine, owner, weight, run, reportError, capabilities);
   }
 
-  private async run(engine: TaskEngine, owner: string, concurrency: number, weight: number,
+  updateConcurrency(concurrency: number) {
+    if (concurrency === this.concurrency) return;
+    this.concurrency = concurrency;
+    this.wake?.();
+  }
+
+  private async run(engine: TaskEngine, owner: string, weight: number,
     run: (attempt: Attempt) => Promise<unknown>, reportError: () => void, capabilities: VoiceprintCapabilities) {
     const signal = this.stopped.signal;
     let idleDelay = 250;
     while (!signal.aborted) {
       try {
-        if (this.active.size >= concurrency) {
-          await Promise.race(this.active);
+        if (this.active.size >= this.concurrency) {
+          const changed = new Promise<void>(resolve => { this.wake = resolve; });
+          try { await Promise.race([...this.active, changed]); }
+          finally { this.wake = undefined; }
           continue;
         }
-        const attempt = await claimVoiceprint(engine, owner, weight, concurrency, capabilities);
+        const attempt = await claimVoiceprint(engine, owner, weight, this.concurrency, capabilities,signal);
         this.failureSince = undefined;
         if (attempt) {
           idleDelay = 250;
@@ -37,6 +46,7 @@ export class VoiceprintDispatch {
           continue;
         }
       } catch {
+        if(signal.aborted)break;
         this.failureSince ??= Date.now();
         reportError();
       }
@@ -45,7 +55,7 @@ export class VoiceprintDispatch {
     }
   }
 
-  stop() { this.stopped.abort(); }
+  stop() { this.stopped.abort(); this.wake?.(); }
 
   async close() {
     this.stop();

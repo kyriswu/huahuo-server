@@ -3,10 +3,9 @@ import type {AppConfig} from '../../config/config.js';
 import {assertScope,DomainError,transaction,type Scope} from '../identity/store.js';
 import {MilvusError,milvusOperationGate} from '../../integrations/search-index/milvus.js';
 import {snapshotForSource,kbEmbedding,kbTokenizer,knowledgeIndex,type IndexFactory} from '../kb/profile.js';
-import {contentAssetSearchCursor,documentSourceTypes,hasPublishedDocuments,hydrateFileAssetDocuments,listAssetRecallSources,listDocumentWorkspaceIds,listFileAssetDocumentPage,listPublishedBuilds,type KbBuildFilters,type KbPublishedBuild} from '../kb/read.js';
+import {contentAssetSearchCursor,hydrateFileAssetDocuments,listAssetRecallSources,listAssetTitleMatches,listFileAssetDocumentPage,listPublishedBuilds,type KbBuildFilters,type KbPublishedBuild} from '../kb/read.js';
 import type {KbSourceType,KbSnapshot} from '../kb/types.js';
-import type {HybridIndex,KeywordIndex,RecallFilter,RecallScope,SearchOptions} from '../../lib/search-index/types.js';
-import {requireIndexKind} from '../../lib/search-index/factory.js';
+import type {HybridIndex,RecallFilter,RecallScope,SearchOptions} from '../../lib/search-index/types.js';
 import {digest} from '../../lib/crypto.js';
 import type {EmbeddingClient} from '../../integrations/embedding.js';
 import {HttpRerankAdapter,MockRerankAdapter,rerankWithinBudget,fuseRankedRecall,type RerankAdapter,type RagSearchCandidate} from './search.js';
@@ -15,18 +14,18 @@ import { assetKinds } from '../../contracts/asset-kind.js';
 import {renderKbImages,type KbImage} from '../../lib/kb-images.js';
 import {waitForAbort,WorkGate,WorkQueueFullError} from '../../lib/work-gate.js';
 import {defaultRagQueryLimits,maxQueryImages,RagDeadlineError,RagRequestBudget,type RagQueryLimits} from './query-budget.js';
-import {readQueryExcerpts,type RankedCandidate,type SearchUnit} from './query-evidence.js';
+import {readQueryExcerpts,type EvidenceContext,type RankedCandidate,type SearchUnit} from './query-evidence.js';
 import {RecallWindows,type RecallKind} from './recall-window.js';
 import { fileDocumentStore } from '../file-documents/repository.js';
 export type RagQueryMode='keyword'|'dense'|'hybrid';
-export interface RagQueryInput extends KbBuildFilters {query:string;mode?:RagQueryMode;sourceType?:'content_asset'|'file';topK?:number;assetMode?:'ids'|'links';}
-export interface RagImageRequest{sourceType:KbSourceType;sourceId:string;workspaceId?:string;sourceRevision:string;resourceId:string;}
+export interface RagQueryInput extends KbBuildFilters {query:string;mode?:RagQueryMode;sourceType?:'content_asset';topK?:number;assetMode?:'ids'|'links';}
+export interface RagImageRequest{sourceType:KbSourceType;sourceId:string;sourceRevision:string;resourceId:string;}
 export interface RagImageLink{url:string;expiresAt:string;}
-export const ragImageKey=(image:RagImageRequest)=>JSON.stringify([image.sourceType,image.sourceId,image.workspaceId,image.sourceRevision,image.resourceId]);
+export const ragImageKey=(image:RagImageRequest)=>JSON.stringify([image.sourceType,image.sourceId,image.sourceRevision,image.resourceId]);
 export interface RagImageBudget {signal:AbortSignal;remainingMs():number;remainingOriginBytes():number;spendOrigin(bytes:number):void;}
 export interface RagQueryDependencies{embedding?:EmbeddingClient;index?:IndexFactory;rerank?:RerankAdapter;limits?:Partial<RagQueryLimits>;resolveImages?:(scope:Scope,images:RagImageRequest[],budget?:RagImageBudget)=>Promise<ReadonlyMap<string,RagImageLink>>;}
 interface QueryResult {mode:RagQueryMode;query:string;results:Array<Record<string,unknown>>;}
-interface SearchMatch {fileKeyword?:boolean; candidate:RagSearchCandidate;build:KbPublishedBuild;images:KbImage[];}
+interface SearchMatch {fileKeyword?:boolean; candidate:RagSearchCandidate;build:KbPublishedBuild;images:KbImage[];context?:EvidenceContext;}
 interface SearchPage {mode:RagQueryMode;query:string;matches:SearchMatch[];links?:ReadonlyMap<string,RagImageLink>;}
 export interface AssetSearchMatch {matchMode?:'keyword'; id:string;revisionId:string;title:string;updatedAt:Date;score:number;staleSource:boolean;}
 interface SharedEmbedding {controller:AbortController;work:Promise<number[]>;waiters:number;}
@@ -34,16 +33,16 @@ const unavailable=(error?:unknown)=>new DomainError(503,'RAG_SEARCH_UNAVAILABLE'
 
 function imageReferences(matches:SearchMatch[],budget:RagRequestBudget){
  const requests=new Map<string,RagImageRequest>();
- const selected=matches.map(({candidate,build,images})=>{
+ const selected=matches.map(({candidate,build,images,context})=>{
   const references=images.flatMap(image=>{
-   const request={sourceType:build.source_type,sourceId:build.source_id,...(build.workspace_id?{workspaceId:build.workspace_id}:{}),
+   const request={sourceType:build.source_type,sourceId:build.source_id,
     sourceRevision:build.source_revision,resourceId:image.resourceId};
    const key=ragImageKey(request);
    if(!requests.has(key)&&requests.size===maxQueryImages){budget.imageLimited=true;return [];}
    requests.set(key,request);
    return [{image,request}];
   });
-  return {candidate,build,references};
+  return {candidate,build,references,context};
  });
  return {requests,selected};
 }
@@ -55,7 +54,7 @@ function mergeAssetRanks(standard:RankedCandidate[],files:RankedCandidate[],k:nu
 }
 
 export class RagQueryService {
- private indexes=new Map<string,{target:string;index:HybridIndex|KeywordIndex;active:number;revision:number;retired:boolean}>();
+ private indexes=new Map<string,{target:string;index:HybridIndex;active:number;revision:number;retired:boolean}>();
  private readonly limits:RagQueryLimits;
  private readonly admissions:WorkGate;
  private readonly originWork:WorkGate;
@@ -105,19 +104,17 @@ export class RagQueryService {
   return this.withRequest(scope,timing,signal,async budget=>{
    const {mode,query,matches,links}=await this.search(scope,input,timing,budget,'chunk');
    const {selected}=imageReferences(matches,budget);
-   const results=selected.map(({candidate,build,references})=>{
+   const results=selected.map(({candidate,build,references,context})=>{
     const start=Number(candidate.metadata!.sourceStart),end=Number(candidate.metadata!.sourceEnd);
-    const isAsset=build.source_type==='content_asset';
     const replacements=new Map(references.flatMap(({image,request})=>{
      const link=links?.get(ragImageKey(request));return link?[[image.resourceId,link.url] as const]:[];
     }));
     const localImages=references.map(({image})=>image).filter(image=>image.nodeStart>=start&&image.nodeEnd<=end)
      .map(image=>({...image,nodeStart:image.nodeStart-start,nodeEnd:image.nodeEnd-start,contentStart:image.contentStart-start,contentEnd:image.contentEnd-start}));
     return {...candidate,chunkId:candidate.chunkKey,sourceType:build.source_type,sourceRevision:build.source_revision,sourceStart:start,sourceEnd:end,
-     part:isAsset?'raw':null,revisionId:isAsset?build.content_asset_revision_id:build.source_revision,
-     ...(isAsset?{partRevisionId:build.source_revision,title:build.asset_title}:{}),
+     part:'raw',revisionId:build.content_asset_revision_id,partRevisionId:build.source_revision,title:build.asset_title,
      images:references.map(({image,request})=>({resourceId:request.resourceId,alt:image.alt,sourceStart:image.nodeStart,sourceEnd:image.nodeEnd,...links?.get(ragImageKey(request))})),
-     ...(input.assetMode==='links'?{displayMarkdown:renderKbImages(candidate.content,localImages,replacements)}:{}),evidence:{child:candidate.content},context:null};
+     ...(input.assetMode==='links'?{displayMarkdown:renderKbImages(candidate.content,localImages,replacements)}:{}),evidence:{child:candidate.content},context:context??null};
    });
    return {mode,query,results};
   });
@@ -127,13 +124,19 @@ export class RagQueryService {
   return this.withRequest(scope,timing,signal,async budget=>{
    const page=input&&await this.search(scope,{...input,sourceType:'content_asset'},timing,budget,'asset');
    const matches=page?.matches??[];
-   const contentCursor=matches[0]?.build.asset_cursor??
+   const titles=input?await timing.measure('pg_scope',()=>listAssetTitleMatches(this.pool,scope,input,budget)):[];
+   const contentCursor=titles[0]?.cursor??matches[0]?.build.asset_cursor??
     await timing.measure('pg_scope',()=>contentAssetSearchCursor(this.pool,scope,budget));
-   return {contentCursor,mode:page?.mode==='keyword'?'keyword':input?.mode,results:matches.map(({build,candidate,fileKeyword})=>({
+   const bodyMatches=matches.map(({build,candidate,fileKeyword})=>({
     ...(fileKeyword?{matchMode:'keyword' as const}:{}),
     id:build.source_id,revisionId:build.content_asset_revision_id!,title:build.asset_title!,updatedAt:build.asset_updated_at!,staleSource:build.asset_stale_source===true,
     score:candidate.rerankScore??(page?.mode==='hybrid'?candidate.rrfScore:candidate.keywordScore),
-   }))};
+   }));
+   const ids=new Set(titles.map(row=>row.id));
+   const results=[...titles.map(({id,revisionId,title,updatedAt})=>({
+     id,revisionId,title,updatedAt,score:1,staleSource:false,matchMode:'keyword' as const,
+   })),...bodyMatches.filter(row=>!ids.has(row.id))].slice(0,Math.min(30,Math.max(1,input?.topK??10)));
+   return {contentCursor,mode:page?.mode==='keyword'?'keyword':input?.mode,results};
   });
  }
  private async withRequest<T>(scope:Scope,timing:SearchQueryTiming,signal:AbortSignal|undefined,run:(budget:RagRequestBudget)=>Promise<T>):Promise<T>{
@@ -196,56 +199,39 @@ export class RagQueryService {
  private async search(scope:Scope,input:RagQueryInput,timing:SearchQueryTiming,budget:RagRequestBudget,unit:SearchUnit):Promise<SearchPage>{
   const query=input.query?.trim();if(!query||query.length>2000)throw new DomainError(400,'RAG_QUERY_INVALID');
   if(input.assetMode&&!['ids','links'].includes(input.assetMode))throw new DomainError(400,'RAG_ASSET_MODE_INVALID');
-  const sourceType=input.sourceType??'content_asset';if(!['content_asset','file'].includes(sourceType))throw new DomainError(400,'RAG_SOURCE_TYPE_INVALID');
-  const isAsset=sourceType==='content_asset';
-  let mode:RagQueryMode=isAsset?input.mode??'hybrid':'keyword';
-  if(isAsset&&!['dense','keyword','hybrid'].includes(mode))throw new DomainError(400,'RAG_QUERY_MODE_INVALID');
+  const sourceType=input.sourceType??'content_asset';if(sourceType!=='content_asset')throw new DomainError(400,'RAG_SOURCE_TYPE_INVALID');
+  let mode:RagQueryMode=input.mode??'hybrid';
+  if(!['dense','keyword','hybrid'].includes(mode))throw new DomainError(400,'RAG_QUERY_MODE_INVALID');
   const topK=Math.min(50,Math.max(1,input.topK??10)),filters=input.filters;
   const timeField=filters?.timeField??'updated_at';
   const from=filters?.from?Date.parse(filters.from):undefined,to=filters?.to?Date.parse(filters.to):undefined;
-  if(isAsset&&(!['created_at','updated_at'].includes(timeField)||[from,to].some(n=>n!==undefined&&!Number.isFinite(n))||(from!==undefined&&to!==undefined&&from>to)))throw new DomainError(400,'SEARCH_DATE_INVALID');
-  if(isAsset&&filters?.assetKinds?.some(kind=>!assetKinds.includes(kind)))throw new DomainError(400,'SEARCH_ASSET_KIND_INVALID');
+  if(!['created_at','updated_at'].includes(timeField)||[from,to].some(n=>n!==undefined&&!Number.isFinite(n))||(from!==undefined&&to!==undefined&&from>to))throw new DomainError(400,'SEARCH_DATE_INVALID');
+  if(filters?.assetKinds?.some(kind=>!assetKinds.includes(kind)))throw new DomainError(400,'SEARCH_ASSET_KIND_INVALID');
   const indexConfigured=Boolean(this.config.milvus.address||this.dependencies.index);
   const kinds=filters?.assetKinds?.length?filters.assetKinds:assetKinds;
   const otherKinds=kinds.filter(kind=>kind!=='file');
-  let recallScope:RecallScope, sources:Awaited<ReturnType<typeof listAssetRecallSources>>;
-  const splitAssets=isAsset&&Boolean(this.config.manticore);
-  if(splitAssets&&!otherKinds.length&&mode==='hybrid')mode='keyword';
-  if(isAsset){
-   sources=await timing.measure('pg_scope',()=>listAssetRecallSources(this.pool,scope,input,this.limits.assetFilterBytes,budget));
-   timing.recallScope=sources?(sources.length?'source_ids':'empty'):'account';
-   if(sources?.length===0)return {mode,query,matches:[]};
-   if(!indexConfigured&&!splitAssets){
-    if(!this.config.kb.contentAssetEnabled)return {mode,query,matches:[]};
-    throw unavailable();
-   }
-   recallScope={userId:scope.userId,accountWide:true};
-  }else{
-   const workspaceIds=await timing.measure('pg_scope',()=>listDocumentWorkspaceIds(this.pool,scope,budget));
-   timing.recallScope=workspaceIds.length?'workspace':'empty';
-   if(!workspaceIds.length||(input.documentKey!==undefined&&!input.documentKey.trim()))return {mode,query,matches:[]};
-   if(!indexConfigured){
-    const hasDocuments=await timing.measure('pg_scope',()=>hasPublishedDocuments(this.pool,scope,input.documentKey,budget));
-    if(!hasDocuments)return {mode,query,matches:[]};
-    throw unavailable();
-   }
-   recallScope={userId:scope.userId,workspaceIds};
-  }
-  const fileKinds=splitAssets&&kinds.includes('file');
+  if(!otherKinds.length&&mode==='hybrid')mode='keyword';
+  const sources=await timing.measure('pg_scope',()=>listAssetRecallSources(this.pool,scope,input,this.limits.assetFilterBytes,budget));
+  timing.recallScope=sources?(sources.length?'source_ids':'empty'):'account';
+  if(sources?.length===0)return {mode,query,matches:[]};
+  const recallScope:RecallScope={userId:scope.userId,accountWide:true};
+  const fileKinds=kinds.includes('file');
   const fileIds=sources?.filter(row=>row.kind==='file').map(row=>row.id);
-  const otherIds=sources?.filter(row=>!splitAssets||row.kind!=='file').map(row=>row.id);
-  const files=fileKinds && mode!=='dense' && fileIds?.length!==0;
-  const other=!splitAssets || (otherKinds.length>0 && otherIds?.length!==0);
+  const otherIds=sources?.filter(row=>row.kind!=='file').map(row=>row.id);
+  const files=fileKinds&&mode!=='dense'&&fileIds?.length!==0&&Boolean(this.config.manticore);
+  const otherRequested=otherKinds.length>0&&otherIds?.length!==0;
+  if(otherRequested&&!indexConfigured&&this.config.kb.contentAssetEnabled)throw unavailable();
+  const other=otherRequested&&indexConfigured;
+  if(!otherRequested&&fileKinds&&mode!=='dense'&&fileIds?.length!==0&&!this.config.manticore)throw unavailable();
   if(!other&&!files)return {mode,query,matches:[]};
   if(!other)mode='keyword';
-  if(other&&!indexConfigured)throw unavailable();
   const selected=snapshotForSource(this.config,sourceType,'markdown');
-  const rerank=other&&isAsset&&mode!=='keyword'?this.reranker():undefined;
-  const time=isAsset&&timeField==='created_at'&&(from!==undefined||to!==undefined)?{field:timeField,from,to}:undefined;
+  const rerank=other&&mode!=='keyword'?this.reranker():undefined;
+  const time=timeField==='created_at'&&(from!==undefined||to!==undefined)?{field:timeField,from,to}:undefined;
   const request={sourceType,recallScope,query,topK,time};
   const [standard,documents]=await Promise.all([
    other?this.recallTarget(scope,timing,budget,unit,{...request,selected,mode,rerank,sourceIds:otherIds,
-    input:splitAssets?{...input,filters:{...filters,assetKinds:otherKinds}}:input}):[],
+    input:{...input,filters:{...filters,assetKinds:otherKinds}}}):[],
    files?this.recallFileAssets(scope,timing,budget,unit,{...input,filters:{...filters,assetKinds:['file']}},query,topK):[],
   ]);
   // Fuse the two independently ranked stores, not the incomparable raw scores.
@@ -255,12 +241,12 @@ export class RagQueryService {
   const required=topK;
   const buildLookup={sourceType,input,snapshot:selected};
   const prepared=await timing.measure('pg_hydrate',()=>readQueryExcerpts(ranked,unit,unit==='chunk'||Boolean(rerank),
-   this.config,budget,(ids,bodyByteLimit)=>listPublishedBuilds(this.pool,scope,{...buildLookup,ids,bodyByteLimit},budget),
+   budget,(ids,bodyByteLimit)=>listPublishedBuilds(this.pool,scope,{...buildLookup,ids,bodyByteLimit},budget),
    read=>budget.track(this.originWork.run(read,budget.signal))));
-  let matches:SearchMatch[]=prepared.map(({hit,build,row,content,images})=>({
-   build,images,fileKeyword:filePoints.has(hit.chunkKey),candidate:{chunkKey:row.point_id,documentKey:build.source_id,parentId:build.source_id,content,chunkIndex:row.ordinal,chunkCount:build.chunk_count,
+  let matches:SearchMatch[]=prepared.map(({hit,build,row,content,images,context})=>({
+   build,images,context,fileKeyword:filePoints.has(hit.chunkKey),candidate:{chunkKey:row.point_id,documentKey:build.source_id,parentId:build.source_id,content,chunkIndex:row.ordinal,chunkCount:build.chunk_count,
     denseScore:mode==='dense'?hit.score:0,keywordScore:mode==='keyword'?hit.score:filePoints.get(hit.chunkKey)??0,rrfScore:mode==='hybrid'?hit.score:0,
-    metadata:{buildId:build.id,sourceRevision:build.source_revision,contentAssetRevisionId:build.content_asset_revision_id,sourceStart:row.source_start,sourceEnd:row.source_end,part:isAsset?'raw':null}},
+    metadata:{buildId:build.id,sourceRevision:build.source_revision,contentAssetRevisionId:build.content_asset_revision_id,sourceStart:row.source_start,sourceEnd:row.source_end,part:'raw'}},
   }));
   let needsAccessCheck=false;
   const modelMatches=matches.filter(match=>!match.fileKeyword);
@@ -294,14 +280,7 @@ export class RagQueryService {
    }
   }
   // Revalidate access after external work while keeping the selected article snapshot.
-  if(needsAccessCheck){
-   if(isAsset)await timing.measure('auth',()=>transaction(this.pool,tx=>assertScope(tx,scope),budget));
-   else{
-    const workspaces=[...new Set(matches.flatMap(({build})=>build.workspace_id?[build.workspace_id]:[]))];
-    const allowed=new Set(await timing.measure('auth',()=>listDocumentWorkspaceIds(this.pool,scope,budget,workspaces)));
-    matches=matches.filter(({build})=>build.workspace_id&&allowed.has(build.workspace_id));
-   }
-  }
+  if(needsAccessCheck)await timing.measure('auth',()=>transaction(this.pool,tx=>assertScope(tx,scope),budget));
   if(!matches.length&&budget.originLimited)throw unavailable();
   return {mode,query,matches:matches.slice(0,required),links};
  }
@@ -348,12 +327,11 @@ export class RagQueryService {
  }
 
  private async recallTarget(scope:Scope,timing:SearchQueryTiming,budget:RagRequestBudget,unit:SearchUnit,request:{
-  sourceType:'content_asset'|'file';input:RagQueryInput;selected:KbSnapshot;mode:RagQueryMode;sourceIds?:string[];
+  sourceType:'content_asset';input:RagQueryInput;selected:KbSnapshot;mode:RagQueryMode;sourceIds?:string[];
   rerank?:RerankAdapter;recallScope:RecallScope;topK:number;query:string;time?:RecallFilter['time'];
  }):Promise<RankedCandidate[]>{
   const {input,sourceType,selected,mode,sourceIds,rerank,recallScope,topK,query}=request;
-  const isAsset=sourceType==='content_asset',filters=input.filters;
-  const splitAssets=isAsset&&Boolean(this.config.manticore);
+  const filters=input.filters;
   const buildLookup={sourceType,input,snapshot:selected};
   // A complete ID filter bounds the number of distinct assets we can return,
   // even when one of the selected assets fills every chunk window.
@@ -361,12 +339,10 @@ export class RagQueryService {
   const required=Math.min(topK,availableAssets??topK);
   // Mutable updated_at can lag in Milvus after an edit. PG is authoritative for
   // that range, even when a large eligible set requires account-wide recall.
-  const filter:RecallFilter=sourceIds?{sourceIds,...(splitAssets?{assetKinds:filters?.assetKinds}:{})}:{
+  const filter:RecallFilter=sourceIds?{sourceIds,assetKinds:filters?.assetKinds}:{
    ...(input.documentKey?{sourceIds:[input.documentKey]}:{}),
-   ...(isAsset?{
-    ...(filters?.assetKinds?.length?{assetKinds:filters.assetKinds}:{}),
-    ...(request.time?{time:request.time}:{}),
-   }:{sourceTypes:documentSourceTypes}),
+   ...(filters?.assetKinds?.length?{assetKinds:filters.assetKinds}:{}),
+   ...(request.time?{time:request.time}:{}),
   };
   budget.check();
   const lease=this.acquireIndex(selected),index=lease.index;
@@ -386,9 +362,8 @@ export class RagQueryService {
   ]);
   const recall=(kind:RecallKind,size:number)=>timing.measure('index_search',()=>runIndex(()=>{
    const options:SearchOptions={scope:recallScope,filter,limit:size,signal:budget.signal};
-   return kind==='keyword'?searchKeyword(options):requireIndexKind(index,'hybrid').search(vector!,options);
+   return kind==='keyword'?searchKeyword(options):index.search(vector!,options);
   }));
-  const requiresIndexedText=!isAsset&&selected.indexLayout!=='sparse-v1';
   const buildsByPoint=new Map<string,KbPublishedBuild>();
   const seenPoints=new Set<string>();
   const wanted=rerank?Math.max(required,mode==='hybrid'?tuning.hybridCandidates:denseSize):required;
@@ -409,10 +384,7 @@ export class RagQueryService {
    }
    const branches=windows.hits().map(hits=>hits.filter(hit=>{
     const build=buildsByPoint.get(hit.chunkKey);
-    if(!build?.chunk||!Number.isFinite(hit.score))return false;
-    if(hit.content===undefined)return !requiresIndexedText;
-    // Check the indexed text only when it is used as the returned excerpt.
-    return !build.plain_index_text||digest(hit.content)===build.chunk.content_hash;
+    return Boolean(build?.chunk&&Number.isFinite(hit.score));
    }));
    const ordered=mode==='hybrid'?fuseRankedRecall(branches,branches.reduce((total,hits)=>total+hits.length,0),tuning.rrfK)
     :branches[0]!.sort((a,b)=>b.score-a.score||a.chunkKey.localeCompare(b.chunkKey));

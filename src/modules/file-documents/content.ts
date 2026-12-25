@@ -1,14 +1,23 @@
 import { digest } from '../../lib/crypto.js';
-import { splitText } from '../../lib/document-processing/chunker.js';
-import { advance, rewind } from '../../lib/document-processing/cuts.js';
 import { analyzeDocumentStructure } from '../../lib/document-processing/structure.js';
-import type { SectionRange, TextChunk } from '../../lib/document-processing/types.js';
+import { CHUNK_RULE_VERSION, advanceCodePoints, rewindCodePoints, splitSourceSpans, characterCount } from '../../lib/document-processing/source-spans.js';
+import { type SectionRange } from '../../lib/document-processing/types.js';
 import { contentAssetWordCount } from '../content-assets/content-asset-word-count.js';
 import { DomainError } from '../identity/store.js';
 
-export { textChunkMaxChars as fileChunkMaxChars } from '../../lib/document-processing/chunker.js';
-export type FileChunk = TextChunk;
+export const fileChunkMaxChars = 2_000;
+const fileChunkRules = {version:CHUNK_RULE_VERSION,maxChars:fileChunkMaxChars,overlapChars:50} as const;
 const summaryExcerptChars = 180;
+
+export interface FileChunk {
+  ordinal: number;
+  start: number;
+  end: number;
+  coreStart: number;
+  coreEnd: number;
+  content: string;
+  contentHash: string;
+}
 
 export interface FileContentPlan {
   chunks: FileChunk[];
@@ -20,7 +29,7 @@ export interface FileContentPlan {
 }
 
 function shorten(text: string, max: number) {
-  const end = advance(text, 0, text.length, max);
+  const end = advanceCodePoints(text, 0, text.length, max);
   return text.slice(0, end) + (end < text.length ? '…' : '');
 }
 
@@ -29,9 +38,9 @@ function excerpt(text: string, max = summaryExcerptChars) {
   const plain = text.replace(/^ {0,3}#{1,6}\s+.*$/gmu, '').replace(/\s+/gu, ' ').trim();
   const sentences = plain.match(/[^。！？.!?；;]+[。！？.!?；;]*/gu)?.map(s => s.trim()).filter(Boolean) ?? [];
   if (sentences.length < 3) {
-    if (Array.from(plain).length <= max) return plain;
+    if (characterCount(plain) <= max) return plain;
     const first = shorten(plain, Math.floor(max / 2));
-    const tail = plain.slice(rewind(plain, plain.length, 0, Math.floor(max / 2)));
+    const tail = plain.slice(rewindCodePoints(plain, plain.length, 0, Math.floor(max / 2)));
     return first + tail;
   }
   const selected = [sentences[0]!, sentences[Math.floor(sentences.length / 2)]!, sentences.at(-1)!];
@@ -60,10 +69,16 @@ function overviewEntries(text: string, ranges: SectionRange[], chunks: FileChunk
   return entries;
 }
 
-export async function planFileContent(text: string): Promise<FileContentPlan> {
+export async function planFileContent(text: string, signal?:AbortSignal): Promise<FileContentPlan> {
   if (!text.trim() || text.includes('\0')) throw new DomainError(422, 'DOCUMENT_EXTRACTION_EMPTY_TEXT');
   const structure = await analyzeDocumentStructure(text);
-  const chunks = Array.from(splitText(text, structure.ranges));
+  const chunks: FileChunk[] = [];
+  for (const range of structure.ranges) {
+    for (const span of await splitSourceSpans(text,range.sourceStart,range.sourceEnd,fileChunkRules,signal)) {
+      const content = text.slice(span.start,span.end);
+      chunks.push({...span,ordinal:chunks.length,content,contentHash:digest(content)});
+    }
+  }
   if (!chunks.length || chunks[0]!.coreStart !== 0 || chunks.at(-1)!.coreEnd !== text.length)
     throw new Error('FILE_DOCUMENT_PLAN_INCOMPLETE');
   const entries = overviewEntries(text, structure.ranges, chunks);
@@ -78,7 +93,7 @@ export async function planFileContent(text: string): Promise<FileContentPlan> {
     '## 章节与原文范围',
     ...entries.map(entry => '### ' + entry.title + ' [' + entry.start + ', ' + entry.end + ')\n' + entry.excerpt),
   ].join('\n\n');
-  return { chunks, summary, sourceLength: text.length, charCount: Array.from(text).length,
+  return { chunks, summary, sourceLength: text.length, charCount: characterCount(text),
     wordCount: contentAssetWordCount(text), contentHash: digest(text) };
 }
 

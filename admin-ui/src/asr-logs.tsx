@@ -32,6 +32,7 @@ const shortId = (value: string | null) => {
 const taskStatus = (state: AsrLog['state']) => <Pill tone={states[state].tone}>{states[state].label}</Pill>;
 
 function compute(provider: string | null, device: string | null, qos: string | null) {
+  if (provider === 'tianlai') return '腾讯天籁';
   const name = provider === 'ack-cpu' ? 'ACK' : provider === 'acs' ? 'ACS' : provider === 'fixed' ? '固定实例' : '';
   return [name,device === 'cuda:0' ? 'GPU' : device === 'cpu' ? 'CPU' : provider === 'acs' ? '算力未知' : '',
     qos === 'best-effort' ? 'BestEffort' : qos === 'default' ? 'Default' : ''].filter(Boolean).join(' ') || '—';
@@ -155,10 +156,12 @@ function LogDetail({item,onClose}: {item:AsrLog;onClose:()=>void}) {
     {label:'算力分配 ID',children:code(item.allocationId)},{label:'提交次数',children:item.uploadAttempts},
     {label:'丢失后恢复',children:item.recovered ? '是' : '否'},
     {label:'结果交付',children:item.delivery==='callback' ? '回调' : item.delivery==='poll' ? '补查' : '—'},
-    {label:'错误码',children:item.errorCode ?? '—'},{label:'追踪 ID',children:code(item.traceId)},
+    {label:'错误码',children:item.errorCode ?? '—'},
+    ...(item.tianlaiErrorCode ? [{label:'天籁回退原因',children:code(item.tianlaiErrorCode)}] : []),
+    {label:'追踪 ID',children:code(item.traceId)},
   ];
-  return <Drawer title="转写详情" open onClose={onClose} size="min(560px, 100vw)">
-    <Descriptions column={1} size="small" items={fields.map(field=>({...field,key:field.label}))} />
+  return <Drawer title="转写详情" open onClose={onClose} size="min(640px, 100vw)">
+    <Descriptions className="log-detail-fields" column={1} size="small" items={fields.map(field=>({...field,key:field.label}))} />
   </Drawer>;
 }
 

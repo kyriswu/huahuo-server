@@ -46,7 +46,7 @@ async function fixture() {
   const userId = await insertFixtureUser(root), sessionId = randomUUID();
   users.push(userId);
   const bearer = await insertFixtureSession(root, userId, sessionId, 'activity-fixture');
-  return { bearer, scope: { userId, sessionId, traceId: randomUUID() } };
+  return { bearer, scope: { userId, sessionId, accessJti:sessionId, traceId: randomUUID() } };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 const authenticate = (f: Fixture, service = identity) => service.authenticate(`Bearer ${f.bearer}`, f.scope.traceId);

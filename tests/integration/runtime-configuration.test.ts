@@ -11,7 +11,7 @@ import {hashPassword} from '../../src/modules/identity/crypto.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import type {ProcessingNode} from '../../src/modules/processing-nodes/model.js';
 import {RuntimeSettings,currentRuntimeConfig} from '../../src/modules/runtime-settings/service.js';
-import {validateValues} from '../../src/modules/runtime-settings/registry.js';
+import {validateValues,GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY} from '../../src/modules/runtime-settings/registry.js';
 import {ParserExecutionError,DocumentParserMachine,ParserMachineRedis} from '../../src/lib/document-parser-machine/index.js';
 import {ParserMachineIdleMonitor,type MonitorEvents} from '../../src/lib/document-parser-machine/monitor.js';
 import {ProcessingNodeJobs} from '../../src/modules/processing-nodes/jobs.js';
@@ -20,10 +20,8 @@ import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.j
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import {BillingService} from '../../src/modules/billing/service.js';
 import {transaction} from '../../src/modules/identity/store.js';
-import {AdminDocumentTrials} from '../../src/modules/admin/document-trials.js';
 import {AdminService} from '../../src/modules/admin/service.js';
 import {sampleExtraction} from '../support/document-extraction.js';
-import type {FileContext} from '../../src/integrations/document-extraction.js';
 import {DocumentCallbacks} from '../../src/modules/ingestion/document-callbacks.js';
 import {defaultDocumentApi} from '../../src/config/document-extraction.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
@@ -151,8 +149,9 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   let held:ReturnType<typeof request>|undefined;
   try{
    expect((await save('rag',{'rag.bm25Candidates':7})).statusCode).toBe(200);
-   for(const url of ['/api/v1/rag/query','/api/v1/kb/content-assets/query','/api/v1/kb/documents/query','/internal/v1/rag/query'])expect((await request(url)).statusCode).toBe(200);
-   expect(observations).toHaveLength(4);expect(observations.every(o=>o.candidates===7&&typeof o.revision==='number')).toBe(true);
+   for(const url of ['/api/v1/rag/query','/api/v1/kb/content-assets/query','/internal/v1/rag/query'])expect((await request(url)).statusCode).toBe(200);
+   expect((await request('/api/v1/kb/documents/query')).statusCode).toBe(404);
+   expect(observations).toHaveLength(3);expect(observations.every(o=>o.candidates===7&&typeof o.revision==='number')).toBe(true);
    held=request('/internal/v1/rag/query','held');void held.then(()=>undefined);await started;
    expect((await save('rag',{'rag.bm25Candidates':11})).statusCode).toBe(200);
    for(const url of ['/api/v1/rag/query','/internal/v1/rag/query'])expect((await request(url,'next')).statusCode).toBe(200);
@@ -250,8 +249,38 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect(JSON.stringify(view)).not.toContain('password_hash');
   // New readers provide the default without storing an unknown key for older readers.
   const persisted={...view.values};delete persisted['imageInterpretation.prompt'];delete persisted['asr.computePolicy'];
+  for(const key of [GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY])if(persisted[key]===null)delete persisted[key];
   for(const source of sourceIds)delete persisted[providerKey(source)];
   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(persisted);
+ });
+ it('exposes the actual database connection budget and audits bounded live concurrency overrides',async()=>{
+  const initial=await get();
+  expect(initial.definitions.filter((field:{capacity?:unknown})=>field.capacity)).toHaveLength(11);
+  expect(initial.capacityBoundaries.find((item:{id:string})=>item.id==='database-server')).toMatchObject({
+   value:expect.stringContaining('普通连接'),
+  });
+  const keys=[GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY];
+  expect(keys.map(key=>initial.values[key])).toEqual([null,null,null]);
+  expect((await save('tasks',{[GRAPH_CONCURRENCY_KEY]:501})).statusCode).toBe(400);
+  expect((await save('tasks',{[VOICEPRINT_CONCURRENCY_KEY]:2},undefined,
+   {cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
+  const values={[GRAPH_CONCURRENCY_KEY]:4,[VOICEPRINT_CONCURRENCY_KEY]:2,[SCHEDULER_INTERVAL_KEY]:300};
+  const updated=await save('tasks',values,initial.revision);
+  expect(updated.statusCode,updated.body).toBe(200);
+  expect(updated.json().data.values).toMatchObject(values);
+  expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toMatchObject(values);
+  await new RuntimeSettings(workerPool,workerConfig).run(async()=>{
+   expect(currentRuntimeConfig()).toMatchObject({assetGraphConcurrency:4,schedulerIntervalMs:300});
+  });
+  const audit=(await root.query("SELECT reason FROM admin_audit_events WHERE action='configuration.update' AND trace_id=$1",[updated.json().traceId])).rows[0];
+  expect(JSON.parse(audit.reason)).toMatchObject({category:'tasks',after:values});
+  const reset=await save('tasks',Object.fromEntries(keys.map(key=>[key,null])));
+  expect(reset.statusCode,reset.body).toBe(200);
+  const stored=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values;
+  for(const key of keys)expect(stored).not.toHaveProperty([key]);
+  await new RuntimeSettings(workerPool,workerConfig).run(async()=>{
+   expect(currentRuntimeConfig()?.assetGraphConcurrency).toBe(workerConfig.assetGraphConcurrency);
+  });
  });
  it('saves one image prompt immediately through existing Admin configuration',async()=>{
   const before=await get();
@@ -283,6 +312,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    expect(await app.readDrainTimeoutMs()).toBe(900000);
    const expected=validateValues({...original,'deployment.drainTimeoutMs':900000},adminConfig);
    delete expected['imageInterpretation.prompt'];delete expected['asr.computePolicy'];
+   for(const key of [GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY])if(expected[key]===null)delete expected[key];
    for(const source of sourceIds)delete expected[providerKey(source)];
    expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(expected);
    expect((await save('deployment',{'deployment.drainTimeoutMs':599999})).statusCode).toBe(400);
@@ -472,7 +502,6 @@ describe('manual startup: durable tasks, event notifications and mock cloud only
    expect(await run()).toBe(false);expect(cloud.start).toHaveBeenCalledTimes(1);
    instance.status='Running';expect(await run()).toBe(true);
    await until('online');expect(body).toContain('"serviceStatus":"unreachable"');expect(workerHealth).not.toHaveBeenCalled();expect(privateRequest).toHaveBeenCalled();
-   expect((await live.inject({url:'/admin/api/v1/document-trials/capabilities',headers:{cookie:superCookie}})).json().data.parserEnabled).toBe(true);
    expect((await root.query('SELECT state,attempt_no,resume_count FROM tasks WHERE id=$1',[taskId])).rows[0]).toMatchObject({state:'succeeded',attempt_no:3,resume_count:2});
    expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id=$1',['manual:'+taskId])).rows[0].settled).toBe(true);
    expect((await root.query("SELECT config->'enabled' AS enabled FROM processing_nodes WHERE id=$1",[node.id])).rows[0].enabled).toBe(null);
@@ -503,75 +532,10 @@ describe('manual startup: durable tasks, event notifications and mock cloud only
  });
 });
 
-describe('Admin-only document trial, no business ingestion',()=>{
- const counts=async()=>Object.fromEntries(await Promise.all(['content_assets','resources','rag_ingestion_versions','text_ingestion_jobs','kb_document_keyword_builds','kb_document_keyword_chunks','tasks','task_inputs','task_outbox','document_parse_callbacks','processing_node_assignments','admin_audit_events'].map(async table=>[table,Number((await root.query('SELECT count(*) AS n FROM '+table)).rows[0].n)])));
- it('checks admin session, superadmin and CSRF before accepting a trial',async()=>{
-  expect((await app.inject('/admin/api/v1/document-trials/capabilities')).statusCode).toBe(401);
-  expect((await app.inject({url:'/admin/api/v1/document-trials/capabilities',headers:{cookie:operatorCookie}})).statusCode).toBe(403);
-  expect((await app.inject({method:'POST',url:'/admin/api/v1/document-trials',headers:{cookie:superCookie,origin:env.ADMIN_PUBLIC_BASE_URL},payload:{fileUrl:'https://example.test/a.pdf'}})).statusCode).toBe(403);
- });
- it('removes direct file upload and exposes only parser availability',async()=>{
-  const removed=await app.inject({method:'POST',url:'/admin/api/v1/document-trials/upload?fileName=trial.md&mimeType=text%2Fmarkdown',headers:headers(),payload:{}});
-  expect(removed.statusCode,removed.body).toBe(404);
-  const capabilities=await app.inject({url:'/admin/api/v1/document-trials/capabilities',headers:{cookie:superCookie}});
-  expect(capabilities.statusCode,capabilities.body).toBe(200);expect(capabilities.json().data).not.toHaveProperty('maxBytes');
- });
- it('rejects unsupported names, missing parsers for every format and unsafe OSS links',async()=>{
-  await root.query('DELETE FROM processing_nodes');
-  for(const[fileUrl,expected]of [['https://files.test/a.exe',400],['https://files.test/a.pdf',503],['https://files.test/a.md',503],['https://files.test/a.txt',503],['https://files.test/a.csv',503],['http://169.254.169.254/latest/meta-data/',400]] as const){
-   const response=await app.inject({method:'POST',url:'/admin/api/v1/document-trials',headers:headers(),payload:{fileUrl}});expect(response.statusCode,response.body).toBe(expected);
-  }
- });
- it.each([['pdf','application/pdf'],['md','text/markdown'],['txt','text/plain'],['csv','text/csv']])('passes a %s OSS URL directly to the parser with no source download or database writes',async(extension,mimeType)=>{
-  await root.query('DELETE FROM processing_nodes');const node=baseNode({capabilities:['document']});await publishTestNode(node);
-  let context:FileContext;const jobId=randomUUID(),sourceUrl=`https://files.test/trial.${extension}?fixture=preserved`;
-  const fetchDouble=vi.fn<typeof fetch>(async(url,options)=>{
-   if(options?.method==='POST'){
-    expect(String(url)).toBe(node.baseUrl+'/extract-async');expect(new Headers(options.headers).get('content-type')).toBe('application/json');
-    const body=JSON.parse(String(options.body));expect(body.inputs).toEqual([{kind:'uri',uri:sourceUrl,mime_type:mimeType}]);
-    expect(body).not.toHaveProperty('config');expect(body).not.toHaveProperty('callback_url');
-    context=(body.file_contexts as FileContext[])[0]!;
-    return new Response(JSON.stringify({job_id:jobId}),{status:202});
-   }
-   if(String(url).endsWith('/result'))return new Response(JSON.stringify({job_id:jobId,state:'completed',result:sampleExtraction(context)}));
-   return new Response(JSON.stringify({job_id:jobId,state:'completed',result_state:'available'}));
-  });
-  const service=new AdminDocumentTrials(adminPool,adminConfig,fetchDouble),scope=await new AdminService(adminPool,adminConfig.adminSessionSecret!).authenticate(superCookie.split('=')[1]);
-  const before=await counts();
-  try{
-   const job=await service.start(scope,{url:sourceUrl});
-   await vi.waitFor(()=>expect(service.status(scope,job.id).state).toBe('completed'));
-   expect(fetchDouble).toHaveBeenCalledTimes(3);expect(fetchDouble.mock.calls.every(([url])=>String(url).startsWith(node.baseUrl+'/'))).toBe(true);
-   expect(service.status(scope,job.id)).not.toHaveProperty('bytes');expect(service.status(scope,job.id).metrics).not.toHaveProperty('downloadMs');
-   expect(service.result(scope,job.id).result).toMatchObject({summary:{errors:0}});
-   expect(()=>service.status({...scope,adminId:randomUUID()},job.id)).toThrow('ADMIN_TRIAL_NOT_FOUND');expect(await counts()).toEqual(before);
-   await expect(adminPool.query('SELECT 1 FROM document_parse_callbacks LIMIT 1')).rejects.toMatchObject({code:'42501'});
-   await service.close();expect(()=>service.status(scope,job.id)).toThrow('ADMIN_TRIAL_NOT_FOUND');
-  }finally{await service.close();await root.query('UPDATE runtime_configuration SET "values"=\'{}\',revision=revision+1');await root.query('DELETE FROM processing_nodes');}
- });
- it('checks configured health before sending the OSS URL and reports service unready',async()=>{
-  await root.query('DELETE FROM processing_nodes');const node=baseNode({capabilities:['document'],healthPath:'/health'});await publishTestNode(node);
-  const fetchDouble=vi.fn<typeof fetch>(async()=>new Response('{}',{status:503}));
-  const service=new AdminDocumentTrials(adminPool,adminConfig,fetchDouble),scope=await new AdminService(adminPool,adminConfig.adminSessionSecret!).authenticate(superCookie.split('=')[1]);
-  try{
-   const job=await service.start(scope,{url:'https://files.test/unready.pdf'});
-   await vi.waitFor(()=>expect(service.status(scope,job.id)).toMatchObject({state:'failed',error:'ADMIN_TRIAL_SERVICE_UNREACHABLE'}));
-   expect(fetchDouble).toHaveBeenCalledTimes(1);expect(fetchDouble.mock.calls[0]![1]?.method).toBe('GET');expect(service.status(scope,job.id).remoteJobId).toBeUndefined();
-  }finally{await service.close();await root.query('DELETE FROM processing_nodes');}
- });
- it('discards an interrupted probe on close without durable recovery or a second submission',async()=>{
-  await root.query('DELETE FROM processing_nodes');const node=baseNode({capabilities:['document']});await publishTestNode(node);
-  const fetchDouble=vi.fn<typeof fetch>(async(_url,options)=>new Promise<Response>((_resolve,reject)=>{
-   options!.signal!.addEventListener('abort',()=>reject(new Error('probe interrupted')),{once:true});
-  }));
-  const service=new AdminDocumentTrials(adminPool,adminConfig,fetchDouble),replacement=new AdminDocumentTrials(adminPool,adminConfig,fetchDouble);
-  const scope=await new AdminService(adminPool,adminConfig.adminSessionSecret!).authenticate(superCookie.split('=')[1]),before=await counts();
-  try{
-   const job=await service.start(scope,{url:'https://files.test/interrupt.pdf'});
-   await vi.waitFor(()=>expect(fetchDouble).toHaveBeenCalledTimes(1));await service.close();
-   expect(()=>service.status(scope,job.id)).toThrow('ADMIN_TRIAL_NOT_FOUND');expect(()=>replacement.status(scope,job.id)).toThrow('ADMIN_TRIAL_NOT_FOUND');
-   await new Promise(resolve=>setTimeout(resolve,20));expect(fetchDouble).toHaveBeenCalledTimes(1);expect(await counts()).toEqual(before);
-  }finally{await service.close();await replacement.close();await root.query('DELETE FROM processing_nodes');}
+describe('Document parsing uses the durable API callback',()=>{
+ it('retires the Admin-only document trial routes',async()=>{
+  expect((await app.inject({url:'/admin/api/v1/document-trials/capabilities',headers:{cookie:superCookie}})).statusCode).toBe(404);
+  expect((await app.inject({method:'POST',url:'/admin/api/v1/document-trials',headers:headers(),payload:{fileUrl:'https://files.test/a.pdf'}})).statusCode).toBe(404);
  });
  it('uses the API service address for durable user-task callbacks while Admin listens independently',async()=>{
   const apiConfig=loadConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL});
@@ -580,9 +544,8 @@ describe('Admin-only document trial, no business ingestion',()=>{
   const callbacks=new DocumentCallbacks(workerPool,{...workerConfig,apiServiceBaseUrl:apiAddress});
   const missing=new DocumentCallbacks(workerPool,{...workerConfig,apiServiceBaseUrl:undefined});
   const context={source_resource_id:randomUUID(),parse_run_id:randomUUID()},input={requestId:randomUUID(),fingerprint:'a'.repeat(64),taskId:randomUUID(),contexts:[context],timeoutMs:30000,maxResponseBytes:67108864};
-  const userId=await insertFixtureUser(root),workspaceId=randomUUID();
-  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'callback fixture',true,$3)",[workspaceId,userId,randomUUID()]);
-  await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'rag.document-ingest','extraction','queued')",[input.taskId,userId,workspaceId]);
+  const userId=await insertFixtureUser(root);
+  await root.query("INSERT INTO tasks(trace_id,id,user_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,'file-document.parse','extraction','queued')",[input.taskId,userId]);
   try{
    expect(apiAddress).not.toBe(adminAddress);
    const adminResponse=await fetch(adminAddress+'/admin/api/v1/me',{headers:{cookie:superCookie}});expect(adminResponse.status).toBe(200);await adminResponse.text();

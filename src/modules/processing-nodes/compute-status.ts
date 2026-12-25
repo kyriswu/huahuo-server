@@ -63,7 +63,7 @@ type AckTarget = Omit<Extract<ComputeStatus['target'], { kind: 'ack-node-pool' }
 
 function ackState({ pool, coordination, counts, observedAt }: AckComputeObservation, startupTimeoutMs: number): ComputeStatus['state'] {
   if (!pool) return 'observation_unavailable';
-  if (coordination.desiredOperation === 0) {
+  if (coordination.desiredOperation === 0 || coordination.documentRemoval && !coordination.documentReadiness) {
     const elapsed = observedAt - coordination.operationAt!.getTime();
     return elapsed >= startupTimeoutMs ? 'release_timeout' : 'releasing';
   }
@@ -81,6 +81,12 @@ function ackState({ pool, coordination, counts, observedAt }: AckComputeObservat
   return settled && pool.totalNodes > 0 ? 'warming_up' : 'provisioning';
 }
 
+// Keep the configured idle budget in node-seconds. Partial removal uses
+// exact instance IDs, while a generic count reduction is only safe at zero work.
+export function ackIdleMs(idleMs: number, nodes: number) {
+  return Math.ceil(idleMs / Math.max(1, nodes));
+}
+
 export function ackComputeStatus(target: AckTarget, observation: AckComputeObservation,
   options: { idleMs: number; startupTimeoutMs: number; submissionConcurrency?: number }): ComputeStatus {
   const { pool, coordination, counts, observedAt } = observation;
@@ -92,6 +98,6 @@ export function ackComputeStatus(target: AckTarget, observation: AckComputeObser
     submissionSlots: ready && coordination.maxConcurrency !== null
       ? Math.min(coordination.maxConcurrency, options.submissionConcurrency ?? Infinity) : null,
     releaseEligibleAt: state === 'idle' && coordination.idleSince
-      ? coordination.idleSince.getTime() + options.idleMs : null,
+      ? coordination.idleSince.getTime() + ackIdleMs(options.idleMs, pool?.totalNodes ?? 1) : null,
   };
 }

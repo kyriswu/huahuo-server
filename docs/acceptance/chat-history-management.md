@@ -2,7 +2,9 @@
 
 2026-12-12，在 Server 当前 worktree 完成后端验收。只读核对的 App 提交为 `535fcb2`，其 `lib/features/chat/data` 和 `domain` 下只有占位文件。客户端联调待上线前进行。[已确认的飞书方案](https://r1mn4zjib7v.feishu.cn/docx/O0LRdeMSdoolV9xh3PLczbTknyf#doxcncqFEXrFWeQr2vUD8nIDQ1V)
 
-## 客户端契约
+当前 App 通过 Agent 发送消息和读取历史。2026-12-24 移除了下面验收记录中的 Server 发送、消息、run 和 SSE 接口。[当前契约](../contract-compatibility.md#聊天正文关键词搜索2026-12-24)
+
+## 2026-12-12 客户端契约
 
 | 操作 | 行为 |
 | --- | --- |
@@ -54,14 +56,14 @@ Agent 在 Mastra 持久化 App 父线程的用户消息后，通过私网登记�
 }
 ```
 
-- 两个 ID 均取自 HuoX，使用 1～255 个字符的非空字符串。消息 ID 取已保存的 assistant 消息的 `id`。流结束后未拿到该 ID 时先刷新历史，不能用 runId、用户消息 ID 或本地临时 ID 替代。省略 `assetKind` 时默认 creative。
+- 本功能仅用于 HuoX 主会话。两个 ID 使用 1～255 个字符的非空字符串。消息 ID 取已保存的 assistant 消息的 `id`。流结束后未拿到该 ID 时先刷新历史，不能用 runId、用户消息 ID 或本地临时 ID 替代。省略 `assetKind` 时默认 creative，`parts.raw` 提交非空 Markdown。
 - HTTP 200 后用 `data.contentAssetId` 标记已沉淀。换幂等键重复保存仍返回同一资产，原内容不覆盖。同键改参数沿用 409 `IDEMPOTENCY_CONFLICT`。
-- 400 `CHAT_SOURCE_INVALID` 或 `BAD_REQUEST` 检查字段、类型及是否误传 `sourceId`。404 `CHAT_REPLY_NOT_FOUND` 刷新历史确认回复可见。409 `CHAT_ASSET_DELETED` 引导恢复原资产。503 `CHAT_SOURCE_UNAVAILABLE` 稍后重试。
+- 400 `CHAT_SOURCE_INVALID` 或 `BAD_REQUEST` 检查字段、类型、正文是否为空及是否误传 `sourceId`。404 `CHAT_REPLY_NOT_FOUND` 刷新历史确认回复可见。409 `CHAT_ASSET_DELETED` 引导恢复原资产。503 `CHAT_SOURCE_UNAVAILABLE` 稍后重试。
 - 旧版请求不带 `chatSource` 仍可创建，但不按消息去重。历史数据不回填，查询无关联时返回 `not_saved`，因此历史回复仍有可能另存一次。
 
 ### Agent 接入
 
-Server 在数据库事务前用受信身份调用 HuoX 的 `GET /api/memory/threads/{threadId}/messages`，参数为 `agentId=huox`、`perPage=1` 和 JSON 编码的 `include=[{"id":"reply-001","threadId":"thread-001"}]`。Agent 需保持现有鉴权，原生 `messages[]` 保留 `id`、`threadId`、`role` 和归属用户的 `resourceId`。校验仅确认回复来源，资产正文取自 App 的 `parts.raw`。
+Server 在数据库事务前用受信身份调用 HuoX 的 `GET /api/memory/threads/{threadId}/messages`，参数为 `agentId=huox`、`perPage=1` 和 JSON 编码的 `include=[{"id":"reply-001","threadId":"thread-001"}]`。Agent 复用 HuoX 历史列表的主会话范围及原生鉴权，`messages[]` 保留 `id`、`threadId`、`role` 和归属用户的 `resourceId`。校验回复来源，资产正文取自 App 的 `parts.raw`。
 
 Agent 读取历史时通过受信身份调用内部 `POST /internal/v1/chat/message-assets/query`。请求只传 `threadId` 和 `messageIds`，每批 1～100 个。Server 只查本地资产，不再请求 Agent。请求中重复 ID 按首次出现顺序去重。
 
@@ -83,7 +85,11 @@ Agent 将 `assetSave` 合入对应的 assistant 消息。App 在 `saved` 时打�
 
 ### 验收证据
 
-在 `liuyucheng` 上执行 `node scripts/.chat-verification.mjs --mastra-fixture=../huahuo-agent`。真实隔离 PostgreSQL、Redis 下 111 项通过，74 项因筛选跳过，其中聊天 17 项、资产 37 项全部通过。覆盖不同幂等键并发、失败后重试、删除恢复、来源伪造、跨账号与跨线程隔离。API 集成测试使用 HuoX HTTP 和 OSS 替身。另用 Agent 依赖中的 Mastra 原生处理器和隔离 PostgreSQL 验证指定较早回复、拒绝错误用户或线程、删除重试。未运行完整的 Agent 进程或 App，未调用外部模型。
+测试发布分支在 `6aa5aa57` 上验证。使用独立 PostgreSQL、Redis 和 Manticore 运行 `pnpm test:integration --ci-group=remaining`、`--ci-group=workflows`、`--ci-group=funasr`，合计 977 项通过、21 项跳过。聊天 19 项和资产 37 项全部通过，覆盖不同幂等键并发、删除恢复、来源伪造、跨账号与跨线程隔离。数据库演练基准及候选均为 0079，未执行新迁移。旧版聊天专用脚本缺少 Manticore，首次有 29 项失败，上述三个标准分组已覆盖重验。
+
+API 集成测试使用 HuoX HTTP 和 OSS 替身。另用 Agent 依赖中的 Mastra 原生处理器和隔离 PostgreSQL 验证指定较早回复、拒绝错误用户或线程、删除重试。未运行完整的 Agent 进程或 App，未调用外部模型。
+
+2026-12-22 本地双端联调以 Server `ce40c1bd` 和 Agent `a279ea8` 为基线，使用临时 PostgreSQL（两个独立数据库）、Redis、实际 Fastify API/Worker 和 Mastra HTTP 运行时，模型调用由本地 HTTP 替身响应。Server 聊天集成 19 项及 Agent 消息状态、线程和 Mastra 运行时回归 23 项全部通过。模拟 App 通过 Server JWT 入站鉴权发起两轮 HuoX 对话后沉淀第一轮回复，验证四次并发提交只创建一个资产、列表与详情可读、创建事件仅一次、普通初次纲要任务经 Redis 与 Worker 成功生成并保存。历史回显由 Agent 实时读取，删除和恢复继续使用原资产 ID。独立 Agent 本身仍可聊天，标记为独立 Agent 的线程无法通过 HuoX 沉淀。客户端实机接入及目标环境部署待后续验收。
 
 ## 会话摘要联调
 
@@ -91,7 +97,7 @@ App 调用 `GET /api/v1/chat/conversations`，读取 `data.items[].summary`。�
 
 ### Agent 回调
 
-HuoX 保存父线程消息后，沿用受信身份和 `POST /internal/v1/chat/conversations/record`。可先登记会话，在回答完成后异步总结累计对话，再用同一组字段补写摘要。若要覆盖经 Server Worker 发起的会话，Agent 也需为该入口上报摘要，沿用 Server 分配的 thread ID。只向当前用户的父线程回写用户可见的摘要。
+HuoX 保存父线程消息后，沿用受信身份和 `POST /internal/v1/chat/conversations/record`。可先登记会话，在回答完成后异步总结累计对话，再用同一组字段补写摘要。普通聊天与排队附件均使用原生消息 ID 和对应的 run ID 登记。只向当前用户的父线程回写用户可见的摘要。
 
 ```json
 {
@@ -106,8 +112,8 @@ HuoX 保存父线程消息后，沿用受信身份和 `POST /internal/v1/chat/co
 - Server 按 `messageAt` 单独记录摘要进度。同一时间首次有效摘要生效，旧摘要和重复回调均保留已有结果。更新的消息尚未生成摘要时，列表可先展示上一次摘要。补写保留手动标题，最近发言时间只向前推进。
 - 成功返回 HTTP 200 和 `data.conversationId`。400 表示格式、长度或空字符校验失败，401 表示受信身份或会话失效，404 表示跨账号或会话已删除。网络错误可重试原请求。摘要生成失败时仍应登记用户消息。
 
-### Server 验收
+### 测试分支验收
 
-本分支追加 [0075](../../migrations/0075_chat_conversation_summary.sql)，旧数据默认空摘要。合入时 `origin/test@c9faa374` 的 0075 已用于其他变更，按目标最新迁移号顺延，并保留目标分支的可选 `pendingRunId`。
+在独立 PostgreSQL 上从 0077 升级至 `0078_chat_conversation_summary.sql`，重复执行无新增迁移。验收 SQL 检查两列类型及可空性、API 读写权限、摘要约束和会话历史索引。
 
-运行 `node scripts/.chat-verification.mjs`，隔离 PostgreSQL、Redis 验证迁移、幂等重放、11 个聊天索引和业务物理外键数为 0。定向集成通过 72 项，其中聊天 15 项。直接调用真实 Server 回调与列表，覆盖新旧请求、并发重试、乱序补写、长度边界、手动改名、跨账号与删除。当前工作树公开 API 和内部服务契约测试通过 17 项，类型检查和改动文件 ESLint 通过。Agent 自动摘要与 App 真机联调待验收。[测试代码](../../tests/integration/chat.test.ts)
+使用真实隔离 PostgreSQL 和 Redis，`tests/integration/chat.test.ts` 的 17 项测试通过。旧版 API 登记 SQL 在新表上插入会话时摘要为空，新版补写后旧版再登记也会保留摘要。覆盖延迟回调、重复上报、标题保护、跨账号、删除和长度边界。Agent、OSS 使用替身，真实摘要生成和 App 展示仍需联调。

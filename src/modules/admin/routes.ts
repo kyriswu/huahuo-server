@@ -1,3 +1,4 @@
+import type { InvestigationThreads } from '../diagnostics/threads.js';
 import { businessRoles, catalogAuthorized, FeishuLoginError, flowCookie, redeemFeishuLogin, startFeishuLogin } from '../../integrations/feishu-login.js';
 import { TaskService } from '../tasks/service.js';
 import { TaskSchema,MutationSchema,taskErrors } from '../tasks/routes.js';
@@ -28,13 +29,17 @@ import type { LinkProviderStatus } from '../../integrations/link-resolution/stat
 import { candidates, providerKey, providerNames, sourceIds, sources } from '../../integrations/link-resolution/catalog.js';
 import type {RuntimeSettings} from '../runtime-settings/service.js';
 import type {Category,Values} from '../runtime-settings/registry.js';
-import type {AdminDocumentTrials} from './document-trials.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import {streamState} from '../../lib/state-stream.js';
+import { registerClientLogAdmin } from '../client-logs/admin.js';
+import { registerDiagnosticRoutes } from '../diagnostics/routes.js';
+import type { DiagnosticService } from '../diagnostics/service.js';
 import { registerAsrLogAdminRoutes } from './asr-logs.js';
 import { registerDocumentParseLogAdminRoute } from './document-parse-logs.js';
 import { registerWorkloadPodAdminRoutes } from './workload-pods.js';
+import { registerKubernetesDashboardRoutes } from './kubernetes-routes.js';
+import { DefaultAssetAdmin, registerDefaultAssetAdminRoutes } from '../default-content-assets/admin.js';
 declare module 'fastify' { interface FastifyRequest { adminScope?:AdminScope; } }
 export interface AdminRouteGuard {
  auth: (req: FastifyRequest) => Promise<void>;
@@ -50,7 +55,7 @@ export function registerAdminRoutes(
  service: AdminService,
  config: AppConfig,
  tasks: TaskService,
- configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes},
+ configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes;diagnostics?:DiagnosticService;threads?:InvestigationThreads},
  renderPage: (reply: FastifyReply) => FastifyReply,
 ){
  app.decorateRequest('adminScope');
@@ -64,13 +69,17 @@ export function registerAdminRoutes(
  const scope=(req:FastifyRequest)=>{if(!req.adminScope)throw new DomainError(401,'ADMIN_UNAUTHORIZED');return req.adminScope;};
  registerAiTemplateAdminRoutes(app,configuration.aiTemplates,{auth,csrf,scope});
  registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
+ registerDefaultAssetAdminRoutes(app,new DefaultAssetAdmin(tasks.pool),{auth,csrf,scope});
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
  registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool),{auth,csrf,scope});
  registerCollectionConfigRoutes(app,new CollectionConfig(tasks.pool),{auth,csrf,scope});
+ registerClientLogAdmin(app,tasks.pool,config,{auth,scope});
+ registerDiagnosticRoutes(app,{auth,csrf,scope},config,configuration.diagnostics,configuration.threads);
  registerAsrLogAdminRoutes(app,tasks.pool,auth);
  registerDocumentParseLogAdminRoute(app,tasks.pool,auth);
  registerWorkloadPodAdminRoutes(app,auth,undefined,tasks.pool);
- const adminSchema=Type.Object({adminId:Id,username:Type.String(),role:Type.Union([Type.Literal('operator'),Type.Literal('superadmin')])});
+ registerKubernetesDashboardRoutes(app,{auth,csrf,scope},tasks.pool,config.appEnv);
+ const adminSchema=Type.Object({canReadClientLogs:Type.Optional(Type.Boolean()),adminId:Id,username:Type.String(),role:Type.Union([Type.Literal('operator'),Type.Literal('superadmin')])});
  const errors={400:ErrorSchema,401:ErrorSchema,403:ErrorSchema,404:ErrorSchema,409:ErrorSchema,429:ErrorSchema};
  const feishuClient = 'huahuo-admin', callbackPath = '/admin/api/v1/feishu/callback';
  app.get('/admin/api/v1/roles', async (req, reply) => {
@@ -127,7 +136,7 @@ export function registerAdminRoutes(
  const sessionResponse = { 200: Envelope(Type.Object({ admin: adminSchema, csrfToken: Type.String() })), ...errors };
  const currentSession = async (req: FastifyRequest) => {
   const s = scope(req);
-  return success({ admin: { adminId: s.adminId, username: s.username, role: s.role }, csrfToken: service.csrf(sessionCookie(req)!) }, req.id);
+  return success({ admin: { adminId: s.adminId, username: s.username, role: s.role, ...(s.canReadClientLogs && { canReadClientLogs:true }) }, csrfToken: service.csrf(sessionCookie(req)!) }, req.id);
  };
  app.get('/admin/api/v1/me', { preHandler: auth, schema: { response: sessionResponse } }, currentSession);
  app.get('/admin', { schema: { response: sessionResponse } }, async (req, reply) => {
@@ -237,25 +246,6 @@ export function registerAdminRoutes(
    try{const stopMachine=await configuration.nodes.watchStatus(nodeId,wake);return ()=>{stopMachine();stopTask();};}catch(error){stopTask();throw error;}
   },()=>false,{kind:'node_status'});
  });
- const trials=configuration.trials;
- const trialAuth=async(req:FastifyRequest)=>{await auth(req);await trials.authorize(scope(req));};
- const trialErrors={...errors,503:ErrorSchema};
- const trialResponse={200:Envelope(Type.Unknown()),202:Envelope(Type.Unknown()),...trialErrors};
- app.get('/admin/api/v1/document-trials/capabilities',{preHandler:trialAuth,schema:{response:trialResponse}},async req=>success(await trials.capabilities(),req.id));
- app.post('/admin/api/v1/document-trials',{preHandler:[trialAuth,csrf],schema:{body:Type.Object({fileUrl:Text(8192)},Strict),response:trialResponse}},async(req,reply)=>{reply.code(202);return success(await trials.start(scope(req),{url:(req.body as {fileUrl:string}).fileUrl}),req.id);});
- const trialParams=Type.Object({trialId:Id},Strict);
- app.get('/admin/api/v1/document-trials/:trialId',{preHandler:trialAuth,schema:{params:trialParams,response:trialResponse}},async req=>success(trials.status(scope(req),(req.params as {trialId:string}).trialId),req.id));
- app.get('/admin/api/v1/document-trials/:trialId/events',{preHandler:trialAuth,schema:{params:trialParams}},async(req,reply)=>{
-  const id=(req.params as {trialId:string}).trialId;
-  await streamState(reply,async()=>{
-   if (req.adminScope?.feishuSubject) await trialAuth(req);
-   return trials.status(scope(req),id);
-  },changed=>trials.watch(scope(req),id,changed),s=>s.state!=='running',{
-   kind:'document_trial',terminalOutcome:s=>s.state==='failed'?'error':s.state==='cancelled'?'cancelled':'completed',
-  });
- });
- app.get('/admin/api/v1/document-trials/:trialId/result',{preHandler:trialAuth,schema:{params:trialParams,response:trialResponse}},async req=>success(trials.result(scope(req),(req.params as {trialId:string}).trialId),req.id));
- app.delete('/admin/api/v1/document-trials/:trialId',{preHandler:[trialAuth,csrf],schema:{params:trialParams,response:trialResponse}},async req=>success(trials.cancel(scope(req),(req.params as {trialId:string}).trialId),req.id));
  // Unimplemented admin operations fail closed, including App JWT/Bearer attempts.
  app.all('/admin/*',{preHandler:auth},async()=>{throw new DomainError(404,'NOT_FOUND');});
 }

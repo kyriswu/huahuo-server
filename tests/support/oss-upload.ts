@@ -82,7 +82,7 @@ export class MockOssStorageAdapter extends LocalStorageAdapter {
 
   async inspectUploadPart(key: string, uploadId: string): Promise<{ bytes: number; etag: string }> {
     const part = this.upload(key, uploadId).part;
-    if (!part) throw Object.assign(new Error('UPLOAD_PARTS_INVALID'), { code: 'UPLOAD_PARTS_INVALID' });
+    if (!part) throw Object.assign(new Error('UPLOAD_PART_MISSING'), { code: 'UPLOAD_PART_MISSING' });
     return { bytes: part.reportedBytes ?? part.bytes.length, etag: part.etag };
   }
 

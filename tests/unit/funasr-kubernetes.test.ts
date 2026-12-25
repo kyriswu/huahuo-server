@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rootCertificates, type TLSSocket } from 'node:tls';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebSocketServer } from 'ws';
 import { createKubernetesTransport, KubernetesApiError } from '../../src/integrations/funasr-compute/kubernetes.js';
+import { KubernetesTerminals } from '../../src/modules/admin/kubernetes-terminal.js';
 
 const podPath = '/api/v1/namespaces/funasr/pods';
 const servers: Server[] = [];
@@ -45,6 +47,48 @@ async function listen(handler: RequestListener, requestCert = false) {
 }
 
 describe('Kubernetes transport with loopback HTTPS', () => {
+  it('streams an authenticated Pod shell over verified TLS with binary stdin, stdout and resize channels', async () => {
+    const apiUrl = await listen((_request, response) => response.end());
+    const server = servers.at(-1)!;
+    const websocket = new WebSocketServer({ server });
+    const received: Buffer[] = [];
+    const target = { namespace: 'ns-applications' as const, name: 'test-pod', uid: 'test-uid', container: 'app', shell: '/bin/sh' as const };
+    const owner = { adminId: 'admin', sessionId: 'session' };
+    const auditStart = vi.fn(async () => {});
+    const auditEnd = vi.fn();
+    const terminals = new KubernetesTerminals({ apiUrl, caFile, tokenFile, requestTimeoutMs: 2500 });
+    let requestPath = '';
+    let credential: string | undefined;
+    websocket.on('connection', (socket, request) => {
+      requestPath = request.url ?? '';
+      credential = request.headers.authorization;
+      socket.on('message', data => { if (Buffer.isBuffer(data)) received.push(data); });
+      socket.send(Buffer.concat([Buffer.from([1]), Buffer.from('shell ready\r\n')]));
+    });
+    try {
+      const { id } = await terminals.start(owner, target, auditStart, auditEnd);
+      expect(() => terminals.attach(id, { ...owner, sessionId: 'other' }, async () => {})).toThrow();
+      const stream = terminals.attach(id, owner, async () => {});
+      const chunks: string[] = [];
+      stream.on('data', chunk => chunks.push(String(chunk)));
+      await vi.waitFor(() => expect(chunks.join('')).toContain(Buffer.from('shell ready\r\n').toString('base64')));
+      expect(credential).toBe('Bearer fixture-one');
+      expect(new URL(requestPath, apiUrl).searchParams.get('command')).toBe('/bin/sh');
+      expect(requestPath).toContain('/api/v1/namespaces/ns-applications/pods/test-pod/exec?');
+      expect(auditStart).toHaveBeenCalledWith(id);
+      terminals.input(id, owner, { input: 'printf hello\r', size: { cols: 80, rows: 24 } });
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      expect(received[0]).toEqual(Buffer.concat([Buffer.from([4]), Buffer.from('{"Width":80,"Height":24}')]));
+      expect(received[1]).toEqual(Buffer.concat([Buffer.from([0]), Buffer.from('printf hello\r')]));
+      terminals.close(id, owner);
+      expect(auditEnd).toHaveBeenCalledWith(id, 'user_closed');
+      await vi.waitFor(() => expect(chunks.join('')).toContain('"state":"closed"'));
+    } finally {
+      await terminals.stop();
+      for (const client of websocket.clients) client.terminate();
+      await new Promise<void>(resolve => websocket.close(() => resolve()));
+    }
+  });
   it('sends JSON over verified TLS and reads the latest bearer token for each request', async () => {
     const credentials: Array<string | undefined> = [];
     const apiUrl = await listen(async (request, response) => {
@@ -69,6 +113,21 @@ describe('Kubernetes transport with loopback HTTPS', () => {
     const path = `${podPath}?labelSelector=managed%3Dtrue`;
     await expect(transport({ method: 'GET', path })).resolves.toEqual({ method: 'GET', path });
     expect(credentials).toEqual(['Bearer fixture-one', 'Bearer fixture-two']);
+  });
+
+  it('negotiates the Kubernetes serializer before reading a plain text log stream', async () => {
+    const received: Array<{ method?: string; type?: string; accept?: string }> = [];
+    const apiUrl = await listen((request, response) => {
+      received.push({ method: request.method, type: request.headers['content-type'], accept: request.headers.accept });
+      if (!request.headers.accept?.includes('application/json')) { response.writeHead(406).end(); return; }
+      if (request.method === 'GET') response.setHeader('Content-Type', 'text/plain');
+      response.end(request.method === 'PATCH' ? '{}' : 'pod log line\n');
+    });
+    const transport = createKubernetesTransport({ apiUrl, caFile, tokenFile });
+    await expect(transport({ method: 'PATCH', path: podPath, body: { metadata: { resourceVersion: '7' } } })).resolves.toEqual({});
+    await expect(transport({ method: 'GET', path: podPath + '/example/log', responseType: 'text' })).resolves.toBe('pod log line\n');
+    expect(received).toEqual([{ method: 'PATCH', type: 'application/merge-patch+json', accept: 'application/json' },
+      { method: 'GET', type: undefined, accept: 'application/json, */*' }]);
   });
 
   it('supports mutual TLS with no Authorization header and rejects mixed credentials', async () => {

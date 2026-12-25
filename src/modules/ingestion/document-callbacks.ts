@@ -7,7 +7,6 @@ import {DomainError,transaction} from '../identity/store.js';
 import {enqueueIntent,event,extractOriginalKind,fileDocumentParseKind} from '../tasks/model.js';
 import { parserRequestId } from './parser-task-continuation.js';
 import {decodeDocumentReference,encodeDocumentReference} from './document-reference.js';
-import { chatAttachmentKind, chatKind } from '../chat/model.js';
 
 export interface CallbackInbox {
  id:string;request_id:string;task_id:string;job_id:string|null;
@@ -44,15 +43,23 @@ export class DocumentCallbacks {
   return (await db.query<TimedInbox>('SELECT *, deadline_at<=clock_timestamp() AS expired FROM document_parse_callbacks WHERE request_id=$1',[requestId])).rows[0];
  }
  async receiptStatus(db: pg.PoolClient, requestId: string) {
-  type Status = Pick<CallbackInbox, 'task_id' | 'fingerprint' | 'job_id' | 'terminal_state'> & { remaining_ms: number };
-  return (await db.query<Status>(`SELECT task_id,fingerprint,job_id,terminal_state,
+  type Status = Pick<CallbackInbox, 'task_id' | 'fingerprint' | 'job_id' | 'terminal_state' | 'consumed'> & { remaining_ms: number };
+  return (await db.query<Status>(`SELECT task_id,fingerprint,job_id,terminal_state,consumed,
     (extract(epoch FROM (deadline_at-clock_timestamp()))*1000)::double precision AS remaining_ms
     FROM document_parse_callbacks WHERE request_id=$1`, [requestId])).rows[0];
+ }
+ /** Reserve the callback UUID as the Docling job ID together with the fenced intent. */
+ async identifySubmission(tx:pg.PoolClient,requestId:string){
+  const row=(await tx.query<Pick<TimedInbox,'id'|'deadline_at'|'expired'>>(`UPDATE document_parse_callbacks SET job_id=id::text
+    WHERE request_id=$1 AND NOT consumed AND job_id IS NULL
+    RETURNING id,deadline_at,deadline_at<=clock_timestamp() AS expired`,[requestId])).rows[0];
+  if(!row)throw new DomainError(409,'DOCUMENT_CALLBACK_JOB_CONFLICT');
+  return row;
  }
  async bindJob(tx:pg.PoolClient,requestId:string,jobId:string){
   const row=(await tx.query<CallbackInbox>('SELECT * FROM document_parse_callbacks WHERE request_id=$1 FOR UPDATE',[requestId])).rows[0];
   if(!row||(row.job_id&&row.job_id!==jobId))throw new DomainError(409,'DOCUMENT_CALLBACK_JOB_CONFLICT');
-  await tx.query('UPDATE document_parse_callbacks SET job_id=$2 WHERE id=$1',[row.id,jobId]);
+  if(row.job_id!==jobId)await tx.query('UPDATE document_parse_callbacks SET job_id=$2 WHERE id=$1',[row.id,jobId]);
  }
  async authorize(id:string,token:string){
   const row=(await this.pool.query<CallbackInbox & {kind:string|null}>('SELECT c.*,t.kind FROM document_parse_callbacks c LEFT JOIN tasks t ON t.id=c.task_id WHERE c.id=$1',[id])).rows[0];
@@ -67,8 +74,7 @@ export class DocumentCallbacks {
   if(Buffer.byteLength(JSON.stringify(body))>initial.max_response_bytes)throw new DomainError(413,'DOCUMENT_CALLBACK_TOO_LARGE');
   let result:ExtractionResponse|null=null;
   if(b.state==='completed'){
-   const canContainPrintedImageSyntax = initial.kind===extractOriginalKind||initial.kind===fileDocumentParseKind||initial.kind===chatKind||initial.kind===chatAttachmentKind
-     || (Boolean(this.config.processingNodes.documentAck) && (initial.kind==='text.ingest'||initial.kind==='rag.document-ingest'));
+   const canContainPrintedImageSyntax = initial.kind===extractOriginalKind||initial.kind===fileDocumentParseKind;
    try{result=validateExtractionResponse(b.result,initial.contexts,canContainPrintedImageSyntax);}catch{throw new DomainError(400,'DOCUMENT_CALLBACK_RESULT_INVALID');}
   }
   const jobId=b.job_id,resultHash=digest(canonical({job:b.job_id,state:b.state,result,error:b.error??null}));
@@ -84,7 +90,7 @@ export class DocumentCallbacks {
    // already committed within the deadline available to its owning attempt.
    if(row.consumed || row.expired&&!duplicate)return {accepted:true,duplicate:true};
    let rebound=false;
-   if(!row.consumed&&task&&['rag.document-ingest','text.ingest',extractOriginalKind,fileDocumentParseKind,chatKind,chatAttachmentKind].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
+   if(!row.consumed&&task&&[extractOriginalKind,fileDocumentParseKind].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
     let reference;
     try{reference=decodeDocumentReference(task.external_reference);}catch{throw new DomainError(409,'DOCUMENT_CALLBACK_CONTEXT_CONFLICT');}
     // The authenticated inbox belongs to one immutable submission. A late callback
@@ -100,16 +106,6 @@ export class DocumentCallbacks {
       await tx.query("UPDATE tasks SET external_state='submitted',external_reference=$2 WHERE id=$1",[initial.task_id,task.external_reference]);
       rebound=true;
      }
-    }
-   }
-   if(task?.kind==='chat.reply'){
-    const conversation=(await tx.query(`SELECT c.deleted_at FROM chat_conversations c
-      JOIN chat_turns m ON m.conversation_id=c.id WHERE m.run_id=$1 FOR SHARE OF c`,[initial.task_id])).rows[0];
-    if(!conversation)throw new DomainError(404,'DOCUMENT_CALLBACK_NOT_FOUND');
-    if(conversation.deleted_at){
-     // A late job ID/terminal signal can settle cancellation without retaining the extracted text.
-     result=null;
-     if(!row.consumed)await tx.query('UPDATE tasks SET cancel_requested_at=coalesce(cancel_requested_at,now()) WHERE id=$1',[initial.task_id]);
     }
    }
    if(!duplicate)await tx.query(`UPDATE document_parse_callbacks SET job_id=$2,event_id=$3,terminal_state=$4,result=$5,result_hash=$6,received_at=now() WHERE id=$1`,[id,b.job_id,b.event_id,b.state,result?JSON.stringify(result):null,resultHash]);

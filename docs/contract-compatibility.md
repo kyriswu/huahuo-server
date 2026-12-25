@@ -1,24 +1,34 @@
-# Server 契约与阶段记录
-
 ## P11 按二级主题采集
 
 仅后台 `GET/PUT /admin/api/v1/collection-config` 的选题调整为二级 ID，topics 的 path 含两段，保存时拒绝一级、三级 ID。花火客户端和 Agent 检索契约保持不变。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
+## 聊天正文关键词搜索（2026-12-24）
+
+新增 `POST /api/v1/chat/messages/search`。请求使用当前登录身份，正文示例为 `{"keyword":"预算","limit":20,"cursor":null}`。关键词去除首尾空白后须有内容，最多 128 个字符。每页默认 20 条，最多 50 条。下一页沿用同一关键词和上页的 `data.nextCursor`。
+
+结果按消息时间和文档 ID 倒序返回。`data.items` 每项包含 `conversationId`、`conversationTitle`、`messageId`、`role`、`createdAt`、`snippet` 及 `highlights`。高亮使用片段内 UTF-16 左闭右开区间。点击时用 `conversationId` 作为 `threadId`，以 `messageId` 定位原消息。服务端核对会话归属和可见性，过滤后当页可能为空，后续页以 `data.hasMore` 为准。请求参数错误返回 400，身份无效返回 401，搜索服务不可用返回 503。
+
+Agent 在首次 `POST /internal/v1/chat/conversations/record` 中附带可选 `searchMessages`，每条包含 `messageId`、`role`、`text` 和 `createdAt`。Server 提交会话登记后异步执行一次 Bulk REPLACE。每个 API 进程最多同时写入 16 批，单次超时 2 秒。超时、过载或重启可能导致漏搜。超过 1 MiB 的登记请求优先保留用户正文，仍超限时只登记会话。
+
+App 的普通消息使用 `POST /agent/api/agents/huox/stream`，排队附件使用 `POST /agent/api/chat/agent-turns/submit`，聊天历史使用 `GET /agent/api/memory/threads/{threadId}/messages?agentId=huox`。Server 已移除 `POST /api/v1/chat/conversations/{id}/messages`、同路径的 `GET`、`GET /api/v1/chat/runs/{id}` 及 `GET /api/v1/chat/runs/{id}/events`，访问这四个接口返回 404。
+
+接入顺序为执行[聊天索引 DDL](../infra/manticore/chat-messages-v1.sql)，给现有 API 账号授予该表的读写权限，更新 Server API 以停止接收旧消息，再更新 Agent。若环境中已有未结束的 `chat.reply` 任务，等旧 Worker 处理完再替换 Worker。索引覆盖接入后的新消息，已删除会话的索引记录由查询时的可见性检查过滤。
+
+发布时同步 Apifox「花火AI」主分支的四个旧接口，并从创建会话的说明中移除旧发送、历史和事件订阅示例。[发送消息](https://app.apifox.com/project/8965877/apis/api-547848385) · [读取消息](https://app.apifox.com/project/8965877/apis/api-547848386) · [运行状态](https://app.apifox.com/project/8965877/apis/api-547848387) · [订阅事件](https://app.apifox.com/project/8965877/apis/api-547848389) · [创建会话](https://app.apifox.com/project/8965877/apis/api-547848196)
 
 ## 后台用户列表录音卡 SN
 
 `GET /admin/api/v1/users` 的用户项新增 `recorderSns: string[]`。仅管理端受影响，客户端公开 API 不变。[字段和权限](acceptance/admin-users.md#录音卡-sn2026-12-23)
 
-## 图片与录音卡默认标题
+## 腾讯云实时语音识别凭证（2026-12-23）
 
-撤回空标题创建契约，恢复原请求校验和文件名回退。图片解读、录音卡转写完成后可异步更新默认标题，响应结构与鉴权不变。Apifox 原条目 539018651、542192140、541196538、539018661 已更新并回读。[验收记录](acceptance/content-asset-titles.md)
+新增 `POST /api/v1/speech/credentials`，需现有花火登录，无请求体/查询/幂等头，返回 AppId、临时凭证及 Unix 秒时间。既有接口契约不变；用户明确要求同步后，已在 Apifox「音视频处理」新增接口 `551118569`，回读核对契约、鉴权、响应示例和错误码一致。客户端契约与错误码见[接入记录](acceptance/tencent-realtime-speech.md#客户端契约)，真实 SDK 联调待验收。
+
+# Server 契约与阶段记录
 
 ## 聊天回复沉淀
 
 公开资产创建新增可选 `chatSource`，旧请求保持可用。Apifox 原条目 539018651 已更新并回读。内部批量查询仅供 Agent 使用。[接口与错误码](acceptance/chat-history-management.md#聊天回复沉淀)
-
-## P08 会话摘要
-
-内部会话登记允许省略 `summary`。公开列表的 `data.items[].summary` 类型为字符串或 `null`。已更新并回读 Apifox 原条目 547848384。[字段和示例](acceptance/chat-history-management.md#会话摘要联调)
 
 ## 外部世界公共检索 P6
 
@@ -42,15 +52,13 @@
 
 ## 外部世界数据层
 
-2026-12-22 共用切片器后，文件切片 ID、外部世界 `index_spec`、UTF-16 引用坐标及原文摘要保持不变。客户端公开 API 契约无变化。[切片兼容性验证](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
+2026-12-22 开发分支共用切片器后，文件切片 ID、外部世界 `index_spec`、UTF-16 引用坐标及原文摘要保持不变。客户端公开 API 契约无变化。[切片兼容性验证](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
 
 管理端 `GET/PUT /admin/api/v1/collection-config` 的 `plan.platforms[]` 增加必填的 `providers`。搜索与详情各选一家，备用详情和独立取流允许为 null，组合约束见[采集配置](acceptance/external-world.md)。旧页面缺少字段时保存返回 400，需刷新页面。版本过期返回 409。旧库缺少该属性时读取默认策略。个人链接和个人转写异步回调契约保持不变。`world.process` 仅接收单个 `sourceKey` 或十进制 `articleId`。远程采集使用内部 `world-collect` 队列，索引和撤销走 `maintenance`。公共视频直接提交 WAV 到 FunASR 同步接口，成功结果要求顶层 `text`。后台主题和平台标识不进入个人资产标签。未变更客户端公开 API，无 Apifox 同步项。[数据层验收](acceptance/external-world.md)
 
-## 外部世界管理后台
+## 外部世界管理后台（2026-12-21）
 
-0073 起管理端 `/admin/api/v1/collection-config` 的平台枚举为 `xiaohongshu`、`douyin`、`bilibili`。提交旧 `wechat` 选项返回 400，刷新页面后使用新配置。客户端链接导入保持原契约。
-
-仅管理端新增系统标签更新和删除、采集配置读写。标签列表增加 revision。未改花火客户端公开 API，未新增任务载荷。[接口及验收](acceptance/system-tags.md)
+仅 Admin 增加 `/admin/api/v1/system-tags` 及其子路径和 `/admin/api/v1/collection-config`。客户端公开 API、用户资产标签、既有任务与事件契约保持不变。 [验收说明](acceptance/system-tags.md)
 
 ## 声纹匹配结算与音频详情（2026-12-18）
 
@@ -100,7 +108,7 @@
 
 模板字段选择「随机值」，配置 1 至 100 个不同的字符串候选值及默认抽取数量。新增或编辑数据时数量必须是 1 到候选数之间的整数。后台「试抽一次」与「查看返回值」中的「重新抽取」都不写入配置。普通随机的已绑定选项保持锁定。切换到分组随机时，原候选值进入第一组。每个字段可设 1 至 100 组，每组可设 1 至 100 个候选值。新增数据默认使用模板数量，可逐组修改。每条数据按分组标识记录数量覆盖值，排序不改变其归属。分组改动需重新保存配置数据才会发布。保存前「查看返回值」仍显示已发布的抽取规则。
 
-本地 App `535fcb2` 首页仍调用旧轮播接口，未找到 App 配置请求。本次未修改 Flutter。隔离 PostgreSQL 和 Redis 测试覆盖新增可空列、旧快照读取、字段隐藏、抽取数量及配置权限。分组随机复用了现有 JSONB 列，隔离库版本保持 0076。用例覆盖普通转分组、重新发布、跨组同值、分组排序、列表下架及按组覆盖数量。[抽取实现](../src/modules/app-configs/random-fields.ts) · [集成测试](../tests/integration/app-configs.test.ts)
+本地 App `535fcb2` 首页仍调用旧轮播接口，未找到 App 配置请求。本次未修改 Flutter。隔离 PostgreSQL 和 Redis 测试覆盖新增可空列、旧快照读取、字段隐藏、抽取数量及配置权限。分组随机复用了现有 JSONB 列，开发分支隔离库版本保持 0076，测试发布分支保持 0082。用例覆盖普通转分组、重新发布、跨组同值、分组排序、列表下架及按组覆盖数量。[抽取实现](../src/modules/app-configs/random-fields.ts) · [集成测试](../tests/integration/app-configs.test.ts)
 
 ## 首页轮播图（2026-12-16）
 
@@ -122,6 +130,8 @@
   "traceId": "4a243964-595b-4d16-a373-0424d4bed6c4"
 }
 ```
+
+轮播图、知识图谱入口（`knowledgeGraph`）和首页筛选（`home_filter`）的已发布内容在 Redis 中跨账号共享，最长 24 小时。资产列表上的类型图标和来源图标沿用同一机制。保存、调序、上下架、修改可见范围和删除后失效。API 实例首次读取或通知连接重连时重新核对数据库，Redis 故障时回源。受保护配置仍逐请求校验会话；公开模块命中时无需查询数据库。托管图片沿用稳定 URL，下载时核对它仍属于当前发布的内容，再生成短期签名。
 
 服务端不再注册旧的 `GET /api/v1/home/banners`，也不再输出该接口的 `data.items`。Apifox 已删除「首页轮播图列表」。旧后台菜单和管理接口同步移除，轮播图统一在「App 内容配置」维护。[登录后配置路由](../src/modules/app-configs/template-routes.ts) · [App 适配说明](app-reference.md#app-内容配置模板与首页轮播图2026-12-16)
 
@@ -268,7 +278,7 @@ Server内部接口统一由src/http/internal-routes.ts注册到/internal/v1，RA
 
 业务真正使用文件时，正式额度判断使用 `users.storage_used_bytes + storage_reserved_bytes + 本次新认领大小`，不计任何 Redis 临时记录，也不逐次 SUM 明细。业务认领条件递增 used，正式删除确认同事务递减 used；旧独立 storage reserve／confirm／release 方法已在历史债务清理中删除；正式用量仅由资源认领与删除任务维护，重复提交与重试不重复增减。已有 PG reserved 事实仍参与容量保护，与 Redis 临时上传无关。明细及普通索引继续用于细分统计与对账，不新增统计表、后台对账任务或 credits／扣费功能。`0008` 迁移新增两个汇总字段并以现有明细初始化；此调整不改变上传 HTTP DTO。
 
-playback 仍返回 15 分钟 OSS GET 签名；extraction/assets 保持含 `url/expiresAt/mimeType` 的 JSON，gzip 产物另含 `contentEncoding:gzip`。签名与 UUID 识别继续分离，KBIMAGE、解析产物和模型契约保持各自既有边界。临时完成但尚未认领的自有文件可在有效期内取得播放链接；正式资源已删除时不能通过旧临时回执恢复读取。
+playback 为普通资源返回 15 分钟 OSS GET 签名，为默认资产的 PostgreSQL 共享原件返回同期限的 Server 签名地址；extraction/assets 保持含 `url/expiresAt/mimeType` 的 JSON，gzip 产物另含 `contentEncoding:gzip`。签名与 UUID 识别继续分离，KBIMAGE、解析产物和模型契约保持各自既有边界。临时完成但尚未认领的自有文件可在有效期内取得播放链接；正式资源已删除时不能通过旧临时回执恢复读取。
 
 新增 `0007_generic_direct_upload.sql` 退役 PG 上传表及资源业务字段，后续 `0008` 增加用户存储汇总字段，与旧二进制不兼容；发布前必须停止旧签名受理并处理在途远端写入，SQL guard 不能证明 OSS PUT 已停止。完整对象不能配置“24 小时 OSS 自动删除”，否则会删除已认领文件；未完成分片生命周期须实际检查。Redis 灾难性丢失需要 OSS 清单对账，不承诺零残留恢复。当前实现及本轮测试范围见[通用上传验收](acceptance/generic-uploads.md)；[旧 OSS 直读验收](acceptance/oss-direct-access.md)仅保留历史证据，不代表本次迁移已通过或已发布。
 
@@ -576,7 +586,7 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 | `POST /api/v1/media/uploads/{uploadId}/complete` | Bearer + 幂等键；body 可含 workspaceId；响应丢失可用同 uploadId 重试 | 本地候选；校验单分片和 HEAD 元数据，保存 Redis completed；返回 `resourceId/fileName/mimeType/sizeBytes/sha256:null`，不触发后续业务 |
 | `GET /api/v1/media/uploads/{uploadId}` | Bearer；返回状态、大小与临时有效期 | 本地候选；Redis 临时状态；业务已认领则从 PG 返回 `claimed` 与 `expiresAt:null` |
 | `POST /api/v1/media/uploads/{uploadId}/cancel` | Bearer + 幂等键；空 body；返回 `cancel_pending` | 本地候选；取消与业务认领互斥；已认领资源不能当临时上传取消 |
-| `GET /api/v1/media/resources/{resourceId}/playback` | Bearer；返回 `resourceId/url/mimeType/fileName/expiresAt/sizeBytes`，`sizeBytes` 为必填正整数字节数 | 正式资源使用认领时保存的字节数，仍有效的已完成上传使用完成时校验的 OSS 对象字节数；跨用户拒绝；实际 GET／Range 由 OSS 承接 |
+| `GET /api/v1/media/resources/{resourceId}/playback` | Bearer；返回 `resourceId/url/mimeType/fileName/expiresAt/sizeBytes`，`sizeBytes` 为必填正整数字节数 | 正式资源使用认领时保存的字节数，仍有效的已完成上传使用完成时校验的 OSS 对象字节数；跨用户拒绝；普通资源的 GET／Range 由 OSS 承接，默认资产共享原件由 Server 签名读取 |
 | 旧 `PUT /api/v1/media/uploads/{uploadId}/object`、`GET /api/v1/media/resources/{resourceId}/object` | 旧 Server 字节代理路径 | 已删除，不提供代理回退或兼容模式 |
 | `DELETE /api/v1/workspaces/{workspaceId}/media/resources/{resourceId}` | Bearer + 幂等；解析 `resourceId/workspaceId/status`，status 接受 `deleted` 或 `delete_pending` | CODE；引用检查后返回 `delete_pending`，Worker 异步删除，不在 API 同步删文件 |
 
@@ -619,7 +629,7 @@ Flutter 正式资产图谱改用无需全账号快照版本的独立游标。`da
 | 适用资产 | 首页字段 |
 | --- | --- |
 | 全部 | `tags` 返回全部有效标签，每项含 `displayName`，无标签时为 `[]`。`wordCount` 为全文可见文字的字数，空正文为 `"0"`。 |
-| 图片 | `imageCount` 为图片总数。`thumbnails` 按展示顺序返回全部可直接加载的缩略图，每项含 `url`。无图时分别为 `"0"` 和 `[]`。历史图片缺少可直读地址时仍计入总数。 |
+| 图片 | `imageCount` 为图片总数。`thumbnails` 按展示顺序返回前两张可直接加载的缩略图，每项含 `url`。无图时分别为 `"0"` 和 `[]`。历史图片缺少可直读地址时仍计入总数。 |
 | 音频 | 有关联原音时返回 UUID 字符串 `originalResourceId`，App 据此取得播放地址。`durationMs` 返回毫秒数，如 `"83500"`。原文件和转写均无时长时返回 `"0"`，App 按未知时长展示。 |
 | 全部 | 每项固定返回 `iconUrl` 和 `subtitle`。链接复用详情的渠道图标和识别时保存的原文标题，链接和文件也可展示已关联的图标。每个字段独立取值，取不到时为 JSON `null`。 |
 | 链接 | `sourceRef.id` 提供可打开的 HTTP(S) 原文地址，供跳转和副标题缺失时展示。 |
@@ -679,7 +689,7 @@ App 只读依据见 [App 源码参照](app-reference.md)。Server 中的搜索�
 | 任务 | kb.note-index / kb.note-cleanup | rag.document-ingest / rag.document-cleanup；text.ingest用于另一种接入来源 |
 | 编排 | NoteIndexService → NoteIndexJobs → KnowledgeIndexJobs | RagIngestionJobs或TextIngestionJobs准备正文 → 同一个KnowledgeIndexJobs |
 | 索引模式 | note-hybrid | document-keyword（file和text来源都使用它） |
-| 切分与模型 | 当前最多500码点、可带50码点重叠；qwen3.7-text-embedding-flash原生1024维/FP16、BM25，查询可选qwen3.7-text-rerank；规格以model-profile.ts为准 | 当前最多2000码点、零重叠、BM25；不调用Embedding |
+| 切分与模型 | 新构建最多800码点、可带50码点重叠；qwen3.7-text-embedding-flash原生1024维/FP16、BM25，查询可选qwen3.7-text-rerank；规格以model-profile.ts为准 | 当前最多2000码点、零重叠、BM25；不调用Embedding |
 | PostgreSQL索引记录 | kb_note_hybrid_builds / chunks | kb_document_keyword_builds / chunks |
 | Milvus目标 | config.kb.noteCollection | config.kb.documentCollection |
 | 查询 | RagQueryService；notes/query指定note | RagQueryService；documents/query目前仅指定file，漏掉同线路的text来源 |
@@ -715,3 +725,7 @@ Note索引依赖功能开关；只改outline/germination不会按raw变化重建
 ## AI 模板配置
 
 支持资产纲要与编辑器润色目录、生成接口及纲要结果查询。两个场景的生成请求均可通过顶层 `variables` 给提示词中的同名变量传值。请求示例和隔离验证见 [AI 模板配置与 App 契约](runbooks/ai-templates.md)。
+
+## 2026-12-22 · 独立导入退役
+
+文件统一通过共享 `file-document.parse` 任务处理；资产与聊天附件复用原件版本的 Manticore 分片。旧独立导入 API、文档专用查询 API、对应 Worker 任务与关键词集合退役。旧聊天消息提交接口仅保留文字与图片，文档进入现有 Agent 附件链路。普通资产查询继续提供 Milvus 混合检索。Admin 删除解析试用面板及其临时 API，文档日志读取共享文件解析任务。已执行的 PostgreSQL 迁移和历史原始业务记录保留。

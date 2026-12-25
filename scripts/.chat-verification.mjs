@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,29 +153,25 @@ try {
   }
   console.log(`Ephemeral PostgreSQL/Redis${milvus ? '/Milvus' : ''} ready on loopback; no business SQL database, volume, model or OSS configuration used.`);
   const upgrade = `
-    import {mkdtemp,copyFile,rm} from 'node:fs/promises';
+    import {mkdtemp,readdir,copyFile,rm} from 'node:fs/promises';
     import {tmpdir} from 'node:os';
     import {join} from 'node:path';
     import assert from 'node:assert/strict';
     import {migrate} from './src/db/migrate.ts';
-    import {loadMigrationFiles} from './src/db/migration-files.ts';
     import {poolFor} from './src/plugins/dependencies.ts';
     import {loadTestConfig} from './tests/sms-fixture.ts';
     const config=loadTestConfig('migrate',{DATABASE_URL:process.env.TEST_DATABASE_MIGRATION_URL});
     const dir=await mkdtemp(join(tmpdir(),'chat-test-baseline-'));
     const db=poolFor(config);
     try {
-      const files = loadMigrationFiles();
-      const baseline = files.findIndex(file => file.name.endsWith('_chat_attachment_questions.sql'));
-      assert.ok(baseline > 0 && files[baseline + 1]?.name.endsWith('_chat_execution_steps.sql'));
-      for (const {name} of files.slice(0, baseline))
+      for(const name of await readdir('migrations')) if(name.endsWith('.sql') && Number(name.slice(0,4))<=36)
         await copyFile(join('migrations',name),join(dir,name));
-      assert.equal((await migrate(config,dir)).current,baseline);
-      assert.deepEqual((await migrate(config,'migrations')).applied,files.slice(baseline).map(file => file.version));
+      assert.equal((await migrate(config,dir)).current,36);
+      assert.deepEqual((await migrate(config,'migrations')).applied,[37,38]);
       assert.deepEqual((await migrate(config,'migrations')).applied,[]);
       assert.equal((await db.query("SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'")).rows[0].count,'0');
       assert.equal((await db.query("SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('chat_turns','chat_reply_chunks','chat_conversations','chat_conversation_deletions')")).rows[0].count,'11');
-      console.log('Chat migrations verified; idempotent rerun, chat indexes and zero physical foreign keys.');
+      console.log('0036 through 0038 verified; idempotent rerun, chat indexes and zero physical foreign keys.');
     }finally {await db.end();await rm(dir,{recursive:true,force:true});}
   `;
   const result = await new Promise((resolve,reject)=>{
@@ -193,10 +189,7 @@ try {
     if (status!==0) throw new IntegrationError('MASTRA_THREAD_FIXTURE_FAILED');
   }
   const exit = await new Promise((resolve,reject) => {
-    child = spawn('pnpm',['exec','vitest','run','tests/integration/chat.test.ts','tests/integration/content-assets.test.ts',
-      'tests/integration/document-extraction.test.ts','tests/integration/task-delivery-repair.test.ts',
-      '-t','chat|P06 personal contentAssets|callback|cancel|delivery repair','--exclude','**/.local/**',
-      '--maxWorkers=1','--no-file-parallelism'],{cwd:root,env:testEnv,stdio:'inherit'});
+    child = spawn('pnpm',['exec','vitest','run','tests/integration/chat.test.ts','tests/integration/document-extraction.test.ts','tests/integration/task-delivery-repair.test.ts','-t','chat|callback|cancel|delivery repair','--exclude','**/.local/**','--maxWorkers=1','--no-file-parallelism'],{cwd:root,env:testEnv,stdio:'inherit'});
     child.once('error',reject);
     child.once('exit',resolve);
   });

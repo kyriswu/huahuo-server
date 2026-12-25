@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
 import { randomUUID, createHash } from 'node:crypto';
-import { Readable } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,22 +10,12 @@ import { poolFor } from '../../src/plugins/dependencies.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { StorageService } from '../../src/modules/storage/service.js';
 import { ResourceClaims } from '../../src/modules/storage/resource-claims.js';
-import type { StoragePort } from '../../src/modules/storage/port.js';
 import { MockOssStorageAdapter, mockOssUploadConfig } from '../support/oss-upload.js';
 import { contentAssetImageViews } from '../../src/modules/content-assets/content-asset-image-view.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
-import { buildBase } from '../../src/apps/base.js';
-import { RagImageLinks } from '../../src/modules/rag/image-links.js';
-import { ragImageKey, type RagImageRequest } from '../../src/modules/rag/query-service.js';
-import { RagIngestionRepository } from '../../src/modules/rag/repository.js';
-import { registerRagRoutes } from '../../src/modules/rag/routes.js';
-import { TextIngestionService } from '../../src/modules/text-ingestion/service.js';
-import { registerTextIngestionRoutes } from '../../src/modules/text-ingestion/routes.js';
-import { TextIngestionSourceType } from '../../src/modules/text-ingestion/types.js';
 import { insertFixtureUser, insertFixtureSession, testJwtEnv } from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import { unseal } from '../../src/lib/crypto.js';
-import { DOCUMENT_ASSET_MANIFEST_MAX_BYTES } from '../../src/config/document-extraction.js';
 import { inputImages } from '../../src/lib/markdown-images.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { WorkspaceService } from '../../src/modules/workspaces/service.js';
@@ -334,7 +323,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     expect((await root.query('SELECT reference_count FROM resources WHERE resource_id=$1',[picture])).rows[0].reference_count).toBe('1');
     expect((await root.query("SELECT resource_id FROM resource_refs WHERE user_id=$1 AND ref_kind='avatar'",[f.scope.userId])).rows).toEqual([{resource_id:picture}]);
   });
-  it('returns every ordered homepage thumbnail and signs only owned image and icon resources', async () => {
+  it('returns the first two available ordered homepage thumbnails and signs only owned image and icon resources', async () => {
     const owner = await fixture(), other = await fixture();
     const first = await image(owner), second = await image(owner), third = await image(owner);
     const outlineImage = await image(owner), foreign = await image(other);
@@ -375,7 +364,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       expect(galleryItem.thumbnails.map((item: { url: string }) => {
         expect(new URL(item.url).searchParams.get('x-oss-process')).toContain('resize');
         return signedObjectId(item.url);
-      })).toEqual([first, second, third]);
+      })).toEqual([first, second]);
       expect(items.find((item: { title: string }) => item.title === 'Empty')).toMatchObject({ imageCount: '0', thumbnails: [] });
       for (const kind of ['link', 'file']) {
         const item = items.find((row: { assetKind: string }) => row.assetKind === kind);
@@ -554,92 +543,5 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       expect(stale.statusCode, stale.body).toBe(412);
     } finally { await api.close(); }
   });
-  it('signs only selected owned file receipts and strips the OSS root prefix exactly once', async () => {
-    const f = await fixture(), other = await fixture(), id = randomUUID(), unused = randomUUID();
-    const sectionContent = `# 第一节 😀\n\n<KBIMAGE uuid="${id}" alt="拓扑图" />\n`;
-    const canonical = sectionContent + `\n# 第二节\n\n<KBIMAGE uuid="${unused}" alt="第二章插图" />\n`;
-    const revision = sha(canonical);
-    const created = await new RagIngestionRepository(pool,config).create(f.scope, { ossUrl: 'https://fixture.test/a.md', fileName: 'a.md', mimeType: 'text/markdown' });
-    const canonicalKey = `extractions/${created.documentVersionId}/${revision}.md`;
-    const section = {sectionId:'section-body',kind:'body',title:'第一节',level:0,anchor:'body',headingPath:[],children:[],
-      sourceStart:0,sourceEnd:sectionContent.length,byteStart:0,byteEnd:Buffer.byteLength(sectionContent)};
-    await root.query(`UPDATE rag_ingestion_versions SET status='SUCCEEDED',content_hash=$2,canonical_content_uri=$3,toc_status='ready',toc=$4::jsonb
-      WHERE id=$1`, [created.documentVersionId, revision, canonicalKey, JSON.stringify([section])]);
-    for (const assetId of [id, unused]) await root.query(`INSERT INTO rag_document_assets(id,version_id,object_key,sha256,mime_type,byte_size,asset_type,source_asset_key,asset_ref,source_path,upload_status,metadata)
-      VALUES($1::uuid,$2,$3,$4,'image/png',1,'image',$1::text,$1::text,$3,'ready',$5::jsonb)`, [assetId, created.documentVersionId, `private/dev/images/${assetId}.png`, sha(assetId), JSON.stringify({ bucket: 'fixture-assets' })]);
-    const signUrl = vi.fn(async (key: string) => `https://signed.test/${key}`);
-    const read = vi.fn<StoragePort['read']>(async () => { throw new Error('ORIGINAL_IMAGE_READ'); });
-    const port = { signUrl, read } as unknown as StoragePort;
-    const ossConfig = { ...config, storageDriver: 'aliyun-oss' as const, storageAliyunOss: { endpoint: 'https://oss-cn-beijing.aliyuncs.com', region: 'cn-beijing', bucket: 'fixture-assets', keyPrefix: 'private/dev', accessKeyId: 'fixture', accessKeySecret: 'fixture', secure: true, timeoutMs: 1000, maxBytes: 1000 } };
-    const sourceStorage = new StorageService(pool, ossConfig, port);
-    const resolver = new RagImageLinks(pool, ossConfig, sourceStorage);
-    const request: RagImageRequest = { sourceType: 'file', sourceId: created.documentVersionId, workspaceId: f.workspaceId, sourceRevision: revision, resourceId: id };
-    expect((await resolver.resolve(f.scope, [request, request])).get(ragImageKey(request))?.url).toContain(`images/${id}.png`);
-    expect(signUrl).toHaveBeenCalledExactlyOnceWith(`images/${id}.png`, 900); expect(read).not.toHaveBeenCalled();
-    expect((await resolver.resolve(other.scope, [request])).size).toBe(0);
-    expect((await resolver.resolve(f.scope, [{ ...request, workspaceId: other.workspaceId }])).size).toBe(0);
-    expect(signUrl).toHaveBeenCalledTimes(1);
-    signUrl.mockRejectedValueOnce(new Error('PREVIEW_SIGNING_UNAVAILABLE'));
-    expect((await resolver.resolve(f.scope, [request])).size).toBe(0); expect(read).not.toHaveBeenCalled();
-    signUrl.mockClear();
-    read.mockResolvedValueOnce(Readable.from([sectionContent]));
-    const api=await buildBase({config:ossConfig});
-    registerRagRoutes(api,new RagIngestionRepository(pool,ossConfig,undefined,resolver),port);
-    const url=`/api/v1/rag/ingestions/${created.jobId}/sections/section-body`;
-    try {
-      const response = await api.inject({url,headers:fixtureScopeHeaders(f.bearer)});
-      expect(response.statusCode,response.body).toBe(200);
-      expect(response.json().data).toMatchObject({content:sectionContent,sourceStart:0,sourceEnd:sectionContent.length,
-        displayMarkdown:expect.stringContaining(`<img src="https://signed.test/images/${id}.png"`)});
-      expect(read).toHaveBeenCalledExactlyOnceWith(canonicalKey,{start:0,end:Buffer.byteLength(sectionContent)-1});
-      expect(signUrl).toHaveBeenCalledExactlyOnceWith(`images/${id}.png`,900);
-    } finally { await api.close(); await sourceStorage.close(); }
-  });
-  it('reads one bounded text parse manifest and signs only its selected, context-matching receipt', async () => {
-    const f = await fixture(), foreign = await fixture(), id = randomUUID(), unused = randomUUID();
-    const canonical = `text canonical\n\n<KBIMAGE uuid="${id}" alt="文档原图" />\n`;
-    const revision = sha(canonical);
-    const job = await new TextIngestionService(pool, config).create(f.scope, { source_type: TextIngestionSourceType.FILE_UPLOAD, origin_resource_uri: 'https://fixture.test/file.pdf' }, randomUUID());
-    const task = (await root.query('SELECT t.id,t.input_id FROM text_ingestion_jobs j JOIN tasks t ON t.id=j.current_task_id WHERE j.id=$1', [job.id])).rows[0];
-    const prefix = `extractions/${job.id}/${task.id}`, canonicalUri = `${prefix}/${revision}.md`, manifestUri = `${prefix}/${sha('receipts')}.assets.json`;
-    await root.query('UPDATE task_inputs SET body=$2 WHERE id=$1', [task.input_id, JSON.stringify({ snapshot: { parser: { sourceResourceId: job.id, parseRunId: task.id } } })]);
-    await root.query("UPDATE text_ingestion_jobs SET ingest_status='success',raw_content=$4,content_hash=$2,artifact_uri=$3 WHERE id=$1", [job.id, revision, canonicalUri, canonical]);
-    await root.query('UPDATE tasks SET external_reference=$2 WHERE id=$1', [task.id, 'xberg-complete:' + Buffer.from(JSON.stringify({ phase: 'complete', canonicalUri, manifestUri })).toString('base64url')]);
-    const receipts = [id, unused].map(resourceId => ({ resource_id: resourceId, uuid: resourceId, source_resource_id: job.id, parse_run_id: task.id, bucket: 'fixture-assets', object_key: `private/dev/images/${resourceId}.png`, mime_type: 'image/png' }));
-    const read = vi.fn(async (key: string) => { expect(key).toBe(manifestUri); return Readable.from([JSON.stringify(receipts)]); }), signUrl = vi.fn(async (key: string) => `https://signed.test/${key}`);
-    const ossConfig = { ...config, storageDriver: 'aliyun-oss' as const, storageAliyunOss: { endpoint: 'https://oss-cn-beijing.aliyuncs.com', region: 'cn-beijing', bucket: 'fixture-assets', keyPrefix: 'private/dev', accessKeyId: 'fixture', accessKeySecret: 'fixture', secure: true, timeoutMs: 1000, maxBytes: 1000 } };
-    const sourceStorage = new StorageService(pool, ossConfig, { read, signUrl } as unknown as StoragePort);
-    const resolver = new RagImageLinks(pool, ossConfig, sourceStorage);
-    const request: RagImageRequest = { sourceType: 'text', sourceId: job.id, workspaceId: f.workspaceId, sourceRevision: revision, resourceId: id };
-    expect((await resolver.resolve(f.scope, [request, request])).size).toBe(1);
-    expect(read).toHaveBeenCalledTimes(1); expect(signUrl).toHaveBeenCalledExactlyOnceWith(`images/${id}.png`, 900);
-    expect((await resolver.resolve(foreign.scope, [request])).size).toBe(0);
-    expect((await resolver.resolve(f.scope, [{ ...request, sourceRevision: sha('stale') }])).size).toBe(0);
-    expect(read).toHaveBeenCalledTimes(1);
-    const oversized = Readable.from([Buffer.alloc(DOCUMENT_ASSET_MANIFEST_MAX_BYTES), Buffer.from('x')]);
-    read.mockResolvedValueOnce(oversized);signUrl.mockClear();
-    expect((await resolver.resolve(f.scope, [request])).size).toBe(0);
-    expect(oversized.destroyed).toBe(true);expect(signUrl).not.toHaveBeenCalled();
-    const api = await buildBase({config:ossConfig}), service = new TextIngestionService(pool, ossConfig);
-    registerTextIngestionRoutes(api, service, sourceStorage, resolver);
-    const url = `/api/v1/text-ingestions/${job.id}`, headers = fixtureScopeHeaders(f.bearer);
-    try {
-      const detail = await api.inject({url, headers});
-      expect(detail.statusCode, detail.body).toBe(200);
-      expect(detail.headers['cache-control']).toBe('no-store');
-      expect(detail.json().data.raw_content).toContain(`<img src="https://signed.test/images/${id}.png" alt="文档原图"`);
-      expect(signUrl).toHaveBeenCalledExactlyOnceWith(`images/${id}.png`, 900);
-      expect(await service.get(f.scope, job.id)).toMatchObject({data:{raw_content:canonical}});
-      const listing = await api.inject({url:'/api/v1/text-ingestions', headers});
-      expect(listing.json().data.items[0].raw_content).toBe(canonical);
-      const forbidden = await api.inject({url,headers:fixtureScopeHeaders(foreign.bearer)});
-      expect(forbidden.statusCode, forbidden.body).toBe(404);
-      expect(read).toHaveBeenCalledTimes(3);
-      expect(signUrl).toHaveBeenCalledTimes(1);
-      await root.query('UPDATE tasks SET external_reference=$2 WHERE id=$1', [task.id, 'xberg-complete:' + Buffer.from(JSON.stringify({ phase: 'complete', canonicalUri, manifestUri: 'other-user/manifest.assets.json' })).toString('base64url')]);
-      expect((await api.inject({url,headers})).json().data.raw_content).toBe(canonical);
-      expect(read).toHaveBeenCalledTimes(3);
-      expect(signUrl).toHaveBeenCalledTimes(1);
-    } finally { await api.close(); await sourceStorage.close(); }
-  });
+
 });

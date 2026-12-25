@@ -1,7 +1,29 @@
 import { sliceGraph } from './model.js';
+import { computeLayout, linkStrength, overviewCenterStrength } from './layout-core.js';
+
+export const naturalLayoutLimit = 2000;
+
+// 小而密的概览容易被几条长边拉出尖角。只整理初次排布的外缘，保留各点的角度顺序。
+function roundPerimeter(nodes) {
+  const ordered = nodes.map(point => ({
+    point,
+    angle: Math.atan2(point.y, point.x),
+    radius: Math.hypot(point.x, point.y),
+  })).sort((a, b) => b.radius - a.radius);
+  const count = Math.round(3 * Math.sqrt(nodes.length));
+  const rim = ordered.slice(0, count).sort((a, b) => a.angle - b.angle);
+  const spacing = 2 * Math.PI / count;
+  const origin = rim.reduce((sum, node, i) => sum + node.angle - i * spacing, 0) / count;
+  for (const [i, node] of rim.entries()) {
+    const angle = node.angle * .25 + (origin + spacing * i) * .75;
+    const radius = node.radius * .15 + ordered[0].radius * .85;
+    node.point.x = radius * Math.cos(angle);
+    node.point.y = radius * Math.sin(angle);
+  }
+}
 
 // 用资产下标定位，切入局部视图时另建坐标，保留全图拖动后的布局。
-export function createLayout(graph, focus = null, initialPositions = null) {
+export function createLayout(graph, focus = null, initialPositions = null, onPreview) {
   const { ids, edges } = sliceGraph(graph, focus);
   const extent = 49 * Math.sqrt(ids.length);
   const local = focus !== null;
@@ -21,7 +43,7 @@ export function createLayout(graph, focus = null, initialPositions = null) {
     const radius = local ? (rank ? spacing * ring : 0) : extent * Math.sqrt(random());
     points[id] = {
       id, rank, x: radius * Math.cos(angle), y: radius * Math.sin(angle),
-      vx: 0, vy: 0, degree: 0, origin: null,
+      vx: 0, vy: 0, degree: 0,
     };
   }
   const nodes = ids.map(id => points[id]);
@@ -29,25 +51,23 @@ export function createLayout(graph, focus = null, initialPositions = null) {
     const p = points[a], q = points[b];
     p.degree++;
     q.degree++;
-    const [first, last] = p.rank < q.rank ? [p, q] : [q, p];
-    last.origin ??= first;
   }
 
   // 中心引力、边的拉力与点间排斥共同约束外形。松手只释放节点，不拉回初始位置。
   function step(energy, held = null) {
     for (const p of nodes) {
       const distance = Math.sqrt(p.x * p.x + p.y * p.y);
-      const center = local ? .039 : .036 + .008 * Math.max(0, p.degree - 3);
+      const center = local ? .039 : overviewCenterStrength(p.degree);
       const extra = !local && distance > extent ? .68 * (1 - extent / distance) : 0;
       p.vx -= p.x * (center + extra) * energy;
       p.vy -= p.y * (center + extra) * energy;
     }
-    for (const { a, b } of edges) {
+    for (const { a, b, displayPriority } of edges) {
       const p = points[a], q = points[b];
       const dx = q.x + q.vx - p.x - p.vx, dy = q.y + q.vy - p.y - p.vy;
       const length = Math.max(.01, Math.sqrt(dx * dx + dy * dy));
       const d = Math.min(p.degree, q.degree);
-      const stiffness = local ? 1 : d > 3 ? .9 : .33;
+      const stiffness = local ? 1 : (d > 3 ? .9 : .33) * linkStrength(displayPriority);
       const force = stiffness * energy * (length - (local ? spacing : 225)) / (length * d);
       const share = q.degree / (p.degree + q.degree);
       p.vx += dx * force * share;
@@ -85,17 +105,28 @@ export function createLayout(graph, focus = null, initialPositions = null) {
     for (const p of nodes) {
       [p.x, p.y, p.vx, p.vy] = initialPositions[p.rank];
     }
+  } else if (!local && nodes.length <= naturalLayoutLimit) {
+    // The original overview appearance is appropriate at this bounded size.
+    for (let i = 0; i < 180; i++) {
+      step(Math.pow(.001, i / 180));
+      if (i === 29) onPreview?.(nodes);
+    }
+    if (nodes.length > 16 && nodes.length <= 100 && edges.length >= nodes.length) {
+      roundPerimeter(nodes);
+    }
   } else if (!local) {
-    for (let i = 0; i < 180; i++) step(Math.pow(.001, i / 180));
+    const ends=Uint32Array.from(edges.flatMap(({a,b})=>[a,b]));
+    const {xy}=computeLayout(nodes.length,ends,null,null,Uint8Array.from(edges,e=>e.displayPriority));
+    for(const p of nodes){p.x=xy[p.id*2];p.y=xy[p.id*2+1];}
   }
   return { nodes, points, edges, step, focus };
 }
 
 export function createOverviewLayout(graph, previous) {
-  // 资产顺序和连线顺序都影响布局，同时也决定生长动画的顺序。
+  // 资产顺序和连线顺序都影响布局。
   const topology = JSON.stringify([
     graph.nodes.map(node => node.assetId),
-    graph.edges.map(({ a, b }) => [a, b]),
+    graph.edges.map(({ a, b, displayPriority }) => [a, b, displayPriority ?? 2]),
   ]);
   const positions = previous?.positions;
   const reusable = previous?.topology === topology &&
@@ -112,24 +143,4 @@ export function createOverviewLayout(graph, previous) {
 
 export function radius(degree, zoom) {
   return .6 + (1.3 + 24 * degree / (degree + 21)) * Math.sqrt(zoom);
-}
-
-// 在回放中只统计已出现的线。局部图始终先出现焦点。
-export function growthFrame(layout, elapsed) {
-  const { nodes, points, edges } = layout;
-  const span = Math.min(9000, (nodes.length - 1) * 180);
-  const interval = span / Math.max(1, nodes.length - 1);
-  let count = 0, links = 0;
-  for (const p of nodes) {
-    p.alpha = 1 - (1 - Math.min(1, Math.max(0, (elapsed - interval * p.rank) / 400))) ** 3;
-    p.visibleDegree = 0;
-    if (p.alpha > 0) count++;
-  }
-  for (const { a, b } of edges) {
-    if (!points[a].alpha || !points[b].alpha) continue;
-    points[a].visibleDegree++;
-    points[b].visibleDegree++;
-    links++;
-  }
-  return { count, links, done: elapsed >= span + 400 };
 }

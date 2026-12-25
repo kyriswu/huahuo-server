@@ -24,7 +24,10 @@ export async function advanceContentCursor(tx: pg.PoolClient, userId: string, ki
     'UPDATE account_content_state SET next_cursor=next_cursor+1,updated_at=now() WHERE user_id=$1 RETURNING next_cursor', [userId]);
   const cursor = String(result.rows[0]!.next_cursor), eventId = randomUUID(), operationId = randomUUID();
   await tx.query(`INSERT INTO content_events(event_id,user_id,cursor,operation_id,object_kind,object_id,change_type,tombstone,revision_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [eventId,userId,cursor,operationId,kind,id,change,tombstone,revisionId]);
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    RETURNING CASE WHEN object_kind='content_asset' THEN pg_notify('app_events',user_id::text || ':assets.changed') END,
+      CASE WHEN object_kind='content_asset' THEN pg_notify('asset_read_changes',
+        user_id::text || ':' || object_id::text || CASE WHEN revision_id IS NULL THEN ':tags' ELSE '' END) END`, [eventId,userId,cursor,operationId,kind,id,change,tombstone,revisionId]);
   return {
     eventId,cursor,operationId,occurredAt:new Date().toISOString(),objectKind:kind,objectId:id,changeType:change,tombstone,
     resourcePinDelta:{added:[],released:[]},

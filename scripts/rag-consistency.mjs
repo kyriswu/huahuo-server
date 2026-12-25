@@ -35,18 +35,16 @@ let pool;
 process.once('SIGINT',stop);process.once('SIGTERM',stop);
 try{
   const {values:v}=parseArgs({options:{
-    'asset-only':{type:'boolean'},'documents-only':{type:'boolean'},'page-size':{type:'string'},pages:{type:'string'},resume:{type:'string'},
-    'source-type':{type:'string'},'source-id':{type:'string'},'user-id':{type:'string'},'workspace-id':{type:'string'},
+    'asset-only':{type:'boolean'},'page-size':{type:'string'},pages:{type:'string'},resume:{type:'string'},
+    'source-type':{type:'string'},'source-id':{type:'string'},'user-id':{type:'string'},
     'verify-body':{type:'boolean'},'build-id':{type:'string'},revision:{type:'string'},apply:{type:'boolean'},backlog:{type:'boolean'},
   }});
-  const sourceType=v['source-type'],id=v['source-id'],userId=v['user-id'],workspaceId=v['workspace-id'],buildId=v['build-id'];
-  const scoped=sourceType!==undefined||id!==undefined||userId!==undefined||workspaceId!==undefined;
-  if(v['asset-only']&&v['documents-only']||v.resume&&!v['asset-only']&&!v['documents-only'])invalid();
+  const sourceType=v['source-type'],id=v['source-id'],userId=v['user-id'],buildId=v['build-id'];
+  const scoped=sourceType!==undefined||id!==undefined||userId!==undefined;
   if(v.backlog&&Object.keys(v).length!==1)invalid();
   if(scoped){
-    if(!['content_asset','file','text'].includes(sourceType)||!uuid(id)||!uuid(userId)
-      ||(sourceType==='content_asset'?workspaceId!==undefined:!uuid(workspaceId))
-      ||v['asset-only']||v['documents-only']||v.resume||v.pages||v['page-size'])invalid();
+    if(sourceType!=='content_asset'||!uuid(id)||!uuid(userId)
+      ||v['asset-only']||v.resume||v.pages||v['page-size'])invalid();
   }else if(buildId||v.revision||v.apply||v['verify-body'])invalid();
   if((buildId!==undefined)!==(v.revision!==undefined)||((buildId||v.apply)&&(!uuid(buildId)||!v.revision||v.revision.length>128||v['verify-body'])))invalid();
   const pageSize=bounded(v['page-size'],auditMaxPageSize,auditMaxPageSize),pages=bounded(v.pages,5,40);
@@ -56,9 +54,9 @@ try{
   if(v.backlog){
     report('rag.audit.backlog',{workflows:await kbTaskBacklog(pool)});
   }else if(scoped&&!buildId){
-    report('rag.audit.source',await kbSourceProgress(pool,config,{type:sourceType,id,userId,workspaceId},{verifyBody:v['verify-body'],signal}));
+    report('rag.audit.source',await kbSourceProgress(pool,config,{type:sourceType,id,userId},{verifyBody:v['verify-body'],signal}));
   }else{
-    const kinds=scoped?[sourceType]:v['asset-only']?['content_asset']:v['documents-only']?['file']:['content_asset','file'];
+    const kinds=['content_asset'];
     for(const kind of kinds){
       signal.throwIfAborted();
       const snapshot=snapshotForSource(config,kind,'markdown');
@@ -66,7 +64,7 @@ try{
       const inspect=createMilvusInspection(config.milvus,snapshot);
       try{
         if(scoped){
-          const result=await repairKbSource(pool,config,{type:sourceType,id,userId,workspaceId},{buildId,revision:v.revision},{inspect,apply:v.apply,signal});
+          const result=await repairKbSource(pool,config,{type:sourceType,id,userId},{buildId,revision:v.revision},{inspect,apply:v.apply,signal});
           report(v.apply?'rag.repair.finished':'rag.repair.review',{...target,...result});
         }else{
           let cursor=resume(v.resume,target);

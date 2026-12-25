@@ -136,6 +136,8 @@ async function graphAsset(userId:string,cursor:number,body:string){
 it('periodic registrations recover when Redis loses them, while owner processes remain alive',async()=>{
   const graph=new Queue('asset-graph',{connection:publisher.connection,prefix:env.REDIS_KEY_PREFIX});
   const maintenance=publisher.queues.get('maintenance')!;
+  const key='tasks.concurrency.assetGraph';
+  const {rows:[previous]}=await root.query('SELECT "values" ? $1 AS present,"values"->$1 AS value FROM runtime_configuration WHERE singleton=true',[key]);
   const proc=await start('scheduler');
   try{
     const w=await start('worker');
@@ -148,16 +150,21 @@ it('periodic registrations recover when Redis loses them, while owner processes 
       await vi.waitFor(async()=>expect(await control()).toBe('superseded'),{timeout:7500});
       expect(await graph.removeJobScheduler('a')).toBe(true);
       expect(await maintenance.removeJobScheduler('link-provider-health')).toBe(true);
+      await root.query('UPDATE runtime_configuration SET "values"=jsonb_set("values",ARRAY[$1],to_jsonb($2::int)),revision=revision+1 WHERE singleton=true',[key,4]);
       await sleep(550);
       const next=await graphEvent();
       const ordinary=await create();
       await sleep(16500);
-      const observed={counts:await counts(),graph:await next(),scheduler:await proc.ready(),worker:await w.ready(),
+      const observed={counts:await counts(),concurrency:await graph.getGlobalConcurrency(),graph:await next(),scheduler:await proc.ready(),worker:await w.ready(),
         ordinary:(await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[ordinary.id])).rows[0].status};
 
-      expect(observed).toMatchObject({counts:[1,1],graph:'superseded',ordinary:'sent',scheduler:200,worker:200});
+      expect(observed).toMatchObject({counts:[1,1],concurrency:4,graph:'superseded',ordinary:'sent',scheduler:200,worker:200});
     }finally{await w.stop();}
-  }finally{await proc.stop();await graph.close();}
+  }finally{
+    await proc.stop();await graph.close();
+    if(previous.present)await root.query('UPDATE runtime_configuration SET "values"=jsonb_set("values",ARRAY[$1],$2::jsonb),revision=revision+1 WHERE singleton=true',[key,JSON.stringify(previous.value)]);
+    else await root.query('UPDATE runtime_configuration SET "values"="values"-$1,revision=revision+1 WHERE singleton=true',[key]);
+  }
 },57000);
 it('worker paused by SIGUSR2 must not claim a new graph event',async()=>{
   const w=await start('worker');
@@ -350,7 +357,7 @@ it('graph Jev retries explicit saturation, keeps the extraction checkpoint, and 
   fetchImpl.mockResolvedValueOnce(new Response('',{status:529,headers:{'retry-after':'1'}}));
   const client=createJevClient({apiKey:'fixture-key',model:'jev-1.16.0',timeoutMs:10000},{fetchImpl});
   const config=cfg('worker');
-  const processor=new GraphProcessor(worker,config,generate,createGraphReviewer('jev',generate,client),undefined,undefined,graphVectorFixture());
+  const processor=new GraphProcessor(worker,config,generate,createGraphReviewer('jev',generate,client),undefined,undefined,graphVectorFixture(.35));
   const run=()=>processor.run(AbortSignal.timeout(6000));
   const receipt=async(event:string)=>(await root.query(`SELECT graph_outcome,graph_attempts,
     extract(epoch FROM graph_due_at-clock_timestamp())::float8 AS delay,
@@ -394,6 +401,21 @@ it('graph Jev retries explicit saturation, keeps the extraction checkpoint, and 
   expect(await run()).toBe(false);
   expect(generate).toHaveBeenCalledTimes(3);
   expect(fetchImpl).toHaveBeenCalledTimes(4);
+
+  const d=await graphAsset(userId,4,'发酵设备通过负反馈调节温度。');
+  fetchImpl.mockImplementationOnce(async(_url,init)=>{
+    const input=JSON.parse(String(init?.body));
+    expect(input.state.pairs).toHaveLength(3);
+    expect(Object.keys(input.questions)).toHaveLength(9);
+    return Response.json({model:'jev-1.16.0',usage:{input_tokens:10,output_tokens:5},
+      answers:Object.fromEntries(Object.keys(input.questions).map(key=>[key,{type:'noul',noul:.95}]))});
+  });
+  expect(await run()).toBe(true);
+  expect(await receipt(d.event)).toMatchObject({graph_outcome:'completed',delay:null,leased:false});
+  expect((await root.query('SELECT dst,display_priority FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2',[userId,d.asset])).rows)
+    .toEqual(expect.arrayContaining([a,b,c].map(row=>({dst:row.asset,display_priority:3}))));
+  expect(await links(d.asset)).toHaveLength(3);
+  expect(fetchImpl).toHaveBeenCalledTimes(5);
 });
 it('graph work runs across accounts, serializes each account, and releases database connections while models wait',async()=>{
   const first=await insertFixtureUser(root),second=await insertFixtureUser(root);
@@ -474,6 +496,21 @@ it('claims due work in priority order while leaving excluded and orphaned delive
   expect((await root.query('SELECT status,attempts FROM task_outbox WHERE id=$1',[orphan])).rows)
     .toEqual([{status:'pending',attempts:0}]);
   expect((await reconcile()).open_outbox_without_task).toBe(1);
+});
+
+it('reports historical running attempts and open terminal deliveries through read-only reconciliation',async()=>{
+  const f=await create(),first=(await engine.claim(f.id,randomUUID(),'indexing'))!;
+  expect(await engine.fail(first,'RETRY_FIXTURE',true)).toBe(true);
+  await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[f.id]);
+  const second=(await engine.claim(f.id,randomUUID(),'indexing'))!;
+  expect(await engine.finish(second,hash(f.text),Buffer.byteLength(f.text))).toBe(true);
+  expect(await reconcile()).toMatchObject({terminal_with_running_attempt:0,noncurrent_running_attempt:0,terminal_with_open_delivery:0});
+
+  // Model historical rows left by earlier writers, using the isolated fixture owner.
+  await root.query("UPDATE task_attempts SET state='running',finished_at=NULL WHERE task_id=$1 AND attempt_no=$2",[f.id,first.attempt]);
+  await root.query('INSERT INTO task_outbox(id,task_id) VALUES($1,$2)',[randomUUID(),f.id]);
+  expect(await reconcile()).toMatchObject({terminal_with_running_attempt:1,noncurrent_running_attempt:1,terminal_with_open_delivery:1});
+  expect(await reconcile()).toMatchObject({terminal_with_running_attempt:1,noncurrent_running_attempt:1,terminal_with_open_delivery:1});
 });
 
 it('retains durable outbox work when a producer has never connected to Redis',async()=>{

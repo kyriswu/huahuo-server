@@ -15,6 +15,12 @@
 !h5-ui/vite.config.ts
 !h5-ui/src/
 !h5-ui/src/**
+!web-ui/
+!web-ui/index.html
+!web-ui/vite.config.ts
+!web-ui/tsconfig.json
+!web-ui/src/
+!web-ui/src/**
 !migrations/
 !migrations/**
 !scripts/

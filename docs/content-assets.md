@@ -11,17 +11,27 @@
 | 标签与关系 | `content_asset_tags` 建立资产与标签的关联。`content_asset_relations` 保存资产间的显式关系。「我的标签」是 App 本机的最近使用记录。 |
 | 来源 | `sourceKind` 记录资产首次产生入口，值见[六种来源](#资产列表来源)。`sourceRef` 指向原文或原件。索引的 `source_type` 表示来源记录类别。 |
 
+## 新用户默认资产
+
+管理后台「配置 → 新用户默认资产」允许产品新增、编辑和停用多条配置，查看只读历史版本。支持文档（Markdown 正文同时生成原文件）、自由创作、链接、图片和音频。初始配置为《你好，我是花火，你的 AI 创作搭档》，保留提供的欢迎文案及帮助链接。每次内容或启用状态变更使用一个新的不可变内容 ID；历史内容允许读取，禁止修改或删除。启用配置只用于首次创建账号，不回填旧账号。
+
+首次登录事务内批量写入账号自己的 `content_assets`、正文引用、资源引用和内容变更游标，正文仅记录当前 `default_content_asset_versions.id`，成功登录后的原有资产列表立即可见。`default_content_asset_files` 保存共享且不可变的 PostgreSQL 原件快照，每个账号持有自己的 `Resource`，通过已有 playback 接口获得短时签名预览地址。配置修改不覆盖已经生成的资产，旧版本原件保留供已有用户预览。共享原件不计入用户独占对象存储容量。
+
+新建时 `default_asset_unedited=true`，正文由 PostgreSQL 只读视图解析共享版本引用，跳过文档解析、自动纲要、知识图谱及 Milvus、Manticore 索引。改名或移动不会使其进入索引，用户实际修改正文、纲要等内容或资源引用后，在现有资产更新事务中物化本人正文、清除共享引用与该标记并沿用普通资产后续处理。文档正文修改在启用 Manticore 时沿用已有文档版本保存流程，其他类型沿用当前已启用的资产索引流程。普通资产列表的 PostgreSQL 关键词筛选仍可查到自己持有的默认资产。
+
+2026-12-20 隔离 PostgreSQL／Redis 演练从迁移 0068 到 0069 并重复执行无待迁移。首次注册、共享版本引用与版本只读、预览签名、用户正文编辑、索引调度、资源释放及原有资产读写共 149 项集成测试通过，Manticore 文件编辑调用使用本地方法替身验证。 [首次登录与配置回归](../tests/integration/identity.test.ts) · [原件生命周期回归](../tests/integration/storage.test.ts)
+
 ## 写入入口
 
 - `/api/v1/content-assets` 管理资产，`content-asset-imports` 导入可编辑纯文本或 Markdown 并创建资产。详情返回正文和资源引用，列表返回元信息和预览。 [接口对照](contract-compatibility.md)
 - 通用上传完成后交付可供业务认领的 `resourceId`。资产可引用录音、PDF 或其他原文件。 [上传与资源](runbooks/user-storage-layout.md)
 - `/api/v1/rag/ingestions` 和 `/api/v1/text-ingestions` 当前分别保存独立的文件解析记录和文本导入记录，用于各自的状态与检索。形成可管理的资产时，由业务调用资产写入入口。 [文件入库](runbooks/rag-url-ingestion.md) · [文本入库](runbooks/text-ingestion.md)
 
-## 图片与录音卡默认标题
-
-图片解读完成后，标题仍为“图片笔记”的资产可异步生成标题；录音卡转写完成后，原音有效且标题仍等于原文件名或该录音的 `recordingKey` 时可按转写命名。自定义标题保留，生成失败保留原标题，原文件名不变。排队或生成期间资产版本变化会使旧结果失效。其他入口不参与，创建仍使用原有非空标题规则。本次录音卡规则修复尚未部署。[验收记录](acceptance/content-asset-titles.md)
-
 ## 统一资产详情
+
+资产详情和分栏中的已保存正文、纲要、深度洞察，录音的已持久化转写（全文及分段），资产标签和账号标签分页复用 Redis，最长保留 7 天。按账号、读取用途和资源/游标隔离，每种读取用途最多保留 8 个记录，单条缓存不超过 256 KiB。提交成功后通过资产变更通知删除对应 Redis 记录，缺失通知时下次读取仍根据当前修改标记拒绝旧值。未被访问的记录到期回收。
+
+继续使用当前会话、资产归属和 PostgreSQL 原有的修改依据。正文编辑、后台生成、转写校对、说话人改名、标签变化后旧缓存立即不可用。缓存命中可跳过对应正文、转写或标签的读取查询；生成进度、资源访问权限、签名 URL 和共享外部文件正文的读取沿用实时校验。Redis 不可用、未命中或载荷格式无效时回源，写入缓存安排在数据库事务提交并释放连接之后。
 
 列表返回 `assetKind`、`contentStatus` 和短预览。打开资产时，`GET /api/v1/content-assets/{contentAssetId}` 在一次响应里返回最新 `contentStatus` 和 `content`。素材处理中返回 `200` 和 `content: null`，完成后重新读取同一路径即可取得内容。处理失败也沿用详情的 `200` 响应和 `failed` 状态。
 
@@ -75,7 +85,7 @@
 
 - 携带最新资产 `If-Match` 和本次操作唯一的 `X-Idempotency-Key`。返回对象形式的 `data.parts` 和新 `etag`。遇到 412 先刷新并核对冲突。手动编辑纲要保留已采用的模板来源与名称，重新采用生成结果时会替换手动内容。改正文保留已保存的纲要和洞察。
 - 编辑正文和纲要均不允许新增图片。只允许保留或删除该栏已有图片。替换图片、增加同一张图片的出现次数或将图片移入另一栏，均返回 `400 CONTENT_ASSET_IMAGE_ADD_NOT_ALLOWED`。自有图片按资源 ID 核对，刷新签名不影响保存。链接资产已有的外部图片按原 URL 核对。首次创建图片笔记仍可上传原图。
-- 图片笔记的轮播取 `data.content.resources` 中按上传顺序排列的 `usage=original` 图片。正文按 `data.content.text` 渲染，保留其中的图片。同一文件可同时有 `original` 和 `inline-image` 两种用途，轮播仅展示一次。删除正文中的一张或全部图片不会影响轮播，重新读取正文时不会补回已删除的图片。正文为空时 `text` 和 `format` 可为 null。列表的 `imageCount` 和 `thumbnails` 只取原图。清空正文或传空 `resourceRefs` 仍保留轮播原图。解读期间提交正文（包括清空）会使旧任务失效。
+- 图片笔记的轮播取 `data.content.resources` 中按上传顺序排列的 `usage=original` 图片。正文按 `data.content.text` 渲染，保留其中的图片。同一文件可同时有 `original` 和 `inline-image` 两种用途，轮播仅展示一次。删除正文中的一张或全部图片不会影响轮播，重新读取正文时不会补回已删除的图片。正文为空时 `text` 和 `format` 可为 null。列表的 `imageCount` 统计全部原图，`thumbnails` 按原图顺序返回前两张可用缩略图。清空正文或传空 `resourceRefs` 仍保留轮播原图。解读期间提交正文（包括清空）会使旧任务失效。
 - 历史图片笔记在没有独立原图时，用导入记录与仍归本人、就绪且仍关联的图片匹配。导入输入缺失时对有导入记录或原文仍为首版的笔记按已有引用顺序回退。读取时保留原有 Markdown 并单独返回轮播原图，首次保存正文时将识别出的原件写入关联表。已保存为纯文字的正文保持原样，不根据轮播反推正文。没有批量回填，已经失去关联或已删除的文件无法通过该路径找回。
 
 ### 详情页按分栏加载
@@ -100,13 +110,15 @@
 
 | 新资产 | 后台首次处理 |
 | --- | --- |
-| 手写笔记 | 创建时带有正文，或空草稿首次保存可读正文。 |
+| 自由创作 | 创建时带有正文文字或图片，或空草稿首次取得正文。已有人工纲要时跳过首次自动生成。 |
 | 直接上传的音频 | 成功转写并将全文写入资产。创建时已带转写文本的音频直接使用该文本。 |
 | 直接上传的 PDF、DOCX、XLSX、PPTX、Markdown、TXT、CSV、HTML、HTM | 由共享文档任务异步处理原件，已解析版本直接复用。配置 Manticore 时，正文分片存入 Manticore，PG 保存共享引用与摘要。默认跳过智能纲要。 |
 | 首页导入的纯图片 | 图片解读完成后写回正文。默认纲要保持空闲。 |
 | 其他文件 | 保留原件。导入时已携带正文的文件沿用该正文生成首次智能纲要。 |
 
-自动任务使用已发布的 `smart_outline`。生成后，如果原文版本仍然相同且纲要从未被用户编辑或选定，服务端自动采用结果。App 下次读取详情时，纲要 Tab 随已采用的模板显示「智能纲要」。用户在生成期间另存纲要时，保留其选择，自动生成的结果仍可在当前原文的已整理列表中查询。
+自动任务使用已发布的 `smart_outline`。自由创作在任务准备时再次核对原文版本和空纲要。生成后，如果原文版本仍然相同且纲要从未被用户编辑或选定，服务端自动采用结果。App 下次读取详情时，纲要 Tab 随已采用的模板显示「智能纲要」。用户在生成期间另存纲要时，保留其选择，自动生成的结果仍可在当前原文的已整理列表中查询。
+
+自动纲要、手动纲要与深度洞察共享正文输入组装。标题、原文文字、图片说明和每张原图按正文位置进入同一次模型生成。正文中的 `KBIMAGE` 按账号批量解析并签名，Agent 接收公网 HTTPS OSS 地址。相同资源只需签名一次，重复出现的位置仍按原文保留。公开链接中的外站图片通过受控下载和临时 OSS 转存取得同类地址，任务结束后交由临时上传清理器回收。原文与资源 ID 不随生成改变。文字超过 50,000 个 UTF-16 码元、图片不可读或格式不支持时保留原文，纲要任务或手动请求报告具体错误码。[图文纲要与洞察用例](../tests/integration/asset-template-images.test.ts)
 
 只有新版创建流程显式启用首次处理。再次编辑历史草稿或完成历史音频的转写都不会补跑。智能纲要沿用 50,000 个 UTF-16 代码单元的输入上限。小型 PDF 和符合条件的文本先走轻量解析。提交到解析节点时仅 PDF 开启 OCR，关闭图片导出。共享文件解析沿用解析产物 16 MiB 上限。无可提取文字或超出解析上限时，保留原件并报告解析失败。其它资产沿用既有正文上限。旧版二进制 Office 文件（DOC、XLS、PPT）也只保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
 
@@ -160,15 +172,27 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 首次转写成功后发布正文。开启自动声纹且需要匹配时，待整轮匹配结算（60 秒预算，包含排队和重试）再发布逐字稿与已确认姓名。未命中的说话人保留原编号。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
 
+## 资产列表与分页
+
+`GET /api/v1/content-assets` 按当前账号的资产创建时间倒序读取，每页 20 条。相同时间按资产 ID 倒序，处理状态、正文和纲要的修改不会改变时间位置。游标保留 PostgreSQL 创建时间的微秒精度并绑定账号与筛选条件。首屏不传游标，续页原样传 `nextCursor`。旧的更新时间游标或不匹配游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`，从首屏重新查询。
+
+普通浏览页按账号、游标、类型与来源的配对、录音设备绑定缓存到 Redis，最长保留 24 小时。数据库按创建时间和资产 ID 倒序分页；每个账号在每个服务版本最多占用 32 个页槽，默认首页独占一个。其余槽被覆盖时，下次按原筛选条件重建。只缓存实际请求过且不超过 256 KiB 的页。
+
+每次读取核对登录会话、账号内容变更游标和有效设备绑定。新建、编辑、移动、删除、恢复以及写入资产的后台任务会推进账号游标。账号内容或绑定变化后，旧页失效，由下一次查询重建。类型和来源筛选图标复用跨账号的首页配置缓存；后台修改图标只刷新对应配置。同一实例内的并发回源可合并。处理进度、链接展示和媒体可访问性根据当前状态批量读取；文件名、全文搜索与按 ID 指定卡片的刷新直接读取最新数据。支持 gzip 的客户端读取 2 KiB 及以上的列表 JSON 时使用 gzip 传输。
+
+列表先从时间索引取最多 21 个候选 ID，再批量补充前 20 张卡片的摘要、标签、媒体与进度，最后一个候选用于判断续页。普通列表复用 `content_assets_graph_recent`。迁移 0072 增加 `content_assets_kind_recent`，以账号和类型定位时间有序的区段。多选类型时合并各类型最多 21 个候选，避免为获取少量稀有类型的资产扫描整段其他类型数据。
+
+对已知资产可重复传入 `contentAssetId`（1 至 20 个 UUID）读取最新卡片。支持同样的筛选条件，未找到、已删除或不在当前账号及筛选范围的 ID 不返回，`nextCursor` 固定为 null。与 `cursor` 同传或传入无效数量和格式返回 400 `BAD_REQUEST`。客户端可用于收到变化提示、详情编辑和断线后的处理状态核对。
+
 ## 资产列表关键字搜索
 
-`GET /api/v1/content-assets?keyword=活动复盘` 查询当前账号的有效资产。搜索只需传 `keyword`。原有 `name` 仍限于标题和原文件名，保留旧游标。同传两个参数返回 400 `BAD_REQUEST`。不搜索时省略该参数。参数最多 100 个字符，首尾空白会被忽略，空串、纯空白和含空字符的值返回 400 `BAD_REQUEST`。
+`GET /api/v1/content-assets?keyword=活动复盘` 查询当前账号的有效资产。搜索只需传 `keyword`。`name` 限于标题和原文件名。同传两个参数返回 400 `BAD_REQUEST`。不搜索时省略该参数。参数最多 100 个字符，首尾空白会被忽略，空串、纯空白和含空字符的值返回 400 `BAD_REQUEST`。
 
 标题、原文件名、当前正文（`raw` 保存的 Markdown 全文）或关联标签的显示名称任一处包含搜索词即可命中。匹配不区分大小写，`%` 和 `_` 按字面处理。多处命中只返回一条资产。纲要和深度洞察不参与匹配，查询不依赖向量索引。
 
-可叠加 `assetKind` 和 `bindingId`。先筛选再按更新时间倒序分页，仍返回原有的列表卡片和正文开头预览。切换搜索词或其他条件时从首页重新查询，复用不匹配的游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。
+可叠加 `assetKind` 和 `bindingId`。先筛选再按创建时间倒序分页，返回列表卡片和正文开头预览。切换搜索词或其他条件时从首页重新查询，复用不匹配的游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。
 
-已核对 App 的 `cd_content_asset_repository.dart`，当前列表请求仅发送游标、类型和录音卡绑定 ID。接入搜索时增加 `keyword` 即可。[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [原文件名回归](../tests/integration/document-extraction.test.ts)
+App 的 `cd_content_asset_repository.dart` 通过列表请求发送游标、类型和录音卡绑定 ID，通过 `readCards` 按 ID 批量读取卡片，通过独立搜索方法发送 `keyword`。[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [原文件名回归](../tests/integration/document-extraction.test.ts)
 
 ## 资产分类
 
@@ -213,7 +237,7 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 ## AI 回复沉淀
 
-仅 `ai_chat` 的 `creative` 资产支持 `chatSource`。Server 根据原生会话和回复 ID 计算 `chat_msg:` 加 `SHA256(JSON.stringify([threadId, messageId]))` 的小写十六进制摘要，写入现有 `content_assets.source_id`。App 不传 `sourceId`，也不要从 `sourceRef.id` 反推消息 ID。其他入口保持原有来源规则。
+HuoX 主会话回复沉淀使用 `ai_chat` 的 `creative` 资产，携带 `chatSource` 及非空 `parts.raw`。Server 根据原生会话和回复 ID 计算 `chat_msg:` 加 `SHA256(JSON.stringify([threadId, messageId]))` 的小写十六进制摘要，写入现有 `content_assets.source_id`。App 仅提交原生线程 ID 与回复 ID，省略 `sourceId`。
 
 同一用户同一回复共用 PostgreSQL 事务锁。持锁后按用户、来源、类型和标识读取现有资产，包含已删除的记录。首次创建与写入来源同事务提交。没有新增唯一索引，后续写入相同来源的入口必须复用这段逻辑。详见[保存与历史联调](acceptance/chat-history-management.md#聊天回复沉淀)。
 
@@ -257,24 +281,28 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 ## 搜索与观测
 
-*Hybrid search* 对应 `hybrid`，支持关键词和向量召回。*Keyword search* 对应 `keyword`，使用关键词召回。业务来源决定表与集合，搜索模式决定索引能力。启用[文件资产关键词索引](runbooks/manticore-file-assets.md)后，`asset_kind=file` 的解析版本的概要由 PostgreSQL 保存，正文分片由 Manticore 保存并做关键词召回，聊天附件可引用同一版本。音频、图片、自由创作、链接继续使用 Milvus 的 `hybrid` 索引。独立文件和文本导入记录使用单独的 Milvus `keyword` 索引。 [索引与查询](runbooks/milvus.md)
+*Hybrid search* 对应 `hybrid`，支持关键词和向量召回。*Keyword search* 对应 `keyword`，使用关键词召回。业务来源决定表与集合，搜索模式决定索引能力。[文件资产关键词索引](runbooks/manticore-file-assets.md)中，`asset_kind=file` 的解析版本的概要由 PostgreSQL 保存，正文分片由 Manticore 保存并做关键词召回，聊天附件可引用同一版本。音频、图片、自由创作、链接继续使用 Milvus 的 `hybrid` 索引。独立文件和文本导入入口已退役，文件通过共享解析任务入库。 [索引与查询](runbooks/milvus.md)
 
 资产搜索入口为 `POST /api/v1/content-assets/search`，按资产返回结果。查询正文片段用 `POST /api/v1/kb/content-assets/query`。资产查询的指标标签为 `operation="content_asset_query"`，结构化日志使用 `sourceType="content_asset"`，任务按 `kb.content-asset-index`、`kb.content-asset-cleanup` 和 `content-asset.tag-extract` 观测。 [指标说明](observability/metrics.md)
 
 ## 正文编辑与索引复用
 
-资产原文更新后按当前版本重新生成分块范围。混合索引根据分块正文哈希、向量化输入哈希、相同块出现次数和索引配置计算稳定点 ID。已有可用点直接复用，向量化和写入只处理本次缺失点。新构建完整写入后发布，随后清理旧版本独有的点。原文修订变更到新构建发布之间，查询会暂时排除该资产。独立文件和文本的 `keyword` 建索引按新版本写入分块。 [索引执行](../src/modules/kb/jobs.ts) · [版本筛选](../src/modules/rag/query-service.ts)
+资产原文更新后按当前版本重新生成分块范围。混合索引根据分块正文哈希、向量化输入哈希、相同块出现次数和索引配置计算稳定点 ID。已有可用点直接复用，向量化和写入只处理本次缺失点。新构建完整写入后发布，随后清理旧版本独有的点。原文修订变更到新构建发布之间，查询会暂时排除该资产。文件资产的正文版本由共享文件解析或单独编辑发布。 [索引执行](../src/modules/kb/jobs.ts) · [版本筛选](../src/modules/rag/query-service.ts)
 
 隔离 PostgreSQL、Redis 和 Milvus 实测四个章节。单改一个独立章节只向量化一块，复用三块，替换后的旧点从集合中查询不到。删除一个独立章节时向量化零块，其余点 ID 一致，删除点从集合中查询不到。切分验证中，修改重叠区的一个字符影响两块，修改标题会改变该节各块的向量化输入。 [集成用例](../tests/integration/knowledge-base.test.ts)
 
 ## 无正文检索
 
-Server 的 `sparse-v1` 集合保存向量、稳定分块 ID 和筛选字段。资产用稠密与稀疏向量，文件与独立文本用稀疏向量。Milvus 返回点 ID 和分数，Server 从权威正文批量取片段并校验当前修订。旧部署使用原生 BM25，经测试维护切换后使用稀疏向量。 [集合切换与验收](runbooks/milvus-textless-search.md)
+Server 的 `sparse-v1` 集合保存向量、稳定分块 ID 和筛选字段。非文件资产使用稠密与稀疏向量，文件正文由 Manticore 查询。Milvus 返回点 ID 和分数，Server 从权威正文批量取片段并校验当前修订。旧部署使用原生 BM25，经测试维护切换后使用稀疏向量。 [集合切换与验收](runbooks/milvus-textless-search.md)
 
 ### 资产搜索集合
 
 使用混合索引的资产由 `KB_CONTENT_ASSET_HYBRID_COLLECTION` 指定完整的集合名，默认是 `huahuo_kb_content_asset_hybrid_chunks`。集合保留 `chunk_id` 主键、`source_id`、`user_id`、`asset_kind`、`created_at`、`updated_at`、`build_id`、`sparse_vector` 和 FP16/1024 的 `dense_vector`。`build_id` 记录写入批次。正文由 PostgreSQL 按命中的 `chunk_id` 回读。Milvus 先按账号、可选资产类型和时间筛选，PostgreSQL 再校验账号、当前正文和其余条件。时间以资产的 UTC 毫秒时间戳存储。
 
-创建资产、读取列表和详情、搜索筛选共用 `audio`、`image`、`file`、`creative`、`link` 五个分类值。服务端把 `assetKind` 存为 PostgreSQL 的 `asset_kind`，使用混合索引时 Worker 将该值同步到 Milvus 同名字段。搜索可传 `assetKinds`、`from`、`to` 和 `timeField`。时间范围含端点，`timeField` 默认是 `updated_at`，也可指定 `created_at`。RAG 查询通过 `filters` 传递这些字段。独立文件和文本的关键词索引继续使用 `KB_INDEX_LAYOUT`。
+创建资产、读取列表和详情、搜索筛选共用 `audio`、`image`、`file`、`creative`、`link` 五个分类值。服务端把 `assetKind` 存为 PostgreSQL 的 `asset_kind`，使用混合索引时 Worker 将该值同步到 Milvus 同名字段。搜索可传 `assetKinds`、`from`、`to` 和 `timeField`。时间范围含端点，`timeField` 默认是 `updated_at`，也可指定 `created_at`。RAG 查询通过 `filters` 传递这些字段。文件资产支持相同的资产类型和时间筛选。
 
 切换前需在目标 Milvus 预建和加载新集合，并核实支持部分更新。0025 遇到遗留资产索引或未结束索引任务会停止。测试／开发共享库已核对无旧资产，维护时排空旧写入方后再次确认。
+
+## 录音卡默认标题（2026-12-24）
+
+App 535fcb2 上传音频时按文件格式补齐扩展名，归档时默认沿用录音卡记录名。转写成功且原音有效时，标题与原文件名或该录音的 `recordingKey` 完全一致才参与自动命名。[调用链与验收](acceptance/content-asset-titles.md#录音卡原始名称2026-12-24)

@@ -66,7 +66,43 @@ async function create(scope: Awaited<ReturnType<typeof fixture>>['scope']) {
   return service.getContentAsset(scope,asset.contentAssetId);
 }
 
+async function recordingAsset(scope: Awaited<ReturnType<typeof fixture>>['scope'], source: 'recording' | 'recorder_card', title?: string) {
+  const resourceId = randomUUID(), filename = '20261223_103000.m4a';
+  await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
+    VALUES($1,$2,$3,'audio/mp4',100,$4,'v1','local','ready')`,[resourceId,scope.userId,filename,randomUUID()]);
+  const enqueue = vi.fn<AudioTranscriptionQueue['enqueue']>().mockResolvedValue(undefined);
+  const service = new ContentAssetService(pool,config.appTokenSecret!,undefined,undefined,undefined,{enqueue});
+  const asset = await service.createContentAsset(scope,{title:title ?? (source === 'recording' ? 'recording_1798012973000_Ab12Cd' : filename),
+    sourceKind:'home_upload',assetKind:'audio',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]},randomUUID());
+  if (source === 'recorder_card') await root.query("UPDATE content_assets SET source_kind='recorder_card' WHERE content_asset_id=$1",[asset.contentAssetId]);
+  const finish = () => transaction(worker,tx => service.finishAudioTranscription(tx,scope,
+    {...enqueue.mock.calls[0]![2],text:'讨论新品上线安排和人员分工'}));
+  return {asset,service,finish};
+}
+async function autoOutline(scope: Awaited<ReturnType<typeof fixture>>['scope'], service: ContentAssetService, assetId: string, beforeCommit?: (pid: number) => Promise<void>) {
+  const asset = await service.getContentAsset(scope,assetId), runId = randomUUID();
+  await root.query(`INSERT INTO ai_template_runs(id,user_id,scene_key,item_key,template_version,content_asset_id,source_revision,
+    idempotency_key,request_hash,state,result_text,trace_id,deadline_at,finished_at)
+    VALUES($1,$2,'content_asset_outline','general',1,$3,$4,$1::uuid::text,'fixture','succeeded','自动生成的会议纲要','test',now(),now())`,
+  [runId,scope.userId,assetId,asset.parts.raw!.partRevisionId]);
+  await transaction(worker,async tx => {
+    await service.autoSelectOutline(tx,scope,assetId,runId,asset.parts.outline!.partRevisionId);
+    if (beforeCommit) await beforeCommit((await tx.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid);
+  });
+}
+
 describe('default titles for interpreted pictures and recorder transcripts', () => {
+  it('preserves legacy task writes after expanding the kind constraint', async () => {
+    const {scope} = await fixture();
+    for (const kind of ['chat.agent-reply','content-asset.recording-outline','content-asset.extract-original']) {
+      const id = randomUUID();
+      await pool.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
+        VALUES($1,$2,$3,'generation','queued',$4)`,[id,scope.userId,kind,scope.traceId]);
+      await worker.query("UPDATE tasks SET state='failed',error_code='FIXTURE_FAILURE' WHERE id=$1",[id]);
+      expect((await pool.query('SELECT kind,state FROM tasks WHERE id=$1 AND user_id=$2',[id,scope.userId])).rows[0])
+        .toEqual({kind,state:'failed'});
+    }
+  });
   it('does not add asset columns or permit missing titles', async () => {
     expect((await root.query(`SELECT column_name FROM information_schema.columns WHERE table_name='content_assets'
       AND column_name IN ('title_generation_context','title_generation_revision')`)).rows).toEqual([]);
@@ -135,7 +171,7 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
   it('keeps a custom image title and does not title other asset kinds', async () => {
     const {scope} = await fixture(), image = await imageAsset(scope,'旅行见闻'); await image.finish();
     for (const assetKind of ['creative','file','link'] as const)
-      await assets.createContentAsset(scope,{title:'图片笔记',assetKind,sourceKind:'home_upload',parts:{raw:'完整正文'}},randomUUID());
+      await assets.createContentAsset(scope,{title:'图片笔记',assetKind,sourceKind:'home_upload',parts:{raw:assetKind==='file'?'':'完整正文'}},randomUUID());
     expect(await titleTasks(scope.userId)).toHaveLength(0);
   });
   it.each(['recorder','recording-key','long-key','custom-stem','custom','ordinary','empty','no-session'] as const)('handles %s transcription', async mode => {
@@ -159,6 +195,61 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
       expect((await root.query('SELECT title FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].title).toBe('新品上线安排');
       expect((await root.query('SELECT file_name FROM resources WHERE resource_id=$1',[resourceId])).rows[0].file_name).toBe(filename);
     } else expect(await titleTasks(scope.userId)).toHaveLength(0);
+  });
+  it.each(['internal','external','recorder'] as const)('titles %s recording after transcription', async mode => {
+    const {scope} = await fixture(), {asset,service,finish} = await recordingAsset(scope,mode === 'recorder' ? 'recorder_card' : 'recording');
+    await finish(); expect(await titleTasks(scope.userId)).toHaveLength(1);
+    await run(scope.userId,runner().engine);
+    expect((await service.getContentAsset(scope,asset.contentAssetId)).title).toBe('新品上线安排');
+  });
+  it.each(['会议记录','recording_自定义标题','recording_1798012973000_Ab12Cd修改'])('keeps custom phone recording title %s', async title => {
+    const {scope} = await fixture(), {finish} = await recordingAsset(scope,'recording',title);
+    await finish(); expect(await titleTasks(scope.userId)).toHaveLength(0);
+  });
+  it.each(['recording','recorder_card'] as const)('preserves %s title generation across automatic outlines and user edits', async source => {
+    for (const timing of ['queued','running','user-before','user-after','rename-back'] as const) {
+      const {scope} = await fixture(), {asset,service,finish} = await recordingAsset(scope,source);
+      await finish();
+      // Other task inputs may be plain text, not JSON; the title updater must not parse them.
+      const legacyId = randomUUID();
+      await root.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[legacyId,scope.userId,'legacy plain text']);
+      await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,input_id)
+        VALUES($1,$2,'content-asset.recording-outline','generation','failed',$3,$1)`,[legacyId,scope.userId,scope.traceId]);
+      const rename = async (title: string) => {
+        const current = await service.getContentAsset(scope,asset.contentAssetId);
+        await service.updateContentAsset(scope,asset.contentAssetId,{title},current.etag,randomUUID());
+      };
+      const outline = async () => {
+        if (timing === 'user-before' || timing === 'rename-back') await rename('用户指定的会议标题');
+        if (timing === 'rename-back') await rename(asset.title);
+        await autoOutline(scope,service,asset.contentAssetId);
+        if (timing === 'user-after') await rename('用户指定的会议标题');
+      };
+      if (timing === 'queued') await outline();
+      const request = vi.fn(async () => {
+        if (timing !== 'queued') await outline();
+        return Response.json({text:'新品上线安排'});
+      });
+      await run(scope.userId,runner(request).engine);
+      const saved = await service.getContentAsset(scope,asset.contentAssetId);
+      expect(saved.parts.outline!.contentMarkdown).toBe('自动生成的会议纲要');
+      expect(saved.title).toBe(timing === 'rename-back' ? asset.title : timing.startsWith('user-') ? '用户指定的会议标题' : '新品上线安排');
+    }
+  });
+  it('waits for an in-flight auto outline and reads its committed task snapshot', async () => {
+    const {scope} = await fixture(), {asset,service,finish} = await recordingAsset(scope,'recorder_card');
+    await finish();
+    let markLocked!: (pid: number) => void, unlock!: () => void;
+    const locked = new Promise<number>(resolve => { markLocked = resolve; });
+    const release = new Promise<void>(resolve => { unlock = resolve; });
+    const outlining = autoOutline(scope,service,asset.contentAssetId,async pid => { markLocked(pid); await release; });
+    const blocker = await locked;
+    const naming = run(scope.userId,runner().engine);
+    try {
+      await expect.poll(async () => (await root.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))) AS waiting`,[blocker])).rows[0].waiting, {timeout:3000}).toBe(true);
+    } finally { unlock(); await outlining; await naming; }
+    expect((await service.getContentAsset(scope,asset.contentAssetId)).title).toBe('新品上线安排');
   });
   it('deduplicates callback scheduling', async () => {
     const {scope} = await fixture(), asset = await create(scope);
@@ -202,8 +293,11 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
     const {engine} = runner(), task = (await titleTasks(scope.userId))[0]!;
     await engine.claim(task.id,randomUUID());
     await root.query("UPDATE tasks SET external_state='unknown',lease_until=now()-interval '1 minute' WHERE id=$1",[task.id]);
-    const scheduler = createTaskScheduler(worker,{publish:async () => {}});
-    await scheduler.recover();
+    // Recovery also repairs Outbox deliveries, which requires the Scheduler role.
+    const schedulerPool=poolFor({...config,role:'scheduler',databaseUrl:process.env.TEST_DATABASE_SCHEDULER_URL!});
+    try {
+      await createTaskScheduler(schedulerPool,{publish:async () => {}}).recover();
+    } finally { await schedulerPool.end(); }
     expect((await titleTasks(scope.userId))[0]).toMatchObject({state:'failed',error_code:titleOutcomeUnknown});
   });
 });

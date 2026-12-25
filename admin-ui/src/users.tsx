@@ -9,7 +9,7 @@ interface User {
   userId: string;
   displayName: string;
   phoneMasked: string | null;
-  recorderSns: string[];
+  recorderSns?: string[];
   status: UserStatus;
   createdAt: string;
 }
@@ -199,7 +199,7 @@ export function UserManagement({ onSessionExpired, onUserCount }: {
                     <td>{userIdentity(user)}</td>
                     <td className="user-number">{user.phoneMasked ?? <span className="text-console-muted">未绑定</span>}</td>
                     <td className="user-recorder-sns">
-                      {user.recorderSns.length > 0
+                      {!user.recorderSns ? <span className="text-console-muted">—</span> : user.recorderSns.length > 0
                         ? user.recorderSns.map(sn => <code className="select-all" key={sn}>{sn}</code>)
                         : <span className="text-console-muted">未绑定</span>}
                     </td>

@@ -43,25 +43,20 @@ afterEach(async () => {
   })));
 });
 
-describe('FunASR synchronous upload', () => {
-  it('uses an isolated transport, keeps the task deadline and releases the transport on timeout',async()=>{
-    let transport:{destroyed:boolean}|undefined;
-    const client=new FunAsrClient({apiToken:token,requestTimeoutMs:50,fetchImpl:async(_url,init)=>{
-      transport=Reflect.get(init!,'dispatcher');
-      const signal=init!.signal!;
-      return new Promise<Response>((_,reject)=>{
-        signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
-      });
-    }});
-    await expect(client.transcribe('http://fixture.test',{
-      filename:'test.wav',mimeType:'audio/wav',body:Readable.from([Buffer.from('RIFF')]),
-      sizeBytes:4,idempotencyKey:'world-test',
-    },new AbortController().signal)).rejects.toMatchObject({code:'FUNASR_TIMEOUT',retryable:true});
-    expect(transport?.destroyed).toBe(true);
-  });
-});
-
 describe('FunASR async HTTP client', () => {
+  it('closes the source stream when a submission times out without a receipt',async()=>{
+    const body=Readable.from([Buffer.from('RIFF')]);
+    const client=new FunAsrClient({apiToken:token,uploadTimeoutMs:50,fetchImpl:async(_url,init)=>{
+      const signal=init!.signal!;
+      return new Promise<Response>((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+    }});
+    await expect(client.submit('http://fixture.test',{
+      filename:'test.wav',mimeType:'audio/wav',body,sizeBytes:4,idempotencyKey:'world-test',
+      callbackUrl:'http://callback.internal/receipt',
+    })).rejects.toMatchObject({code:'FUNASR_TRANSPORT_FAILED',retryable:true});
+    expect(body.destroyed).toBe(true);
+  });
+
   it('sends audio as a stream with a private callback URL and stable idempotency key', async () => {
     const callbackUrl = 'https://server.internal/internal/v1/funasr/callbacks/local-id';
     const audio = Buffer.from([1, 2, 3, 4, 255]);

@@ -85,7 +85,7 @@ export interface LinkMediaSource { urls: string[] }
 export type LinkNode =
   | { kind: 'markdown'; value: string }
   | { kind: 'media'; id: string; title?: string; url?: string; sources?: LinkMediaSource[]; format: 'audio' | 'video' };
-export interface ResolvedLink { platform: Platform; title: string; nodes: LinkNode[]; imageOnly?: true }
+export interface ResolvedLink { platform: Platform; title: string; nodes: LinkNode[] }
 
 // Normalize before handing a provider-supplied URL to an extractor which also accepts local paths.
 export function mediaUrl(value: unknown): string | undefined {
@@ -94,7 +94,7 @@ export function mediaUrl(value: unknown): string | undefined {
   if (url && url.hostname && !url.port && !url.username && !url.password) return url.href;
 }
 
-export function renderLink({ platform, title, nodes, imageOnly }: ResolvedLink, transcripts: ReadonlyMap<number, string>) {
+export function renderLink({ platform, title, nodes }: ResolvedLink, transcripts: ReadonlyMap<number, string>) {
   const sections: string[] = [];
   let contentType: 'article' | 'video' | 'audio' = 'article';
   for (const [index, node] of nodes.entries()) {
@@ -110,7 +110,7 @@ export function renderLink({ platform, title, nodes, imageOnly }: ResolvedLink, 
   }
   const markdown = sections.filter(Boolean).join('\n\n').trim();
   if (!markdown || !title.trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
-  return { platform, title: [...title.trim()].slice(0, 240).join(''), contentType, markdown, ...(imageOnly && {imageOnly}) };
+  return { platform, title: [...title.trim()].slice(0, 240).join(''), contentType, markdown };
 }
 export interface LinkProvider {
   resolve(platform: Platform, url: string, signal: AbortSignal, partIndex?: number):
@@ -131,7 +131,7 @@ export class LinkExtractor {
     const platform = identifyPlatform(url, this.options.huahuoHost);
     const adapter = platform === 'huahuo' || platform === 'xiaoyuzhou' ? this.options[platform] : this.provider;
     if (!adapter) throw new LinkError('LINK_SOURCE_UNAVAILABLE');
-    const { title, nodes, imageOnly, resolvedPart } = await adapter.resolve(platform, url, signal, partIndex);
+    const { title, nodes, resolvedPart } = await adapter.resolve(platform, url, signal, partIndex);
     signal.throwIfAborted();
     if (!title.trim() || !nodes.length) throw new LinkError('LINK_ACCESS_UNKNOWN');
     // A provider with per-CID playback can defer signed URLs for other parts.
@@ -144,7 +144,7 @@ export class LinkExtractor {
         throw new LinkError(platform === 'bilibili' && nodes.length > 1 ? 'LINK_PART_MEDIA_UNAVAILABLE' : 'LINK_MEDIA_URL_UNAVAILABLE');
       }
     }
-    return { platform, title: [...title.trim()].slice(0, 240).join(''), nodes, ...(imageOnly && {imageOnly}) };
+    return { platform, title: [...title.trim()].slice(0, 240).join(''), nodes };
   }
 
   async extract(url: string, signal: AbortSignal) {

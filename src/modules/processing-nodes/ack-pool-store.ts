@@ -1,9 +1,24 @@
 import type pg from 'pg';
 import type { AckNodePoolSize } from '../../integrations/funasr-compute/ack-node-pool.js';
 
+export interface DocumentAckInstance {
+  instanceId: string;
+  nodeName: string;
+}
+
+export interface DocumentAckBinding extends DocumentAckInstance {
+  podUid: string;
+}
+
+export function documentBindingAdmissible(binding?: DocumentAckBinding, removal?: readonly DocumentAckInstance[]) {
+  return !removal?.length || Boolean(binding && !removal.some(target =>
+    target.instanceId === binding.instanceId || target.nodeName === binding.nodeName));
+}
+
 export interface DocumentAckReadiness {
   endpointIds: string[];
   observedAt: Date;
+  bindings?: Record<string, DocumentAckBinding>;
 }
 
 export interface AckNodePoolState {
@@ -14,6 +29,7 @@ export interface AckNodePoolState {
   startupTimedOut: boolean;
   desiredOperation: AckNodePoolSize | null;
   documentReadiness?: DocumentAckReadiness;
+  documentRemoval?: DocumentAckInstance[];
   operationAt: Date | null;
   operationAccepted: boolean;
 }
@@ -38,18 +54,22 @@ export class AckNodePoolStore {
   }
 
   async read(client: Pick<pg.PoolClient, 'query'> = this.pool): Promise<AckNodePoolState> {
-    const { rows: [row] } = await client.query<AckNodePoolState & { endpointIds: string[]; observedAt: Date | null }>(
+    const { rows: [row] } = await client.query<AckNodePoolState & {
+      endpointIds: string[]; observedAt: Date | null; bindings: Record<string, DocumentAckBinding>; removal: DocumentAckInstance[];
+    }>(
       `SELECT idle_since AS "idleSince", started_at AS "startedAt", ready_at AS "readyAt",
         max_concurrency AS "maxConcurrency", startup_timed_out AS "startupTimedOut",
         desired_operation AS "desiredOperation", operation_at AS "operationAt", operation_accepted AS "operationAccepted",
-        document_ready_endpoints AS "endpointIds", document_observed_at AS "observedAt"
+        document_ready_endpoints AS "endpointIds", document_observed_at AS "observedAt",
+        document_ready_bindings AS bindings, document_removal_instances AS removal
       FROM public.funasr_ack_node_pools WHERE pool_key=$1`, [this.key]);
     if (!row) return {
       idleSince: null, startedAt: null, readyAt: null, maxConcurrency: null, startupTimedOut: false,
       desiredOperation: null, operationAt: null, operationAccepted: false,
     };
-    const { endpointIds, observedAt, ...state } = row;
-    return observedAt ? { ...state, documentReadiness: { endpointIds, observedAt } } : state;
+    const { endpointIds, observedAt, bindings, removal, ...state } = row;
+    return { ...state, ...(observedAt ? { documentReadiness: { endpointIds, observedAt, bindings } } : {}),
+      ...(removal.length ? { documentRemoval: removal } : {}) };
   }
 
   async tryLockTransaction(client: pg.PoolClient): Promise<boolean> {
@@ -80,15 +100,18 @@ export class AckNodePoolStore {
         if (!acquired || discard) throw new Error('ACK_NODE_POOL_LOCK_LOST');
         await client.query(`INSERT INTO public.funasr_ack_node_pools
           (pool_key, idle_since, started_at, desired_operation, operation_at, operation_accepted,
-           ready_at, max_concurrency, startup_timed_out, document_ready_endpoints, document_observed_at)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+           ready_at, max_concurrency, startup_timed_out, document_ready_endpoints, document_observed_at,
+           document_ready_bindings, document_removal_instances)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
           ON CONFLICT (pool_key) DO UPDATE SET idle_since=EXCLUDED.idle_since, started_at=EXCLUDED.started_at,
             desired_operation=EXCLUDED.desired_operation, operation_at=EXCLUDED.operation_at, operation_accepted=EXCLUDED.operation_accepted,
             ready_at=EXCLUDED.ready_at, max_concurrency=EXCLUDED.max_concurrency, startup_timed_out=EXCLUDED.startup_timed_out,
-            document_ready_endpoints=EXCLUDED.document_ready_endpoints, document_observed_at=EXCLUDED.document_observed_at`,
+            document_ready_endpoints=EXCLUDED.document_ready_endpoints, document_observed_at=EXCLUDED.document_observed_at,
+            document_ready_bindings=EXCLUDED.document_ready_bindings, document_removal_instances=EXCLUDED.document_removal_instances`,
         [this.key, next.idleSince, next.startedAt, next.desiredOperation, next.operationAt, next.operationAccepted,
           next.readyAt, next.maxConcurrency, next.startupTimedOut,
-          next.documentReadiness?.endpointIds ?? [], next.documentReadiness?.observedAt ?? null]);
+          next.documentReadiness?.endpointIds ?? [], next.documentReadiness?.observedAt ?? null,
+          JSON.stringify(next.documentReadiness?.bindings ?? {}), JSON.stringify(next.documentRemoval ?? [])]);
       }, client);
       if (discard) throw new Error('FUNASR_ACK_NODE_POOL_LOCK_LOST');
       return true;

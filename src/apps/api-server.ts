@@ -1,5 +1,8 @@
-import { TextIngestionService } from '../modules/text-ingestion/service.js';
-import { registerTextIngestionRoutes } from '../modules/text-ingestion/routes.js';
+import { TencentSpeechSts, type SpeechCredentialIssuer } from '../integrations/tencent-sts.js';
+import { SpeechCredentialCache, speechRedis } from '../modules/speech/cache.js';
+import { SpeechService } from '../modules/speech/service.js';
+import { registerSpeechRoutes } from '../modules/speech/routes.js';
+import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { registerTaskRoutes } from '../modules/tasks/routes.js';
 import { TaskService } from '../modules/tasks/service.js';
 import { createDependencies, poolFor } from '../plugins/dependencies.js';
@@ -19,32 +22,40 @@ import { createWorldSearch, type WorldSearchService } from '../modules/external-
 import type { VerifyWorldWorkload } from '../modules/external-world/search/internal-routes.js';
 import { createWorldMtls } from '../http/world-mtls.js';
 import { ChatService } from '../modules/chat/service.js';
+import { ManticoreChatMessages } from '../integrations/search-index/chat-messages.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
 import { assetGraphPath, registerContentAssetRoutes } from '../modules/content-assets/routes.js';
-import { InsightExecutor } from '../modules/content-assets/insight-executor.js';
+import { AssetReadCache } from '../modules/content-assets/asset-read-cache.js';
+import { AssetPageCache } from '../modules/content-assets/home-page-cache.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
+import { registerClientLogRoute } from '../modules/client-logs/registration.js';
 import { registerStorageRoutes } from '../modules/storage/routes.js';
 import { registerIngestionRoutes } from '../modules/ingestion/routes.js';
 import { ContentAssetIndexService } from '../modules/ingestion/service.js';
 import { registerRagRoutes } from '../modules/rag/routes.js';
-import { RagIngestionRepository } from '../modules/rag/repository.js';
 import { RagQueryService, type RagQueryDependencies } from '../modules/rag/query-service.js';
 import { RagImageLinks } from '../modules/rag/image-links.js';
 import {RuntimeSettings} from '../modules/runtime-settings/service.js';
 import {DocumentCallbacks} from '../modules/ingestion/document-callbacks.js';
 import { registerInternalRoutes } from '../http/internal-routes.js';
 import { ChatAttachments } from '../modules/chat/attachments.js';
+import { ChatAgentTurns } from '../modules/chat/agent-turns.js';
 import { registerPublicApi } from '../http/public-api.js';
+import { registerDefaultAssetFileRoutes } from '../modules/default-content-assets/files.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
+import { AssetTemplateImages } from '../modules/ai-templates/asset-images.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
+import { HomeModules } from '../modules/app-configs/home-modules.js';
 import { AppConfigs } from '../modules/app-configs/service.js';
 import { registerAuthenticatedConfig } from '../modules/app-configs/template-routes.js';
 import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
 import { BearerCache } from '../modules/identity/bearer-cache.js';
 import { PgEvents } from '../lib/pg-events.js';
+import { appEventsPath, registerAppEvents } from '../modules/app-events/routes.js';
+import { createBackgroundReadGate } from '../http/background-reads.js';
 import { FunAsrStore, transcriptionQueue } from '../modules/funasr/store.js';
 import { registerFunAsrTranscripts } from '../modules/funasr/transcript-routes.js';
 import { FunAsrTranscripts } from '../modules/funasr/transcript.js';
@@ -65,11 +76,22 @@ declare module 'fastify' { interface FastifyInstance {
  worldSearch?: WorldSearchService;
  prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
 } }
+// These GET handlers read stored state and do not consume a runtime policy snapshot.
+const settingsIndependentReads = new Set([
+ '/api/v1/content-assets', '/api/v1/tasks/running', '/api/v1/tasks/:taskId',
+ '/api/v1/tasks/:taskId/events', '/api/v1/tasks/:taskId/result', '/api/v1/asset-tags',
+ '/api/v1/folders', '/api/v1/folders/:folderId', '/api/v1/recorder-bindings',
+ '/api/v1/recorder-bindings/status', '/api/v1/media/resources/:resourceId/playback',
+ '/api/v1/app-config/:key', '/api/v1/ai-template-scenes/:sceneKey/items',
+ '/api/v1/ai-template-runs/:runId', '/api/v1/content-assets/:contentAssetId/ai-outline-results',
+]);
 export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
+ templateImages?: AssetTemplateImages;
  jevFetch?: typeof fetch;
  verifyJevWorkload?: VerifyJevWorkload;
  verifyWorldWorkload?: VerifyWorldWorkload;
+ speechIssuer?: SpeechCredentialIssuer;
 }) {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
  if(options.config.worldSearchMtls && (!options.config.worldSearch || options.verifyWorldWorkload)) {
@@ -78,13 +100,14 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const worldMtls=options.config.worldSearchMtls && createWorldMtls(options.config.worldSearchMtls);
  const dependencies=options.dependencies??createDependencies(options.config);
  const pool=dependencies.pool??poolFor(options.config);
+ const backgroundReads=createBackgroundReadGate(options.config.poolMax);
  const app=await buildBase({...options,dependencies});
  const settings=new RuntimeSettings(pool,options.config);
  app.addHook('onRequest', (req, _reply, done) => {
    const path = req.routeOptions.url;
-   // Graph admission happens before checkout and uses only startup settings.
-   // The route still validates the current account and session in PostgreSQL.
-   if (path === assetGraphPath) return done();
+   // AI generation uses the published template, live scene constants and static Agent settings.
+   if (path === assetGraphPath || path === appEventsPath || (req.method==='POST' && path==='/api/v1/ai-template-runs') ||
+     (req.method==='GET' && path && settingsIndependentReads.has(path))) return done();
    if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && !req.routeOptions.config.publicApi) {
      void settings.enter(done);
    } else done();
@@ -103,18 +126,27 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const bearerCache = dependencies.bearerCache &&
   new BearerCache(dependencies.bearerCache, options.config.queuePrefix, options.config.jwt.keyId, cacheWarning);
  const identity=new IdentityService(pool,options.config,options,bearerCache);
- if (bearerCache) {
-  const eventPool = poolFor({ ...options.config, poolMax: 1 });
-  eventPool.on('error', cacheWarning);
-  const events = new PgEvents(eventPool, ['bearer_auth_cache']);
-  app.addHook('onReady', async () => {
+ const eventPool = poolFor({ ...options.config, poolMax: 1 });
+ eventPool.on('error', cacheWarning);
+ const events = new PgEvents(eventPool, ['bearer_auth_cache', 'app_events', 'home_module_changes', 'asset_read_changes']);
+ if (bearerCache) app.addHook('onReady', async () => {
    await events.subscribe('bearer_auth_cache', null, payload => {
-    if (payload) void identity.invalidateBearerEvent(payload).catch(cacheWarning);
+     if (payload) void identity.invalidateBearerEvent(payload).catch(cacheWarning);
    });
-  });
-  app.addHook('preClose', async () => { await events.close(); await eventPool.end(); });
- }
+ });
+ registerAppEvents(app,pool,events,backgroundReads,options.config.appEventsMaxConnections);
+ app.addHook('preClose', async () => { await events.close(); await eventPool.end(); });
  registerIdentityRoutes(app,identity,new WorkspaceService(pool,options.config.appTokenSecret!,resourceClaims));
+ const speech = options.config.speech;
+ const speechCache = speech && speechRedis(options.config);
+ if (speechCache) {
+  app.addHook('onReady', async () => { await speechCache.connect(); });
+  app.addHook('onClose', async () => { speechCache.disconnect(); });
+ }
+ registerSpeechRoutes(app, new SpeechService(pool, speech && speechCache
+  ? new SpeechCredentialCache(speechCache, speech, `${options.config.queuePrefix}:${options.config.appEnv}`,
+    options.speechIssuer ?? new TencentSpeechSts(speech), fields => app.log.info(fields, 'Speech credentials issued'))
+  : undefined));
  const billing=new BillingService(pool,options.config);
  if (options.config.billingMode !== 'disabled') registerBillingRoutes(app,billing);
  registerMembershipRoutes(app,pool,new RecorderMembershipRedemption(pool,options.config));
@@ -128,12 +160,12 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  });
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
- const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl);
+ registerClientLogRoute(app,storageService,resourceClaims);
+ const chatIndex = options.config.manticore && new ManticoreChatMessages(options.config.manticore);
+ const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl,chatIndex,app.log);
  registerChatRoutes(app, chat);
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
- const imageLinks=new RagImageLinks(pool,options.config,storageService);
- const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
- registerTextIngestionRoutes(app,textIngestion,storageService,imageLinks);
+ const imageLinks=new RagImageLinks(storageService);
  const ragQuery = new RagQueryService(pool,options.config,{
   ...options.ragQueryDependencies,
   resolveImages: (scope,images,budget)=>imageLinks.resolve(scope,images,budget),
@@ -141,7 +173,17 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>{await ragQuery.close();});
  const funAsr=options.config.funAsr?.role==='api-server'?options.config.funAsr:undefined;
  const transcription=funAsr ? transcriptionQueue(funAsr.taskCredits,billing) : undefined;
- const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
+ const cache = dependencies.cache;
+ const homeModules = cache && new HomeModules(pool, options.config, cache, events, app.log);
+ if (homeModules) app.addHook('onReady', () => homeModules.listen());
+ const listCache = cache && homeModules && {pages: new AssetPageCache(options.config, cache, app.log), modules: homeModules};
+ const assetReads = cache && new AssetReadCache(options.config, cache, app.log);
+ if (assetReads) app.addHook('onReady', async () => {
+  await events.subscribe('asset_read_changes', null, payload => {
+   if (payload) void assetReads.invalidate(payload);
+  });
+ });
+ const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription,listCache,assetReads);
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
  registerBasicPositioning(app, new BasicPositioning(pool, options.config.appTokenSecret!));
@@ -155,25 +197,30 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.decorate('jev',jev);
  const worldSearch=createWorldSearch(options.config,app.log,jev);
  if (worldSearch) app.decorate('worldSearch',worldSearch);
- registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
+ const chatAttachments=new ChatAttachments(pool,resourceClaims,storageService,options.config,billing);
+ const templateImages = options.templateImages ?? new AssetTemplateImages(storageService);
+ registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,backgroundReads,
+  templateImages,
   worldSearch,verifyWorldWorkload:worldMtls?.verify ?? options.verifyWorldWorkload,
-  chatConversations:chat,chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
+  chatConversations:chat,chatAttachments,chatAgentTurns:new ChatAgentTurns(pool,chatAttachments),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,
    options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
- const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);
- const insight = new InsightExecutor(pool,agent,assets,(taskId,errorCode)=>
-   app.log.warn({event:'insight.execution.failed',taskId,errorCode},'Insight execution failed'));
- app.addHook('onClose',async()=>insight.drain());
- registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config), agent);
- const appConfigs = new AppConfigs(pool, options.config);
- registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, appConfigs));
+ const agent = new AiTemplateAgentClient(options.config.agentBaseUrl,fetch,templateImages);
+ registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config,
+  PublishedTemplates.forService(options.config, dependencies.cache, app.log)), agent);
+ const appConfigs = new AppConfigs(pool, options.config, homeModules);
+ registerPublicApi(app, publicApi => {
+  registerAppConfigRoutes(publicApi, appConfigs);
+  registerDefaultAssetFileRoutes(publicApi,pool,options.config);
+ });
  registerAuthenticatedConfig(app, appConfigs.templates);
- registerContentAssetRoutes(app,assets,storageService,insight);
- registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));
- registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims,imageLinks),storageService.storage,ragQuery);
- registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight,options.config),options.config.demoTasks);
+ registerContentAssetRoutes(app,assets,storageService,backgroundReads);
+ registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets,assetReads));
+ registerRagRoutes(app,ragQuery);
+ registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,options.config),options.config.demoTasks);
+
  worldMtls?.attach(app);
  return app;
 }

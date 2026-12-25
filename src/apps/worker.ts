@@ -15,7 +15,6 @@ import { ackComputeStatus, ComputeStatusCache } from '../modules/processing-node
 import { FunAsrNodePoolStore } from '../modules/funasr/node-pool-store.js';
 import { documentAckWorkload } from '../modules/processing-nodes/document-ack.js';
 import { FunAsrStore } from '../modules/funasr/store.js';
-import { RagIngestionJobs } from '../modules/rag/jobs.js';
 import { storageFor } from '../modules/storage/port.js';
 import { assembleTaskWorkers } from './worker-services.js';
 import type { TaskMetrics } from '../plugins/metrics.js';
@@ -48,7 +47,7 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
     const requireNano = mode?.provider === 'acs';
     // The shared ACS pool enters retry cooldown after all configured candidates fail.
     const coldAckFallback = requireNano && settings.maxComputePods !== undefined;
-    const store = new FunAsrNodePoolStore(pool, cpu, requireNano, coldAckFallback ? settings.computeWaitMs : undefined, config.worldRemote);
+    const store = new FunAsrNodePoolStore(pool, cpu, requireNano, coldAckFallback ? settings.computeWaitMs : undefined);
     const status = new ComputeStatusCache(config.queuePrefix, dependencies?.cache);
     const target = { kind: 'ack-node-pool', device: 'cpu', regionId: cpu.regionId,
       clusterId: cpu.clusterId, nodePoolId: cpu.nodePoolId } as const;
@@ -71,7 +70,6 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
 export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: TaskMetrics, logger?: FastifyBaseLogger,
   dependencies?: WorkerDependencies) {
   const storage = storageFor(config), billing = new BillingService(pool,config);
-  const rag = new RagIngestionJobs(pool, config, storage);
   const settings = config.funAsr?.role === 'worker' ? config.funAsr : undefined;
   const mode = settings?.compute;
   const pools = createWorkerAckPools(pool, config, logger, dependencies);
@@ -105,6 +103,5 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
     },
     async close() { await Promise.all([association?.close(), voice.store.close()]); },
   };
-  return assembleTaskWorkers(pool,config,{rag,storage,billing,asr,documentAck,voiceprints,cache:dependencies?.cache,
-    worldAck:pools.audio},metrics,logger);
+  return assembleTaskWorkers(pool,config,{storage,billing,asr,documentAck,voiceprints,cache:dependencies?.cache},metrics,logger);
 }

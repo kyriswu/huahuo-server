@@ -1,10 +1,16 @@
+import pg from 'pg';
+import { Redis } from 'ioredis';
+import { releaseCachePrefix } from '../../src/lib/cache-namespace.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
+import * as assetList from '../../src/modules/content-assets/content-asset-list.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { assetKinds } from '../../src/contracts/asset-kind.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
+import { RuntimeSettings } from '../../src/modules/runtime-settings/service.js';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 
@@ -28,7 +34,7 @@ const config = loadConfig('api-server', {
 });
 const migrationConfig = loadConfig('migrate', { APP_ENV: 'test', DATABASE_URL: migrationUrl });
 const root = poolFor(migrationConfig), pool = poolFor(config);
-const contentAssets = new ContentAssetService(pool, config.appTokenSecret!);
+const contentAssets = new ContentAssetService(pool, config.appTokenSecret!,config);
 const userIds: string[] = [], contentAssetIds: string[] = [];
 
 beforeAll(() => migrate(migrationConfig));
@@ -57,15 +63,16 @@ async function fixture() {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 async function seed(f: Fixture, count: number, spacing: 'seconds' | 'same' | 'microseconds' = 'seconds') {
   const interval = spacing === 'same' ? '0 seconds' : spacing === 'microseconds' ? '1 microsecond' : '1 second';
-  const inserted = await root.query<{ content_asset_id: string }>(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,updated_at)
+  const inserted = await root.query<{ content_asset_id: string }>(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,created_at,updated_at)
     SELECT gen_random_uuid(),$1,'content-asset-'||i,gen_random_uuid(),'fixture-'||i,
-      '2026-01-01T00:00:00.999999Z'::timestamptz-i*$3::interval
+      '2026-01-01T00:00:00.999999Z'::timestamptz-i*$3::interval,
+      '2026-02-01T00:00:00.999999Z'::timestamptz+i*$3::interval
     FROM generate_series(1,$2::int)i RETURNING content_asset_id`,
   [f.scope.userId, count, interval]);
   contentAssetIds.push(...inserted.rows.map(row => row.content_asset_id));
   return (await root.query<{ content_asset_id: string }>(
     `SELECT n.content_asset_id FROM content_assets n WHERE user_id=$1
-     ORDER BY n.updated_at DESC,n.content_asset_id ASC`, [f.scope.userId],
+     ORDER BY n.created_at DESC,n.content_asset_id DESC`, [f.scope.userId],
   )).rows.map(row => row.content_asset_id);
 }
 async function pages(f: Fixture) {
@@ -114,15 +121,57 @@ it('returns no next cursor for an empty page or exactly 20 contentAssets', async
   expect(page.nextCursor).toBeNull();
 });
 
+it('shares default card reads while checking each session and the committed account cursor', async () => {
+  const owner = await fixture(), other = await fixture(), app = await buildApiServer({ config });
+  const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(owner.bearer);
+  const get = () => app.inject({ url, headers });
+  const reads = vi.spyOn(assetList, 'listContentAssetPage');
+  try {
+    const results = await Promise.all([get(), get(), get()]);
+    expect(results.every(response => response.statusCode === 200)).toBe(true);
+    expect(new Set(results.map(response => response.json().traceId)).size).toBe(3);
+    expect(reads).toHaveBeenCalledTimes(1);
+    const created = await contentAssets.createContentAsset(owner.scope, {
+      title: 'Home', sourceKind: 'home_upload', parts: { raw: 'Hello' },
+    }, randomUUID());
+    contentAssetIds.push(created.contentAssetId);
+    expect((await get()).json().data.items[0].contentAssetId).toBe(created.contentAssetId);
+    expect((await app.inject({ url, headers: fixtureScopeHeaders(other.bearer) })).json().data.items).toEqual([]);
+    expect((await app.inject({ url, headers, query: { contentAssetId: created.contentAssetId } })).statusCode).toBe(200);
+    expect(reads).toHaveBeenCalledTimes(4);
+    await contentAssets.deleteContentAsset(owner.scope, created.contentAssetId, created.etag, randomUUID());
+    expect((await get()).json().data.items).toEqual([]);
+    const deleted = await contentAssets.getContentAsset(owner.scope, created.contentAssetId);
+    await contentAssets.deleteContentAsset(owner.scope, created.contentAssetId, deleted.etag, randomUUID(), true);
+    expect((await get()).json().data.items).toHaveLength(1);
+    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [owner.scope.sessionId]);
+    expect((await get()).statusCode).toBe(401);
+    expect(reads).toHaveBeenCalledTimes(6);
+  } finally { reads.mockRestore(); await app.close(); }
+});
+
+it('negotiates gzip for large lists and preserves the JSON page', async () => {
+  const f = await fixture(), app = await buildApiServer({ config });
+  await seed(f, 21);
+  const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(f.bearer);
+  try {
+    const compressed = await app.inject({ url, headers: {...headers, 'accept-encoding':'gzip'} });
+    const plain = await app.inject({ url, headers: {...headers, 'accept-encoding':'gzip;q=0'} });
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(compressed.headers.vary).toContain('Accept-Encoding');
+    expect(JSON.parse(gunzipSync(compressed.rawPayload).toString()).data).toEqual(plain.json().data);
+  } finally { await app.close(); }
+});
+
 it('filters before pagination, returns ordered options with labels and icons, and binds cursors to the filter', async () => {
   const f = await fixture(), ids = await seed(f, 43);
   const images = ids.filter((_, i) => i % 2 === 0);
   await root.query("UPDATE content_assets SET asset_kind='image' WHERE content_asset_id=ANY($1::uuid[])", [images]);
   const fileId = ids[1]!;
   await root.query("UPDATE content_assets SET asset_kind='file' WHERE content_asset_id=$1", [fileId]);
-  // UPDATE touches updated_at, so read the final ordering from the fixture.
   const expected = (await root.query<{content_asset_id: string}>(
-    "SELECT content_asset_id FROM content_assets WHERE user_id=$1 AND asset_kind='image' ORDER BY updated_at DESC,content_asset_id",
+    "SELECT content_asset_id FROM content_assets WHERE user_id=$1 AND asset_kind='image' ORDER BY created_at DESC,content_asset_id DESC",
     [f.scope.userId],
   )).rows.map(row => row.content_asset_id);
   const app = await buildApiServer({config});
@@ -201,7 +250,7 @@ it('matches a single keyword against the current raw body, title or owned tag be
       SELECT id,$1,'manual' FROM unnest($2::uuid[]) AS id`, [tagId, members]);
   }
   const app = await buildApiServer({config});
-  const get = (query: Record<string, string>) => app.inject({
+  const get = (query: Record<string, string|string[]>) => app.inject({
     url: '/api/v1/content-assets', headers: fixtureScopeHeaders(owner.bearer), query,
   });
   try {
@@ -221,6 +270,9 @@ it('matches a single keyword against the current raw body, title or owned tag be
     expect((await get({keyword: '第二个'})).json().data.items).toMatchObject([{contentAssetId: ids[1]}]);
     expect((await get({keyword: '标题'})).json().data.items).toMatchObject([{contentAssetId: ids[2]}]);
     expect((await get({keyword: '前文'})).json().data.items).toHaveLength(19);
+    const targeted = (await get({...filters, keyword, contentAssetId:[ids[1]!, ids[21]!, ids[22]!, foreign]})).json().data;
+    expect(targeted.items.map((row:{contentAssetId:string})=>row.contentAssetId)).toEqual([ids[1],ids[21]]);
+    expect(targeted.nextCursor).toBeNull();
     expect((await get({keyword: 'content%asset'})).json().data.items).toEqual([]);
     expect((await get({keyword, assetKind: 'image'})).json().data.items).toEqual([]);
     for (const value of ['', '   ', 'a'.repeat(101), 'a\0b']) expect((await get({keyword: value})).statusCode).toBe(400);
@@ -235,11 +287,46 @@ it('matches a single keyword against the current raw body, title or owned tag be
   } finally { await app.close(); }
 });
 
-it('uses contentAsset ID to continue across equal update timestamps', async () => {
+it('uses contentAsset ID to continue across equal creation timestamps', async () => {
   const f = await fixture(), expected = await seed(f, 43, 'same');
   const result = await pages(f);
   expect(result.map(page => page.items.length)).toEqual([20, 20, 3]);
   expect(result.flatMap(page => page.items.map(item => item.contentAssetId))).toEqual(expected);
+});
+
+it('keeps a processing asset in its original position, including across page boundaries', async () => {
+  const f = await fixture(), expected = await seed(f, 45);
+  const first = await contentAssets.listContentAssets(f.scope);
+  const id = expected[25]!;
+  await root.query("UPDATE content_assets SET asset_kind='audio',processing_status='ready',updated_at=now() WHERE content_asset_id=$1", [id]);
+  const second = await contentAssets.listContentAssets(f.scope, first.nextCursor!);
+  expect(second.items.map(item=>item.contentAssetId)).toEqual(expected.slice(20,40));
+  expect(second.items.find(item=>item.contentAssetId===id)).toMatchObject({contentStatus:'ready',assetKind:'audio'});
+  expect((await contentAssets.listContentAssets(f.scope)).items.map(item=>item.contentAssetId)).toEqual(expected.slice(0,20));
+});
+
+it('reads only requested active owned cards and applies the selected kind without paging', async () => {
+  const f = await fixture(), other = await fixture(), ids = await seed(f, 45), [foreign] = await seed(other,1);
+  const id = ids[38]!, deleted = ids[39]!, creative = ids[40]!;
+  await root.query("UPDATE content_assets SET asset_kind='audio',processing_status='ready' WHERE content_asset_id=$1",[id]);
+  await root.query("UPDATE content_assets SET state='deleted' WHERE content_asset_id=$1",[deleted]);
+  const app = await buildApiServer({config});
+  const get = (query:Record<string,string|string[]>) => app.inject({url:'/api/v1/content-assets',headers:fixtureScopeHeaders(f.bearer),query});
+  const settings = vi.spyOn(RuntimeSettings.prototype,'enter');
+  try {
+    const result = await get({contentAssetId:[id,deleted,creative,foreign!,randomUUID(),id,id.toUpperCase()],assetKind:'audio'});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json().data).toMatchObject({items:[{contentAssetId:id,contentStatus:'ready'}],nextCursor:null});
+    const first = (await get({})).json().data;
+    expect((await get({contentAssetId:id,cursor:first.nextCursor})).statusCode).toBe(400);
+    expect((await get({contentAssetId:ids.slice(0,21)})).statusCode).toBe(400);
+    expect((await app.inject({url:'/api/v1/tasks/running',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(200);
+    expect((await app.inject({url:'/api/v1/ai-template-scenes/editor_polish/items',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(200);
+    expect((await app.inject({method:'POST',url:'/api/v1/ai-template-runs',headers:fixtureScopeHeaders(f.bearer),payload:{}})).statusCode).toBe(400);
+    expect((await app.inject({url:'/api/v1/app-config/unknown',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(404);
+    expect((await app.inject({url:'/api/v1/tasks/'+randomUUID()+'/events',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(404);
+    expect(settings).not.toHaveBeenCalled();
+  } finally { settings.mockRestore(); await app.close(); }
 });
 
 it('preserves PostgreSQL microseconds when the page boundary falls within one millisecond', async () => {
@@ -264,9 +351,10 @@ it('rejects malformed and cross-account cursors without exposing another user’
   const first = await contentAssets.listContentAssets(f.scope);
   for (const cursor of [
     '', 'not-a-cursor', encode(null), encode({}),
-    encode({ userId: f.scope.userId, updatedAt: 'not-a-date', contentAssetId: randomUUID() }),
-    encode({ userId: f.scope.userId, updatedAt: '2026-02-30T00:00:00.000000Z', contentAssetId: randomUUID() }),
-    encode({ userId: f.scope.userId, updatedAt: '2026-01-01T00:00:00.000000Z', contentAssetId: 'not-a-uuid' }),
+    encode({ userId: f.scope.userId, updatedAt: '2026-01-01T00:00:00.000000Z', contentAssetId: randomUUID() }),
+    encode({ userId: f.scope.userId, createdAt: 'not-a-date', contentAssetId: randomUUID() }),
+    encode({ userId: f.scope.userId, createdAt: '2026-02-30T00:00:00.000000Z', contentAssetId: randomUUID() }),
+    encode({ userId: f.scope.userId, createdAt: '2026-01-01T00:00:00.000000Z', contentAssetId: 'not-a-uuid' }),
   ]) await expect(contentAssets.listContentAssets(f.scope, cursor)).rejects.toMatchObject({ statusCode: 400, code: 'CONTENT_ASSET_CURSOR_INVALID' });
   await expect(contentAssets.listContentAssets(other.scope, first.nextCursor!)).rejects.toMatchObject({ statusCode: 400, code: 'CONTENT_ASSET_CURSOR_INVALID' });
   expect((await contentAssets.listContentAssets(other.scope)).items.map(item => item.contentAssetId)).toEqual(otherIds);
@@ -601,7 +689,7 @@ it('pages the authenticated account tag dictionary independently of asset member
   } finally { await app.close(); }
 });
 
-it('reads published filter icons by exact kind on each request, including empty pages', async () => {
+it('updates published filter icons without rebuilding personal pages, including empty pages', async () => {
   const f = await fixture();
   const app = await buildApiServer({config});
   const get = async () => {
@@ -617,6 +705,7 @@ it('reads published filter icons by exact kind on each request, including empty 
   const image = 'https://assets.test/image.png', chat = 'https://assets.test/chat.png';
   const home = 'https://assets.test/home.png', card = 'https://assets.test/recorder.png';
   const keys = ['home_asset_filter', 'asset_source_filter'];
+  const pages = vi.spyOn(assetList, 'listContentAssetPage');
   try {
     await root.query(`INSERT INTO app_configs(key,value,published) VALUES ($1,$2,true),($3,$4,true)`, [
       keys[0], JSON.stringify([null, {kind: 'audio', icon_url: 12}, {kind: 'image', icon_url: image}]),
@@ -629,7 +718,9 @@ it('reads published filter icons by exact kind on each request, including empty 
     expect(await get()).toEqual({types: ['', '', '', '', ''], sources: [home, '', '', '', '', '']});
     await root.query("UPDATE app_configs SET access_scope='authenticated' WHERE key=$1", [keys[1]]);
     expect((await get()).sources).toEqual(['', '', '', '', '', '']);
+    expect(pages).toHaveBeenCalledTimes(1);
   } finally {
+    pages.mockRestore();
     await app.close();
     await root.query('DELETE FROM app_configs WHERE key=ANY($1::text[])', [keys]);
   }
@@ -672,6 +763,10 @@ it('pairs types with sources before pagination and binds cursors to whole pairs'
     expect(resultIds((await get({assetKind: 'file', sourceKind: 'home_upload'})).json().data)).toEqual([uploaded]);
     expect(resultIds((await get({assetKind: ['file', 'file'], sourceKind: ['home_upload', 'ai_chat']})).json().data))
       .toEqual([uploaded, chatFile].sort());
+    const cards = await get({contentAssetId: [uploaded, chatFile, note], assetKind: 'file', sourceKind: 'ai_chat'});
+    expect(cards.statusCode, cards.body).toBe(200);
+    expect(resultIds(cards.json().data)).toEqual([chatFile]);
+    expect(cards.json().data.nextCursor).toBeNull();
     await root.query("UPDATE content_assets SET title='filter needle' WHERE content_asset_id=ANY($1::uuid[])", [[uploaded, chatFile]]);
     for (const field of ['name','keyword']) {
       const found = await get({[field]: 'needle', sourceKind: 'ai_chat'});
@@ -693,4 +788,89 @@ it('pairs types with sources before pagination and binds cursors to whole pairs'
       expect(invalid.json().error.code).toBe('BAD_REQUEST');
     }
   } finally { await app.close(); }
+});
+
+it('reuses filtered cursor pages across API instances and reads current task status on a hit', async () => {
+  const owner = await fixture(), ids = await seed(owner, 43);
+  await root.query("UPDATE content_assets SET asset_kind='image', source_kind='home_upload' WHERE user_id=$1", [owner.scope.userId]);
+  const first = await buildApiServer({config}), second = await buildApiServer({config});
+  const reads = vi.spyOn(assetList, 'listContentAssetPage');
+  const get = (app: typeof first, cursor?: string, reverse = false) => app.inject({
+    url: '/api/v1/content-assets', headers: fixtureScopeHeaders(owner.bearer), query: {
+      assetKind: reverse ? ['file','image'] : ['image','file'],
+      sourceKind: reverse ? ['ai_chat','home_upload'] : ['home_upload','ai_chat'], ...(cursor && {cursor}),
+    },
+  });
+  try {
+    const initial = await get(first);
+    expect(initial.statusCode, initial.body).toBe(200);
+    const cursor = initial.json().data.nextCursor;
+    expect(cursor).toEqual(expect.any(String));
+    const next = await get(first, cursor);
+    expect(next.json().data.items.map((row: {contentAssetId: string}) => row.contentAssetId)).toEqual(ids.slice(20,40));
+    expect(reads).toHaveBeenCalledTimes(2);
+    await root.query("UPDATE content_assets SET processing_status='failed' WHERE content_asset_id=$1", [ids[20]]);
+    const hit = await get(second, cursor, true);
+    expect(hit.json().data.items[0]).toMatchObject({contentAssetId:ids[20], contentStatus:'failed'});
+    expect(hit.json().data.nextCursor).toBe(next.json().data.nextCursor);
+    expect(reads).toHaveBeenCalledTimes(2);
+  } finally { reads.mockRestore(); await Promise.all([first.close(),second.close()]); }
+});
+
+it('reuses saved parts and both tag reads and rejects obsolete cache entries after edits', async () => {
+  const f = await fixture(), other = await fixture();
+  const created = await contentAssets.createContentAsset(f.scope, {
+    title:'Saved detail', sourceKind:'home_upload', parts:{raw:'raw before',outline:'outline before',germination:'insight before'},
+  }, randomUUID());
+  const id=created.contentAssetId, path='/api/v1/content-assets/'+id;
+  contentAssetIds.push(id);
+  const app=await buildApiServer({config});
+  const redis=new Redis(config.redisCacheUrl);
+  const prefix=releaseCachePrefix(config)+':asset-reads:v1:'+f.scope.userId+':';
+  await app.ready();
+  const query=vi.spyOn(pg.Client.prototype,'query');
+  const count=(needle: string) => query.mock.calls.filter(([sql])=>typeof sql==='string' && sql.includes(needle)).length;
+  const get=async (url: string) => {
+    const result=await app.inject({url,headers:fixtureScopeHeaders(f.bearer)});
+    expect(result.statusCode,result.body).toBe(200);
+    return result.json().data;
+  };
+  try {
+    for (const part of ['outline','germination']) {
+      const before=count('FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY');
+      expect((await get(path+'/parts/'+part)).contentMarkdown).toBe((part==='outline'?'outline':'insight')+' before');
+      expect((await get(path+'/parts/'+part)).status).toBe('ready');
+      expect(count('FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY')).toBe(before+1);
+    }
+    const cachedTags=await get(path+'/tags');
+    const memberReads=count('SELECT t.tag_id,t.display_name,t.normalized_name,membership.source');
+    expect(await get(path+'/tags')).toEqual(cachedTags);
+    expect(count('SELECT t.tag_id,t.display_name,t.normalized_name,membership.source')).toBe(memberReads);
+    expect((await get('/api/v1/asset-tags')).items).toEqual([]);
+    const dictionaryReads=count('FROM asset_tags WHERE user_id = $1 AND normalized_name > $2');
+    expect((await get('/api/v1/asset-tags')).items).toEqual([]);
+    expect(count('FROM asset_tags WHERE user_id = $1 AND normalized_name > $2')).toBe(dictionaryReads);
+
+    expect(await redis.keys(prefix+'asset-tags:*')).toHaveLength(1);
+    expect(await redis.keys(prefix+'tag-page:*')).toHaveLength(1);
+    await contentAssets.replaceContentAssetTags(f.scope,id,['会议'],cachedTags.tagEtag,randomUUID());
+    await vi.waitFor(async () => {
+      expect(await redis.keys(prefix+'asset-tags:*')).toEqual([]);
+      expect(await redis.keys(prefix+'tag-page:*')).toEqual([]);
+    });
+    expect((await get(path+'/tags')).tags.map((item: {displayName:string})=>item.displayName)).toEqual(['会议']);
+    expect((await get('/api/v1/asset-tags')).items.map((item: {displayName:string})=>item.displayName)).toEqual(['会议']);
+
+    await contentAssets.updateContentAsset(f.scope,id,{parts:{outline:'new outline',germination:'new insight'}},created.etag,randomUUID());
+    expect((await get(path+'/parts/outline')).contentMarkdown).toBe('new outline');
+    expect((await get(path+'/parts/germination')).contentMarkdown).toBe('new insight');
+    expect((await get(path)).content.text).toBe('raw before');
+    const partReads=count('FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY');
+    expect((await get(path)).content.text).toBe('raw before');
+    expect(count('FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY')).toBe(partReads);
+
+    expect((await app.inject({url:path+'/parts/outline',headers:fixtureScopeHeaders(other.bearer)})).statusCode).toBe(404);
+    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[f.scope.sessionId]);
+    expect((await app.inject({url:path+'/tags',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(401);
+  } finally { query.mockRestore(); redis.disconnect(); await app.close(); }
 });

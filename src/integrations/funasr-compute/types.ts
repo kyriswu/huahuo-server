@@ -9,12 +9,12 @@ export interface FunAsrPodStartup {
 export type FunComputeStatus =
   | { state: 'missing' | 'starting' | 'failed' | 'releasing' }
   | { state: 'ready'; baseUrl: string; slots?: number; expiresAt?: Date; bestEffort?: boolean;
-      device?: FunAsrDevice; startup?: FunAsrPodStartup };
+      device?: FunAsrDevice; candidate?: AcsGpuCandidate; startup?: FunAsrPodStartup };
 export type FunAsrComputeRelease = 'released' | 'releasing';
 
 export interface FunAsrCompute {
   /** Use one persisted allocation ID per activation attempt. A confirmed loss can begin in the default tier. */
-  start(allocationId: string, signal?: AbortSignal, options?: { preferDefault?: boolean }): Promise<void>;
+  start(allocationId: string, signal?: AbortSignal, options?: { preferDefault?: boolean; gpuOnly?: boolean }): Promise<void>;
   /** Check readiness and advance to the next eligible batch. Poll while starting or releasing. */
   status(allocationId: string, signal?: AbortSignal): Promise<FunComputeStatus>;
   /** Read-only confirmation that no live Pod remains in a previously admitted allocation. */
@@ -31,6 +31,7 @@ export interface AcsGpuCandidate {
   driver: string;
   qos?: 'default' | 'best-effort';
   resources?: { cpu: number; memoryGiB: number };
+  inference?: { workers: number; cpuThreads: number; nanoBatchSize?: number };
 }
 
 export const defaultAcsGpuHostResources = { cpu: 4, memoryGiB: 15 } as const;

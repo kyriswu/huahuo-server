@@ -12,10 +12,10 @@
     "pnpm": "10.15.1"
   },
   "scripts": {
-    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && pnpm build:admin-ui && pnpm build:h5-ui",
+    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && pnpm build:admin-ui && pnpm build:h5-ui && pnpm build:web-ui",
     "build:admin-ui": "vite build admin-ui",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p admin-ui/tsconfig.json",
-    "lint": "eslint src tests scripts/*.mjs scripts/release/*.mjs admin-ui h5-ui",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p admin-ui/tsconfig.json && tsc -p web-ui/tsconfig.json",
+    "lint": "eslint src tests scripts/*.mjs scripts/release/*.mjs admin-ui h5-ui web-ui",
     "release:smoke": "node scripts/release/smoke.mjs",
     "release:check": "node dist/entrypoints/release-plan.js",
     "release:review": "node dist/entrypoints/release-plan.js --review",
@@ -58,7 +58,12 @@
     "build:h5-ui": "vite build h5-ui",
     "start:h5": "node --enable-source-maps dist/entrypoints/h5.js",
     "dev:h5-ui": "vite h5-ui",
-    "dev:h5": "node --watch --import tsx src/entrypoints/h5.ts"
+    "dev:h5": "node --watch --import tsx src/entrypoints/h5.ts",
+    "dev:web-ui": "vite web-ui",
+    "dev:desktop": "pnpm --dir electron dev",
+    "build:web-ui": "vite build web-ui",
+    "dev:web": "node --watch --import tsx src/entrypoints/web.ts",
+    "start:web": "node --enable-source-maps dist/entrypoints/web.js"
   },
   "dependencies": {
     "@alicloud/dysmsapi20170525": "4.6.0",
@@ -69,6 +74,8 @@
     "@fastify/static": "10.1.10",
     "@fastify/swagger": "9.5.1",
     "@fastify/type-provider-typebox": "5.2.0",
+    "@langchain/core": "1.5.6",
+    "@langchain/textsplitters": "1.0.2",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/context-async-hooks": "3.1.1",
     "@opentelemetry/core": "3.1.1",
@@ -91,9 +98,14 @@
     "pdfjs-dist": "6.5.438",
     "pg": "8.16.3",
     "proxy-from-env": "2.1.0",
-    "undici": "8.14.1"
+    "tencentcloud-sdk-nodejs-asr": "4.1.365",
+    "tencentcloud-sdk-nodejs-sts": "4.1.100",
+    "undici": "8.14.1",
+    "ws": "8.23.4",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
+    "@ant-design/x": "2.10.0",
     "@eslint/js": "10.0.1",
     "@tailwindcss/vite": "4.3.4",
     "@types/markdown-it": "14.2.0",
@@ -102,7 +114,12 @@
     "@types/proxy-from-env": "1.0.4",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/ws": "8.18.2",
+    "@types/yauzl": "3.4.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "antd": "6.7.0",
+    "d3-force": "3.0.0",
     "eslint": "10.12.0",
     "exceljs": "4.4.0",
     "react": "19.3.1",

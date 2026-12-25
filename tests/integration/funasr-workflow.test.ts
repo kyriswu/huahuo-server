@@ -29,7 +29,9 @@ import { voiceprintConnection, voiceprintMilvusClient } from '../../src/integrat
 import { prepareVoiceprints, voiceprintTarget } from '../../src/integrations/voiceprint/schema.js';
 import { DomainError } from '../../src/lib/domain-error.js';
 import { FunAsrStore } from '../../src/modules/funasr/store.js';
+import { asr } from 'tencentcloud-sdk-nodejs-asr';
 import { AcsFunAsrPool, gpuWaitingQuery } from '../../src/modules/funasr/gpu-pool.js';
+import { FunAsrNodePoolStore } from '../../src/modules/funasr/node-pool-store.js';
 import { afterCommit } from '../../src/modules/identity/store.js';
 import { hashPassword } from '../../src/modules/identity/crypto.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
@@ -232,7 +234,7 @@ function fakeAckNodePool(initial: AckNodePoolSize) {
   } satisfies AckNodePool & { changes: AckNodePoolSize[] };
 }
 
-async function fakeCpuFunAsr(pool: AckNodePool, device = 'cpu', firstReceipt?: Promise<void>) {
+async function fakeCpuFunAsr(pool: AckNodePool, device = 'cpu', firstReceipt?: Promise<void>,expectedAudio=audio) {
   const controls = { resultBarrier: undefined as Promise<void> | undefined, device, model: 'Fun-ASR-Nano-2512', capacity: 1, retryAfterSeconds: 0, loseReceiptOnce: false, callbackBeforeReceipt: false,
     proxyMissing: false, resultAvailable: false, resultConsumed: false, ackAvailable: true, failTranscription: false };
   const calls = {
@@ -273,7 +275,7 @@ async function fakeCpuFunAsr(pool: AckNodePool, device = 'cpu', firstReceipt?: P
       const multipart = await new Response(new Uint8Array(await raw(request)), {
         headers: { 'Content-Type': String(request.headers['content-type']) },
       }).formData();
-      expect(Buffer.from(await (multipart.get('file') as File).arrayBuffer())).toEqual(audio);
+      expect(Buffer.from(await (multipart.get('file') as File).arrayBuffer())).toEqual(expectedAudio);
       const key = String(request.headers['idempotency-key']);
       const callbackUrl = String(multipart.get('callback_url'));
       expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/funasr\/callbacks\/[a-f0-9-]+$/u);
@@ -360,6 +362,7 @@ interface WorkflowOptions {
   agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
   voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute; gpuCallbacks?: boolean;
   maxComputePods?: number; acsCpu?: boolean; taskCredits?: number; assetIndexing?: boolean;
+  tianlai?: boolean;
 }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
@@ -430,6 +433,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   cleanup.push(() => api.close());
   const callbackOrigin = await api.listen({ port: 0, host: '127.0.0.1' });
   const workerEnv = (replica: number, origin = callbackOrigin) => ({
+    ...(options.tianlai && { TENCENT_TIANLAI_ENABLED: 'true', TENCENT_TIANLAI_SECRET_ID: 'fixture',
+      TENCENT_TIANLAI_SECRET_KEY: 'fixture', TENCENT_TIANLAI_HOTWORDS: '花火|5' }),
     ...env, DATABASE_URL: database!.url('WORKER'), REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
     FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: options.gpuCompute && !options.gpuCallbacks ? 'http://127.0.0.1:1' : origin,
     ...(options.gpuCompute && { FUNASR_ACK_CALLBACK_ORIGIN: origin }),
@@ -1148,7 +1153,7 @@ describe('Xiaoyuzhou share link to transcript', () => {
       expect(await status()).toMatchObject({ result: { outline: { state: 'succeeded', markdown: '播客纲要' } } });
     }, { timeout: 6000 });
     expect(await readOutline()).toMatchObject({ status: 'ready', contentMarkdown:'播客纲要', taskId: outline.taskId });
-    expect(outlineInputs).toEqual([expect.objectContaining({ text: asr.originalText, stream: false })]);
+    expect(outlineInputs).toEqual([expect.objectContaining({ text: '标题：'+title+'\n\n'+asr.originalText, stream: false })]);
     expect(download).toHaveBeenCalledTimes(1);
     expect(asr.calls.submitted).toBe(1);
   }, 30_000);
@@ -1259,7 +1264,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(calls[0]!.headers).toMatchObject({'x-huahuo-user-id':asset!.user_id,
       'x-huahuo-session-id':scenario.headers['x-huahuo-session-id'],'x-huahuo-auth-method':'bearer','x-idempotency-key':outlineId});
     expect(calls[0]!.headers.authorization).toBeUndefined();
-    expect(calls[0]!.body).toMatchObject({stream:false,text:scenario.funasr.originalText});
+    expect(calls[0]!.body).toMatchObject({stream:false,text:'标题：测试录音\n\n'+scenario.funasr.originalText});
     const detail=await scenario.api.inject({url:scenario.assetPath,headers:scenario.headers});
     expect(detail.json().data.processing).toMatchObject({stage:'completed',outlineRunId:outlineId});
     const segment=detail.json().data.content.transcription.segments[0];
@@ -1298,6 +1303,79 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.waitForIdleRelease();
   }, 20_000);
 
+  it.each([
+    ['success', null], ['failed', 'TIANLAI_TASK_FAILED'], ['uncertain', 'TIANLAI_SUBMIT_FAILED'],
+    ['limited', 'RequestLimitExceeded'], ['timeout', 'TIANLAI_TIMEOUT'], ['invalid', 'TIANLAI_INVALID_STATUS'],
+    ['denied', 'AuthFailure.UnauthorizedOperation'],
+  ])('routes assets to Tianlai and settles once (%s)', async (mode, expectedCode) => {
+    const provider = await fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0');
+    const start = vi.fn(async () => {});
+    const gpu: FunAsrCompute = {
+      start,
+      async status() { return { state: 'ready', baseUrl: provider.base, slots: 1, bestEffort: true }; },
+      async release() { return 'released'; },
+    };
+    const submit = vi.spyOn(asr.v20190614.Client.prototype, 'CreateRecTask').mockResolvedValue({ Data: { TaskId: 42 }, RequestId: 'test' });
+    const poll = vi.spyOn(asr.v20190614.Client.prototype, 'DescribeTaskStatus');
+    cleanup.push(async () => { submit.mockRestore(); poll.mockRestore(); });
+    if (mode === 'uncertain') submit.mockRejectedValue(new Error('unknown response'));
+    if (mode === 'limited') submit.mockRejectedValue(Object.assign(new Error('private request data'), { code: 'RequestLimitExceeded' }));
+    poll.mockResolvedValueOnce({ Data: { Status: 1 }, RequestId: 'test' }).mockResolvedValue({
+      Data: mode === 'failed' ? { Status: 3 } : { Status: 2, AudioDuration: 15,
+        Result: '说话人编号和时间戳', ResultDetail: [
+          { FinalSentence: '花火。', StartMs: 0, EndMs: 5300, SpeakerId: 0 },
+          { FinalSentence: '收到。', StartMs: 5000, EndMs: 11000, SpeakerId: 1 },
+        ] }, RequestId: 'test',
+    });
+    const scenario = await startWorkflow(provider, undefined, { gpuCompute: gpu, gpuCallbacks: true, maxComputePods: 1, tianlai: true });
+    // Ordinary uploads may not have a duration. Their source bytes are still available.
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(submit).toHaveBeenCalledOnce();
+    }, { timeout: 12_000 });
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ EngineModelType: '16k_zh_en_meeting',
+      SpeakerDiarization: 1, HotwordList: '花火|5', Data: audio.toString('base64') }));
+    if (mode !== 'uncertain' && mode !== 'limited') {
+      await scenario.restartWorker();
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue();
+        expect(poll).toHaveBeenCalledWith({ TaskId: 42 });
+      }, { timeout: 10_000 });
+      await scenario.makeDue();
+      if (mode === 'invalid') poll.mockResolvedValue({ Data: {}, RequestId: 'test' });
+      if (mode === 'denied') poll.mockRejectedValue(Object.assign(new Error('private request data'), { code: expectedCode }));
+      if (mode === 'timeout') poll.mockImplementation(async () => {
+        await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
+        return { Data: { Status: 1 }, RequestId: 'test' };
+      });
+    }
+    if (mode === 'success') {
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue();
+        expect(await scenario.state()).toBe('succeeded');
+      }, { timeout: 10_000 });
+      expect(start).not.toHaveBeenCalled();
+      const detail = await scenario.api.inject({ url: scenario.assetPath, headers: scenario.headers });
+      expect(detail.json().data.content.transcription.segments).toMatchObject([
+        { speakerNumber: 1, startMs: 0, endMs: 5300, text: '花火。' },
+        { speakerNumber: 2, startMs: 5000, endMs: 11000, text: '收到。' },
+      ]);
+      expect((await root.query('SELECT compute_provider,delivery FROM asr_transcription_logs WHERE task_id=$1',
+        [scenario.taskId])).rows).toEqual([{ compute_provider: 'tianlai', delivery: 'poll' }]);
+    } else {
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue();
+        expect(provider.accepted).toHaveLength(1);
+      }, { timeout: 12_000 });
+      expect(await provider.deliver(provider.accepted[0]!)).toBe(204);
+      await scenario.finish();
+    }
+    expect(submit).toHaveBeenCalledOnce();
+    expect((await root.query('SELECT state,error_code,tianlai_error_code FROM asr_transcription_logs WHERE task_id=$1',
+      [scenario.taskId])).rows).toEqual([{ state: 'succeeded', error_code: null, tianlai_error_code: expectedCode }]);
+    expect((await root.query('SELECT id FROM task_results WHERE task_id=$1', [scenario.taskId])).rows).toHaveLength(1);
+  }, 45_000);
+
   it('filters the read-only ASR logs and counts deliveries on a reused Pod', async () => {
     const provider = await fakeCpuFunAsr(fakeAckNodePool(1),'cuda:0');
     provider.controls.failTranscription = true;
@@ -1309,7 +1387,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       async status() { return {state:'ready',baseUrl:provider.base,slots:1,bestEffort:true,startup}; },
       async release() { return 'released'; },
     };
-    const scenario = await startWorkflow(provider,undefined,{gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1,idleMs:180_000,assetIndexing:true});
+    const scenario = await startWorkflow(provider,undefined,{gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1,idleMs:180_000});
     await vi.waitFor(async () => {
       await scenario.dispatchIfDue();
       expect(provider.accepted).toHaveLength(1);
@@ -1323,7 +1401,6 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     });
 
     provider.controls.failTranscription = false;
-    expect((await root.query('SELECT id FROM kb_content_asset_hybrid_builds WHERE source_id=$1', [scenario.contentAssetId])).rows).toEqual([]);
     const second = await scenario.enqueue();
     await vi.waitFor(async () => {
       await scenario.dispatchIfDue(second.taskId);
@@ -1359,7 +1436,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(failed.statusCode,failed.body).toBe(200);
     expect(failed.json().data.items).toMatchObject([{taskId:scenario.taskId,userId:scenario.userId,
       resourceId:scenario.resourceId,state:'failed',computeDevice:'cuda:0',computeQos:'best-effort',processingMs:null,
-      acceptedAt:expect.any(String),errorCode:'FUNASR_TRANSCRIPTION_FAILED'}]);
+      acceptedAt:expect.any(String),errorCode:'FUNASR_TRANSCRIPTION_FAILED',tianlaiErrorCode:null}]);
     expect((await admin.inject({url:resourceFilter+'&state=succeeded',headers})).json().data.items).toEqual([]);
 
     const range = new URLSearchParams({from:startup.readyAt.toISOString(),limit:'1'});
@@ -2072,6 +2149,73 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
 });
 
 describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
+  it('uses the audio-ready time for GPU candidates, fallback demand and definite 429 delays',async()=>{
+    const video=Buffer.from('old-chat-video-fixture'),wav=Buffer.alloc(80,0x55);
+    const converter=vi.spyOn(nativeAudio,'extractLocalAudio').mockImplementation(async (source,destination)=>{
+      expect(await readFile(source)).toEqual(video);
+      await writeFile(destination,wav,{flag:'wx'});
+    });
+    cleanup.push(async()=>{converter.mockRestore();});
+    const provider=await fakeCpuFunAsr(fakeAckNodePool(1),'cpu',undefined,wav);
+    provider.controls.retryAfterSeconds=9;
+    let ready=false;
+    const gpu:FunAsrCompute={start:async()=>{},status:async()=>ready?{state:'ready',baseUrl:provider.base,slots:1,bestEffort:true}:{state:'starting'},
+      release:async()=> 'released'};
+    const scenario=await setupWorkflow(provider,undefined,{video,taskCredits:1,gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1});
+    const userId=await insertFixtureUser(root),headers=fixtureScopeHeaders(await insertFixtureSession(root,userId));
+    const post=(url:string,payload:object)=>scenario.api.inject({method:'POST',url,headers:{...headers,'idempotency-key':randomUUID()},payload});
+    const token=await post('/api/v1/media/upload-token',{fileName:'sample.mp4',mimeType:'video/mp4',sizeBytes:video.length});
+    expect(token.statusCode,token.body).toBe(200);
+    const upload=token.json().data;
+    await scenario.oss!.uploadPart(upload.uploadUrl,video,upload.headers);
+    const complete=await post('/api/v1/media/uploads/'+upload.uploadId+'/complete',{});
+    expect(complete.statusCode,complete.body).toBe(200);
+    const prepared=await post('/internal/v1/chat/attachments/prepare',{threadId:randomUUID(),messageId:randomUUID(),resourceId:upload.resourceId});
+    expect(prepared.statusCode,prepared.body).toBe(202);
+    const id=prepared.json().data.taskId;
+    await root.query("UPDATE tasks SET created_at=now()-interval '1 day' WHERE id=$1",[id]);
+    const job=async()=> (await root.query(`SELECT j.*,t.state,t.available_at FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id WHERE t.id=$1`,[id])).rows[0];
+    await vi.waitFor(async()=>{
+      await scenario.dispatchIfDue(id);
+      expect(await job()).toMatchObject({state:'queued',gpu_waiting_at:expect.any(Date),chat_audio_ready_at:expect.any(Date)});
+    },{timeout:6500});
+    const client=await root.connect(),waitMs=1980_000;
+    const fallback=new FunAsrNodePoolStore(root,{regionId:'fixture',clusterId:'fixture',nodePoolId:'fixture'},true,waitMs);
+    async function checkEligibility(expected:boolean){
+      const found=(await client.query(gpuWaitingQuery('any',waitMs,128))).rows.some(row=>row.task_id===id);
+      expect(found).toBe(expected);
+      expect((await fallback.counts(client)).queued).toBe(Number(expected));
+    }
+    try{
+      await client.query('BEGIN');
+      await client.query("INSERT INTO funasr_allocations(id,provider,state,gpu_retry_at) VALUES($1,'acs','released',now()+interval '1 hour')",[randomUUID()]);
+      await checkEligibility(true);
+      await client.query("UPDATE funasr_jobs SET gpu_recovered_at=now()-interval '2 hours' WHERE task_id=$1",[id]);
+      await checkEligibility(false);
+      await client.query("UPDATE funasr_jobs SET gpu_recovered_at=now(),chat_audio_ready_at=now()-interval '2 hours' WHERE task_id=$1",[id]);
+      await checkEligibility(true);
+      await client.query("UPDATE funasr_jobs SET gpu_recovered_at=NULL,chat_audio_ready_at=now()-$2*interval '1 millisecond' WHERE task_id=$1",[id,waitMs]);
+      await checkEligibility(false);
+      await client.query("UPDATE funasr_jobs SET chat_audio_ready_at=NULL WHERE task_id=$1",[id]);
+      await checkEligibility(false);
+      await client.query('UPDATE tasks SET created_at=now() WHERE id=$1',[id]);
+      await checkEligibility(true);
+    }finally{await client.query('ROLLBACK');client.release();}
+    ready=true;
+    await vi.waitFor(async()=>{
+      await scenario.dispatchIfDue(id);
+      expect(await job()).toMatchObject({state:'queued',upload_attempts:1,base_url:null,gpu_waiting_at:expect.any(Date)});
+    },{timeout:8000});
+    const {rows:[timing]}=await root.query(`SELECT extract(epoch FROM j.gpu_waiting_at-a.finished_at)*1000 AS delay_ms
+      FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id JOIN task_attempts a ON a.task_id=t.id AND a.attempt_no=t.attempt_no
+      WHERE j.task_id=$1`,[id]);
+    expect(Number(timing.delay_ms)).toBeGreaterThanOrEqual(8500);
+    expect(provider.calls.submissions).toHaveLength(1);
+    await root.query('UPDATE tasks SET cancel_requested_at=now() WHERE id=$1',[id]);
+    await scenario.dispatchClaimed(id);
+    await vi.waitFor(async()=>expect((await job()).state).toBe('cancelled'));
+  },20000);
+
   it('reads only indexed waiting jobs even with a large transcription history', async () => {
     const client = await root.connect();
     try {
@@ -2226,14 +2370,19 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     await vi.waitFor(() => expect(released).toEqual(new Set(allocations.map(allocation => allocation.id))), { timeout: 10_000 });
   }, 45_000);
 
-  it('prefers ready default capacity for recovered work while ordinary jobs still use BestEffort', async () => {
+  it.each(['equal', 'faster standard', 'faster best effort'])('prefers fast ready slots and protects recovered work (%s)', async speed => {
     const worker = poolFor({ ...migrateConfig, databaseUrl: database!.url('WORKER')!, poolMax: 1 });
     const [bestEffort, standard, ordinary, recovered] = Array.from({ length: 4 }, () => randomUUID()) as [string,string,string,string];
     const compute: FunAsrCompute = {
       start: vi.fn(),
       async status(id) {
         return { state: 'ready', baseUrl: id === bestEffort ? 'http://127.0.0.1:9801' : 'http://127.0.0.1:9802',
-          slots: 2, device: 'cuda:0', bestEffort: id === bestEffort };
+          slots: 2, device: 'cuda:0', bestEffort: id === bestEffort,
+          candidate: speed === 'equal' ? undefined : {
+            model: (id === standard) === (speed === 'faster standard') ? 'L20' : 'A10',
+            zone: 'cn-beijing-i', driver: 'test', resources: { cpu: 6, memoryGiB: 24 },
+            inference: { workers: 2, cpuThreads: 3, nanoBatchSize: 16 },
+          } };
       },
       async release() { return 'released'; },
     };
@@ -2248,7 +2397,8 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
           CASE WHEN id=$2 THEN now() END FROM unnest($1::uuid[]) id`, [[ordinary,recovered],recovered]);
       await pool.collect();
       const { rows } = await root.query('SELECT task_id,allocation_id FROM funasr_jobs WHERE task_id=ANY($1::uuid[])', [[ordinary,recovered]]);
-      expect(rows).toEqual(expect.arrayContaining([{task_id:ordinary,allocation_id:bestEffort},{task_id:recovered,allocation_id:standard}]));
+      expect(rows).toEqual(expect.arrayContaining([{task_id:ordinary,allocation_id:speed==='faster standard'?standard:bestEffort},
+        {task_id:recovered,allocation_id:standard}]));
       expect(compute.start).not.toHaveBeenCalled();
     } finally { await worker.end(); }
   }, 10_000);

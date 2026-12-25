@@ -23,7 +23,7 @@ describe('legacy isolated HTTP gateway adapter', () => {
     const base = await listen((req, res) => {
       requests.push(req);
       if (req.url === '/internal/v1/gateway/auth') {
-        res.writeHead(204, { 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'real-trace' }); res.end();
+        res.writeHead(204, { 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-access-jti':sessionId, 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'real-trace' }); res.end();
       } else { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(req.headers)); }
     });
     const request = createApiRequest(base, { admissionMode: 'isolated-auth-subrequest' });
@@ -34,7 +34,7 @@ describe('legacy isolated HTTP gateway adapter', () => {
     expect(requests[0]!.headers).toMatchObject({ authorization: 'Bearer fixture', 'x-forwarded-method': 'POST', 'x-forwarded-uri': '/api/v1/tasks/demo?fixture=1' });
     expect(requests[0]!.headers['x-huahuo-user-id']).toBeUndefined();
     const forwarded = await result.json();
-    expect(forwarded).toMatchObject({ 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'real-trace', 'x-idempotency-key': 'task-key' });
+    expect(forwarded).toMatchObject({ 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-access-jti':sessionId, 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'real-trace', 'x-idempotency-key': 'task-key' });
     for (const header of ['authorization', 'cookie', 'x-huahuo-service-key']) expect(forwarded[header]).toBeUndefined();
   });
   it('cannot admit a request with only forged identity headers', async () => {
