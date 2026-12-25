@@ -17,7 +17,7 @@ const limits = { icon: 256 * 1024, small: 2 * 1024 ** 2, large: 5 * 1024 ** 2 };
 const filePattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(jpg|png|webp)$/u;
 const publicPath = '/system-tag-backgrounds';
 const adminPath = '/admin/api/v1/system-tags';
-export type StoredDisplay = {fontColor?:string; icon?:string; background?: Partial<Record<'small'|'large', string>>};
+export type StoredDisplay = {featured?:boolean; fontColor?:string; icon?:string; background?: Partial<Record<'small'|'large', string>>};
 function imageKey(display:StoredDisplay, size:Size) {
   return size==='icon' ? display.icon : display.background?.[size];
 }
@@ -41,12 +41,14 @@ export function tagDisplay(id: string, display: StoredDisplay, base: string | nu
     return new URL(PUBLIC_API_PREFIX + publicPath + '/' + id + '/' + suffix, base).href;
   };
   const fontColor = typeof display.fontColor==='string' && /^#[0-9A-Fa-f]{6}$/.test(display.fontColor) ? display.fontColor : null;
-  return {fontColor, icon:url('icon'), background: {small: url('small'), large: url('large')}};
+  return {featured:display.featured===true, fontColor, icon:url('icon'), background: {small: url('small'), large: url('large')}};
 }
 
-export function withBackground(display: StoredDisplay, patch: BackgroundPatch, fontColor?:string|null): StoredDisplay {
-  if (!Object.keys(patch).length && fontColor===undefined) return display;
+export function withDisplay(display: StoredDisplay, patch: BackgroundPatch,
+  {fontColor,featured}: Pick<StoredDisplay,'featured'> & {fontColor?:string|null} = {}): StoredDisplay {
+  if (!Object.keys(patch).length && fontColor===undefined && featured===undefined) return display;
   const result = {...display};
+  if (featured!==undefined) result.featured=featured;
   if (fontColor===null) delete result.fontColor;
   else if (fontColor!==undefined) result.fontColor=fontColor.toUpperCase();
   if (patch.icon===null) delete result.icon;

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { assertAdminSession, assertSuperadmin, type AdminScope } from '../admin/service.js';
 import type { ManualTag, BackgroundInput } from './contracts.js';
-import { type TagBackgrounds, withBackground, tagDisplay, type BackgroundPatch, type StoredDisplay } from './backgrounds.js';
+import { type TagBackgrounds, withDisplay, tagDisplay, type BackgroundPatch, type StoredDisplay } from './backgrounds.js';
 import { afterCommit, DomainError, lock, transaction } from '../identity/store.js';
 import { issue, normalize, pathsFor, planImport, tagPath, type ImportRow, type SystemTag } from './plan.js';
 
@@ -55,6 +55,7 @@ async function insert(tx: pg.PoolClient, existing: SystemTag[], plan: Plan, scop
 }
 
 export interface TagChange {
+  featured?: boolean;
   fontColor?: string | null;
   background?: BackgroundInput;
   name: string;
@@ -109,7 +110,7 @@ export class SystemTags {
         await transaction(this.pool, async tx => {
           await shareDictionary(tx);
           const {rows: [row]} = await tx.query<{display: StoredDisplay}>('SELECT display FROM system_tags WHERE id=$1', [id]);
-          afterCommit(tx, () => this.files.discard(id, withBackground({}, patch), row?.display ?? {}));
+          afterCommit(tx, () => this.files.discard(id, withDisplay({}, patch), row?.display ?? {}));
         }).catch(() => undefined);
       }
       if ((error as pg.DatabaseError)?.code === '23505') throw new DomainError(409, 'SYSTEM_TAG_CONFLICT');
@@ -126,7 +127,7 @@ export class SystemTags {
       if (input) {
         const row = normalize({row: 1, category: input.name, description: input.description, sortOrder: String(input.sortOrder)});
         if (issue(row)) throw new DomainError(400, 'SYSTEM_TAG_INVALID');
-        after = {...before, display: withBackground(before.display, patch, input.fontColor), name: row.category, description: row.description || null, sortOrder: input.sortOrder, enabled: input.enabled};
+        after = {...before, display: withDisplay(before.display, patch, input), name: row.category, description: row.description || null, sortOrder: input.sortOrder, enabled: input.enabled};
         if (JSON.stringify(before) === JSON.stringify(after)) return {changed: false};
         await tx.query(`UPDATE system_tags SET name=$2, description=$3, sort_order=$4, enabled=$5, display=$6::jsonb, updated_at=now()
           WHERE id=$1`, [id, after.name, after.description, after.sortOrder, after.enabled, JSON.stringify(after.display)]);
@@ -167,7 +168,7 @@ export class SystemTags {
       if (!input.name.trim() || issue(normalize(row))) throw new DomainError(400, 'SYSTEM_TAG_INVALID');
       const plan = planImport(existing, [row]);
       if (plan.preview.errors || plan.preview.skipped) throw new DomainError(409, 'SYSTEM_TAG_CONFLICT');
-      return insert(tx, existing, plan, scope, trace, 'system_tag.create', {id, display: withBackground({}, patch, input.fontColor)});
+      return insert(tx, existing, plan, scope, trace, 'system_tag.create', {id, display: withDisplay({}, patch, input)});
     }, id, input.background);
   }
 

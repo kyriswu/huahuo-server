@@ -4,7 +4,7 @@ import { Strict } from '../identity/schemas.js';
 const image = Type.Union([Type.String(), Type.Null()]);
 const color = Type.Union([Type.String({pattern:'^#[0-9A-Fa-f]{6}$'}),Type.Null()]);
 export const FontColor = Type.Optional(color);
-export const Display = Type.Object({fontColor:color, icon:image, background: Type.Object({small: image, large: image})});
+export const Display = Type.Object({featured:Type.Boolean(), fontColor:color, icon:image, background: Type.Object({small: image, large: image})});
 export type TagDisplay = Static<typeof Display>;
 const upload = Type.Optional(Type.Union([Type.Object({
   filename: Type.String({minLength: 1, maxLength: 255}), fileBase64: Type.String({minLength: 1}),
@@ -13,6 +13,7 @@ export const BackgroundChange = Type.Optional(Type.Object({small: upload, large:
 export type BackgroundInput = Static<typeof BackgroundChange>;
 
 export interface ManualTag {
+  featured?: boolean;
   fontColor?: string | null;
   background?: BackgroundInput;
   parentId?: string;

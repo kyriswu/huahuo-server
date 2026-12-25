@@ -14,7 +14,7 @@ const Tag = Type.Object({
   sortOrder: Type.Integer(), enabled: Type.Boolean(),
 });
 const Manual = Type.Object({
-  fontColor: FontColor, background: BackgroundChange,
+  featured: Type.Optional(Type.Boolean()), fontColor: FontColor, background: BackgroundChange,
   parentId: Type.Optional(Id), name: Text(80), description: Type.Optional(Type.String({maxLength: 500})),
   code: Type.Optional(Type.String({pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'})),
   sortOrder: Type.Optional(Type.Integer({minimum: 0, maximum: 2147483647})),
@@ -36,7 +36,7 @@ const Planned = Type.Object({
 });
 const Target = Type.Object({id: Id}, Strict);
 const Change = Type.Object({
-  fontColor: FontColor, background: BackgroundChange,
+  featured: Type.Optional(Type.Boolean()), fontColor: FontColor, background: BackgroundChange,
   revision: Revision, name: Text(80), description: Type.String({maxLength: 500}), enabled: Type.Boolean(),
   sortOrder: Type.Integer({minimum: 0, maximum: 2147483647}),
 }, Strict);

@@ -153,7 +153,7 @@ async function tagState() {
   const response = await app.inject({url: path, headers: headers[0]!});
   return response.json().data as {revision: string; items: (SystemTag & {display: TagDisplay; available: boolean; path: string[]})[]};
 }
-function change(tag: SystemTag, revision: string, patch: (Partial<SystemTag> & {background?: BackgroundInput; fontColor?:string|null}) | null, role = 0) {
+function change(tag: SystemTag, revision: string, patch: (Partial<SystemTag> & {background?: BackgroundInput; featured?:boolean; fontColor?:string|null}) | null, role = 0) {
   const payload = patch ? {revision, name: tag.name, description: tag.description ?? '', sortOrder: tag.sortOrder,
     enabled: tag.enabled, ...patch} : {revision};
   return app.inject({method: patch ? 'PUT' : 'DELETE', url: path + '/' + tag.id, headers: headers[role]!, payload});
@@ -392,7 +392,7 @@ describe('system tag backgrounds with private OSS test double', () => {
     const ids: string[] = [];
     for (const level of [1,2,3]) {
       const name = prefix+'图片'+level;
-      expect((await post('',{name,parentId:ids.at(-1),fontColor:'#fa902b',background:{small:png,large:png,icon:png}})).statusCode).toBe(200);
+      expect((await post('',{name,parentId:ids.at(-1),featured:level===2,fontColor:'#fa902b',background:{small:png,large:png,icon:png}})).statusCode).toBe(200);
       ids.push((await list()).find(t => t.name===name)!.id);
     }
     expect(objects.size).toBe(9);
@@ -413,6 +413,19 @@ describe('system tag backgrounds with private OSS test double', () => {
     const domains = await api.inject({url:'/api/v1/news/domains',headers:session});
     const group = (domains.json().data.recommendedDomains as Node[]).find(item=>item.id===category)!;
     expect(group.display).toEqual(nodes[0]!.display);
+    expect(group.display.featured).toBe(false);
+    expect(group.children[0]!.display.featured).toBe(true);
+    expect(nodes[2]!.display.featured).toBe(false);
+    const topic = (await tagState()).items.find(t=>t.id===ids[1])!;
+    const topicPath = '/api/v1/news/domains/'+topic.id+'/articles';
+    const currentDomain = async () => (await api.inject({url:topicPath,headers:session})).json().data.domain;
+    expect((await currentDomain()).display.featured).toBe(true);
+    expect((await change(topic,(await tagState()).revision,{description:'更新说明'})).statusCode).toBe(200);
+    expect((await currentDomain()).display.featured).toBe(true);
+    expect((await change(topic,(await tagState()).revision,{featured:false})).statusCode).toBe(200);
+    expect((await currentDomain()).display).toEqual({...nodes[1]!.display,featured:false});
+    expect((await change(topic,(await tagState()).revision,{featured:true})).statusCode).toBe(200);
+    expect((await tree())[1]!.display).toEqual(nodes[1]!.display);
     expect(group.children[0]!.display).toEqual(nodes[1]!.display);
     for (const [index,node] of nodes.entries()) {
       expect(node.display.fontColor).toBe('#FA902B');
@@ -470,7 +483,7 @@ describe('system tag backgrounds with private OSS test double', () => {
     expect((await get(replaced.icon!)).statusCode).toBe(404);
     expect((await tree())[2]!.display).toMatchObject({fontColor:null,icon:null});
     const {rows:[saved]} = await root.query('SELECT display FROM system_tags WHERE id=$1',[leaf.id]);
-    expect(saved.display).toEqual({color:'green',background:{small:'system-tags/'+leaf.id+'/small/'+updated.small!.split('/').at(-1)}});
+    expect(saved.display).toEqual({featured:false,color:'green',background:{small:'system-tags/'+leaf.id+'/small/'+updated.small!.split('/').at(-1)}});
     expect((await change(leaf,(await tagState()).revision,null)).statusCode).toBe(200);
     expect((await get(updated.small!)).statusCode).toBe(404);
     expect(objects.size).toBe(6);
