@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261225-news-domains",
-  "baseRevision": "f1f216a3b03d3e6b7dccc837d4cfae184032f948",
+  "baseRevision": "7fc58a076d4d56ab302353590c3119e93bd74ddc",
   "services": [
     "api-server",
     "admin"
