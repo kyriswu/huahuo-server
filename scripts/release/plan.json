@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261226-diagnostics-chart-window",
-  "baseRevision": "ac5b2fc276d4f0c296b799fa95bbdcdce9055f5a",
+  "id": "20261226-h5-chat-attachment-guide",
+  "baseRevision": "9b795abea07a97b316c3dea95dd613314db1c816",
   "services": [
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "排障会话沿用现有 Redis 存储，新增可选字段。"
+      "reason": "仅更新帮助页静态文字和示例，沿用已有页面入口，无数据变更。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 的排障会话按最新采样更新同一指标图表，面板和导出图标注完整时间范围。API、Worker、Scheduler、H5 无此调用。",
-    "steps": "更新 Admin，核对重复查询同一节点的时间范围与峰值，验证任务入口保持关闭。",
-    "recovery": "按上次成功回执恢复 Admin。"
+    "impact": "仅更新 H5 的 /help 及其别名 /guide。页面结构、原锚点、API、任务、数据库和配置保持兼容。",
+    "steps": "滚动更新 H5，检查服务就绪、聊天附件与回复保存说明、行业动态和帮助页跳转。",
+    "recovery": "若内容或跳转异常，按上一成功的 H5 镜像回执恢复该角色，重新核对帮助页和健康状态。"
   },
   "smoke": "health"
 }
