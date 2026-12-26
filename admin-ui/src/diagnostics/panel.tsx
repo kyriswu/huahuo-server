@@ -14,7 +14,6 @@ import './panel.css';
 
 interface Props {
   initialLog?: ClientLogItem;
-  devTasks?: boolean;
   open: boolean;
   edge: DockPosition['edge'];
   csrfToken: string;
@@ -47,11 +46,10 @@ const suggestions = [
   ] },
 ] as const;
 
-function DiagnosticAnswer({turn, sources, root, action}: {
+function DiagnosticAnswer({turn, sources, root}: {
   turn: ThreadView['turns'][number];
   sources: InvestigationSource[];
   root: string;
-  action: React.ReactNode;
 }) {
   const { answer = '', flow, charts } = turn;
   const [sharing,setSharing]=useState(false),[notice,setNotice]=useState('');
@@ -77,7 +75,6 @@ function DiagnosticAnswer({turn, sources, root, action}: {
             catch {setNotice('暂时无法生成图示');}
             finally {setSharing(false);}
           }} title={turn.images?.length ? '只复制结论、图表和流程，不含原始截图' : '复制排障结果图片'}>复制图示</Button>
-        {action}
       </div>
       {notice && <span className="diagnostics-notice" role="status">{notice}</span>}
     </div>
@@ -99,7 +96,6 @@ const roles = {
 const errors: Record<string, string> = {
   ADMIN_FORBIDDEN: '当前账号的日志读取权限已失效。',
   DIAGNOSTICS_TURN_UNAVAILABLE: '请从已完成的排障回答创建任务。',
-  DIAGNOSTICS_DEV_UNAVAILABLE: '研发平台暂时不可用，请稍后重试。',
   DIAGNOSTICS_RUNNING: '这条消息还在调查中。',
   DIAGNOSTICS_BUSY: '排查服务正忙，请稍后再试。',
   DIAGNOSTICS_THREAD_LIMIT: '这次对话已添加 12 份附件。',
@@ -143,12 +139,11 @@ async function imageBody(file: File) {
   }
 }
 
-export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, onClose, onSessionExpired, devTasks }: Props) {
+export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, onClose, onSessionExpired }: Props) {
   const [thread, setThread] = useState(() => threadId(initialLog));
   const [data, setData] = useState<ThreadView>(blank),
     [input, setInput] = useState(''),
     [busy, setBusy] = useState(false);
-  const [taskLinks, setTaskLinks] = useState<Record<string, string>>({});
   const [category, setCategory] = useState(0);
   const [ready, setReady] = useState(false),
     [notice, setNotice] = useState(''),
@@ -188,7 +183,6 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
     lifetime.current = controller;
     editing.current = false;
     setBusy(false);
-    setTaskLinks({});
     setCategory(0);
     setReady(false);
     setData(blank);
@@ -319,31 +313,13 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
       }
     });
   }
-  function createDevTask(turnId: string) {
-    void change(async signal => {
-      const { url } = await adminRequest<{ taskId: string; url: string }>(root + '/dev-tasks', {
-        method: 'POST', signal,
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ turnId }),
-      });
-      if (!signal.aborted) setTaskLinks(links => ({ ...links, [turnId]: url }));
-    });
-  }
   const items = data.turns.flatMap((t) => [
     { key: 'q' + t.id, role: 'user', content: t.question },
     {
       key: 'a' + t.id,
       role: 'ai',
       content: t.answer ? (
-        <DiagnosticAnswer turn={t} root={root} sources={data.sources} action={
-          devTasks && t.answer !== '已停止。' && (taskLinks[t.id] ? (
-            <a href={taskLinks[t.id]} target="_blank" rel="noopener noreferrer">查看研发任务并审批</a>
-          ) : (
-            <Button type="text" size="small" icon={<Icon name="workflow" size={15}/>} disabled={busy || !ready} onClick={() => createDevTask(t.id)}>
-              创建研发任务
-            </Button>
-          ))
-        } />
+        <DiagnosticAnswer turn={t} root={root} sources={data.sources} />
       ) : (
         <span className="diagnostics-progress">{t.progress ?? '正在查…'}</span>
       ),

@@ -341,7 +341,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {!diagnostic?.open && <DiagnosticsLauncher buttonRef={launcher} position={dock} onOpen={() => openDiagnostics()}
           onPositionChange={position => { setDock(position); rememberDiagnosticsDock(position); }} />}
         {diagnostic && <Suspense fallback={<div className="diagnostics-loading" data-edge={dock.edge} role="status">正在打开排障助手…</div>}>
-          <DiagnosticsPanel key={diagnostic.revision} initialLog={diagnostic.log} devTasks={diagnostics?.devTasks}
+          <DiagnosticsPanel key={diagnostic.revision} initialLog={diagnostic.log}
             csrfToken={csrfToken} open={diagnostic.open} edge={dock.edge} onClose={closeDiagnostics}
             onSessionExpired={onSessionExpired} />
         </Suspense>}

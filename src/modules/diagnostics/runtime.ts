@@ -153,13 +153,17 @@ export class RuntimeDiagnostics {
     const step = Math.max(args.topic === 'nodes' ? 15 : 30, Math.ceil((window.end - window.start) / 60_000));
     const nodeUsage = args.topic === 'nodes' && Date.now() - window.end < 120_000
       ? this.cluster.nodeUsage?.().catch(() => undefined) : undefined;
+    const recording = /录音|转写|transcription/i.test(question);
+    const preferred = (label: string) => args.topic === 'queues' && recording && label.split(' ').includes('queue=transcription');
     const findings = await Promise.all(queries.map(async ([title, expression]) => {
       try {
         const url = new URL('/api/v1/query_range', testPrometheus);
         url.search = new URLSearchParams({ query: expression, start: String(window.start / 1000), end: String(window.end / 1000),
           step: String(step), timeout: '5s', limit: '20' }).toString();
         const values = await this.query(url, 'matrix', signal);
-        const series = values.flatMap(timeseries).sort((a, b) => b.peak - a.peak).slice(0, 4);
+        const series = values.flatMap(timeseries)
+          .sort((a, b) => Number(preferred(b.label)) - Number(preferred(a.label)) || b.peak - a.peak)
+          .slice(0, 4);
         return { title, series, text: title + '：' + (series.length ? '\n' + series.map(item => item.summary).join('\n') : '该窗口无样本') };
       } catch {
         signal.throwIfAborted();
@@ -171,11 +175,10 @@ export class RuntimeDiagnostics {
     const current = currentNodes.length ? ['K8s 节点当前资源样本', ...currentNodes.slice(0,8).map(item =>
       `${item.name} · ${round(item.cpu)} 核 CPU · ${round(item.memory / 1048576)} MiB · ${item.at}`)] : [];
     if (onChart) {
-      const recording = /录音|转写/.test(question);
       for (const { title, series } of findings) {
         const item = series.find(row => row.points.length >= 2 && row.points.length <= 120 &&
           row.points.every(([time, value]) => time < 8.64e12 && value >= 0 && value <= Number.MAX_SAFE_INTEGER) &&
-          (!recording || /transcription|funasr|asr/i.test(row.label)));
+          (!recording || (args.topic === 'queues' ? preferred(row.label) : /transcription|funasr|asr/i.test(row.label))));
         if (!item) continue;
         onChart({
           kind: 'line', title, unit: '', context: 'Prometheus · ' + (item.label || '测试环境') + ' · ' + timestamp(item.points[0]![0] * 1000).slice(0, 10),

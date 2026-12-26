@@ -63,7 +63,7 @@ it('signs the exact JSON body and constructs the link from the configured origin
   await expect(sendDevTask(target, payload, new AbortController().signal)).rejects.toThrow('DIAGNOSTICS_DEV_UNAVAILABLE');
 });
 
-it('requires CSRF, the original session and a fresh permission check before sending a turn', async () => {
+it('blocks task creation from stale Admin tabs even when a development target is configured', async () => {
   const app = Fastify();
   app.setErrorHandler((error, req, reply) => {
     const status = error instanceof DomainError ? error.statusCode : 500;
@@ -74,42 +74,25 @@ it('requires CSRF, the original session and a fresh permission check before send
   });
   const turnId = randomUUID();
   const threadId = randomUUID();
-  const taskId = randomUUID();
-  const request = vi.fn().mockResolvedValue(Response.json({ taskId }));
+  const request = vi.fn();
   vi.stubGlobal('fetch', request);
   vi.stubEnv('HARNESS_DEV_SIGNING_KEY', env.HARNESS_DEV_SIGNING_KEY);
   vi.stubEnv('DIAGNOSTICS_DEV_ORIGIN', env.DIAGNOSTICS_DEV_ORIGIN);
-  let current = { ...scope, canReadClientLogs: true };
-  let revoke = false;
-  const completedTurn = vi.fn(async (owner: AdminScope, id: string, turn: string) => {
-    if (owner.sessionId !== scope.sessionId || id !== threadId || turn !== turnId)
-      throw new DomainError(409, 'DIAGNOSTICS_TURN_UNAVAILABLE');
-    if (revoke) current = { ...current, canReadClientLogs: false };
-    return { turn: { id: turnId, question: '录音卡同步', answer: '查看同步队列' }, tools: ['readCode'] };
-  });
   registerDiagnosticRoutes(app, {
     auth: async req => { if (req.headers.authorization !== 'fixture') throw new DomainError(401, 'ADMIN_UNAUTHORIZED'); },
     csrf: async req => { if (req.headers['x-csrf-token'] !== 'ok') throw new DomainError(403, 'CSRF_INVALID'); },
-    scope: () => current,
-  }, { appEnv: 'test' } as AppConfig, { settings } as DiagnosticService, { completedTurn } as unknown as InvestigationThreads);
+    scope: () => ({ ...scope, canReadClientLogs: true }),
+  }, { appEnv: 'test' } as AppConfig, { settings } as DiagnosticService, {} as InvestigationThreads);
   const url = '/admin/api/v1/diagnostics/threads/' + threadId + '/dev-tasks';
   const headers = { authorization: 'fixture', 'x-csrf-token': 'ok' };
   const submit = (auth: Record<string, string>) => app.inject({ method: 'POST', url, headers: auth, payload: { turnId } });
   try {
     expect((await submit({})).statusCode).toBe(401);
     expect((await submit({ authorization: 'fixture' })).statusCode).toBe(403);
-    current = { ...current, sessionId: randomUUID() };
-    expect((await submit(headers)).statusCode).toBe(409);
-    current = { ...scope, canReadClientLogs: true };
-    revoke = true;
     expect((await submit(headers)).statusCode).toBe(403);
     expect(request).not.toHaveBeenCalled();
-    revoke = false;
-    current = { ...scope, canReadClientLogs: true };
-    const response = await submit(headers);
-    expect(response.statusCode).toBe(200);
-    expect(response.json().data.taskId).toBe(taskId);
-    expect(request).toHaveBeenCalledTimes(1);
+    const config = await app.inject({ method: 'GET', url: '/admin/api/v1/diagnostics/config', headers });
+    expect(config.json().data.devTasks).toBe(false);
   } finally {
     await app.close();
   }
