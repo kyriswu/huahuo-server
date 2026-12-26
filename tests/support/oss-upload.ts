@@ -31,6 +31,10 @@ interface FixtureUpload {
  * publishes a resource. SDK signing is real and local, with no cloud requests.
  */
 export class MockOssStorageAdapter extends LocalStorageAdapter {
+  constructor(root: string, private readonly maxFileBytes = testOssConfig.maxBytes) {
+    super(root);
+  }
+
   private readonly metadata = new Map<string, ObjectMetadata>();
   private readonly headOverrides = new Map<string, Partial<ObjectMetadata>>();
   private readonly signer = new AliyunOssStorageAdapter(testOssConfig);
@@ -43,7 +47,7 @@ export class MockOssStorageAdapter extends LocalStorageAdapter {
     return result;
   }
   async putFile(key: string, path: string, contentType: string, uploadSessionId: string): Promise<void> {
-    const result = await super.put(key, createReadStream(path), contentType, testOssConfig.maxBytes);
+    const result = await super.put(key, createReadStream(path), contentType, this.maxFileBytes);
     this.metadata.set(key, { bytes: result.bytes, contentType, version: `oss-version:${randomUUID()}`,
       etag: `"${result.sha256}"`, uploadSessionId });
   }

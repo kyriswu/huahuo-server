@@ -101,13 +101,14 @@ describe('link extraction', () => {
     const video=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',video:{play_addr:{url_list:['https://media.example/a.mp4']}}}});
     await expect(video.extractor.extract('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({userMessage:'暂不可转写'});
   });
-  it('keeps all Bilibili parts in source order across the media service boundary',async()=>{
+  it('keeps all Bilibili parts in source order when rendering transcripts',async()=>{
     const mock=vi.fn(async()=>Response.json({code:0,data:{videoData:{title:'演讲',state:0,bvid:'BV123',rights:{pay:0},videos:2,pages:[
       {page:2,cid:22,part:'第二段',weblink:'https://media.example/2.mp4'},{page:1,cid:11,part:'第一段',weblink:'https://media.example/1.mp4'},
     ]}}}));
-    const media={audioFromVideo:vi.fn(async(node:{id:string})=>'audio/'+node.id),transcribe:vi.fn(async(url:string)=>url)};
-    const extractor=new LinkExtractor(new JustOneApiAdapter('test',mock),{media});
-    expect((await extractor.extract('https://www.bilibili.com/video/BV123?p=2',signal())).markdown).toBe('## 第一段\n\naudio/11\n\n## 第二段\n\naudio/22');
+    const extractor=new LinkExtractor(new JustOneApiAdapter('test',mock));
+    const resolved=await extractor.resolve('https://www.bilibili.com/video/BV123?p=2',signal());
+    expect(resolved.nodes).toMatchObject([{kind:'media',id:'11'},{kind:'media',id:'22'}]);
+    expect(renderLink(resolved,new Map([[0,'音频一'],[1,'音频二']])).markdown).toBe('## 第一段\n\n音频一\n\n## 第二段\n\n音频二');
   });
   it('rejects an incomplete set of Bilibili part URLs before starting any transcription',async()=>{
     const {extractor}=adapter({bvid:'BV123', cid:11, p:1, videoData:{title:'视频',state:0,bvid:'BV123',cid:11,rights:{pay:0},videos:2,pages:[

@@ -30,6 +30,7 @@ import { prepareVoiceprints, voiceprintTarget } from '../../src/integrations/voi
 import { DomainError } from '../../src/lib/domain-error.js';
 import { FunAsrStore } from '../../src/modules/funasr/store.js';
 import { asr } from 'tencentcloud-sdk-nodejs-asr';
+import { tianlaiMaxBytes } from '../../src/integrations/funasr/tianlai.js';
 import { AcsFunAsrPool, gpuWaitingQuery } from '../../src/modules/funasr/gpu-pool.js';
 import { FunAsrNodePoolStore } from '../../src/modules/funasr/node-pool-store.js';
 import { afterCommit } from '../../src/modules/identity/store.js';
@@ -190,7 +191,8 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
         { headers: { 'Content-Type': String(request.headers['content-type']) } }).formData();
       const upload = multipart.get('file') as File;
       expect(upload.type).toBe('audio/wav');
-      expect(Buffer.from(await upload.arrayBuffer())).toEqual(expectedAudio);
+      // Compare the whole upload without enumerating millions of byte properties in the response handler.
+      expect(Buffer.from(await upload.arrayBuffer()).equals(expectedAudio)).toBe(true);
       callbackUrl = String(multipart.get('callback_url'));
       expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/funasr\/callbacks\/[a-f0-9-]+$/u);
       if (early) {
@@ -387,7 +389,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   }
   const storageRoot = await mkdtemp(join(tmpdir(), 'huahuo-funasr-workflow-'));
   cleanup.push(() => rm(storageRoot, { recursive: true, force: true }));
-  const oss = options.video || options.linkMedia ? new MockOssStorageAdapter(storageRoot) : undefined;
+  const oss = options.video || options.linkMedia ? new MockOssStorageAdapter(storageRoot, 1024 ** 3) : undefined;
   if (oss) {
     const stub = vi.spyOn(storagePorts, 'storageFor').mockReturnValue(oss);
     cleanup.push(async () => { stub.mockRestore(); });
@@ -909,9 +911,25 @@ describe('video upload to transcript', () => {
   }, 30000);
 });
 
+function mockTianlaiOverflow(base: string) {
+  const start = vi.fn(async () => {});
+  const gpu: FunAsrCompute = {
+    start,
+    async status() { return { state: 'ready', baseUrl: base, slots: 1, bestEffort: true }; },
+    async release() { return 'released'; },
+  };
+  const submit = vi.spyOn(asr.v20190614.Client.prototype, 'CreateRecTask').mockResolvedValue({ Data: { TaskId: 42 }, RequestId: 'test' });
+  const poll = vi.spyOn(asr.v20190614.Client.prototype, 'DescribeTaskStatus');
+  cleanup.push(async () => { submit.mockRestore(); poll.mockRestore(); });
+  poll.mockResolvedValue({ Data: { Status: 2, AudioDuration: 1, Result: '花火。',
+    ResultDetail: [{ FinalSentence: '花火。', StartMs: 0, EndMs: 1000, SpeakerId: 0 }] }, RequestId: 'test' });
+  return { start, submit, poll, options: { gpuCompute: gpu, gpuCallbacks: true, maxComputePods: 1, tianlai: true } };
+}
+
 describe('chat media attachment transcription', () => {
-  it.each(['audio', 'video', 'video-without-audio'] as const)('prepares %s in chat and settles its reservation once', async format => {
-    const isVideo = format !== 'audio';
+  it.each(['audio', 'video', 'video-without-audio', 'audio-tianlai', 'video-tianlai'] as const)(
+    'prepares %s in chat and settles its reservation once', async format => {
+    const isVideo = format.startsWith('video');
     const noAudio = format === 'video-without-audio';
     const native = isVideo && !noAudio ? process.env.TEST_VIDEO_NATIVE_FIXTURE : undefined;
     const video = native ? await readFile(join(native,'input.mp4')) : Buffer.from('chat-video-fixture');
@@ -924,7 +942,8 @@ describe('chat media attachment transcription', () => {
     });
     cleanup.push(async () => { converter.mockRestore(); });
     const provider = await fakeFunAsr(true,false,wav);
-    const scenario = await setupWorkflow(provider,undefined,{video,taskCredits:1});
+    const tianlai = format.endsWith('-tianlai') ? mockTianlaiOverflow(provider.base) : undefined;
+    const scenario = await setupWorkflow(provider,undefined,{video,taskCredits:1,...tianlai?.options});
     const userId = await insertFixtureUser(root);
     const headers = fixtureScopeHeaders(await insertFixtureSession(root,userId));
     const post = (url: string,payload: object) => scenario.api.inject({
@@ -963,14 +982,21 @@ describe('chat media attachment transcription', () => {
         WHERE t.id=$1`,[taskId])).rows).toEqual([{status:'released'}]);
       return;
     }
-    expect(await provider.deliver()).toBe(204);
-    expect(provider.calls.submitted).toBe(1);
+    if (tianlai) {
+      expect(tianlai.submit).toHaveBeenCalledOnce();
+      expect(tianlai.submit).toHaveBeenCalledWith(expect.objectContaining({Data: wav.toString('base64')}));
+      expect(tianlai.start).not.toHaveBeenCalled();
+      expect(provider.calls.submitted).toBe(0);
+    } else {
+      expect(await provider.deliver()).toBe(204);
+      expect(provider.calls.submitted).toBe(1);
+    }
     expect(converter).toHaveBeenCalledTimes(isVideo?1:0);
     const committed=await post(url+'/refs',{action:'commit',threadId:prepare.threadId,messageId:prepare.messageId,attachments:[{resourceId}]});
     expect(committed.statusCode,committed.body).toBe(200);
     const result=await post(url+'/read',prepare);
     expect(result.statusCode,result.body).toBe(200);
-    expect(result.json().data.text).toBe(provider.originalText);
+    expect(result.json().data.text).toBe(tianlai ? '花火。' : provider.originalText);
     expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[userId])).rowCount).toBe(0);
     expect((await root.query(`SELECT transcript,asset_applied FROM funasr_jobs WHERE task_id=$1`,[taskId])).rows)
       .toEqual([{transcript:null,asset_applied:false}]);
@@ -986,7 +1012,7 @@ describe('chat media attachment transcription', () => {
 });
 
 describe('Douyin share link to transcript', () => {
-  it('resumes the original import after a Worker restart and a replayed callback, creating one link asset', async () => {
+  it.each(['callback', 'tianlai', 'rejected', 'oversized'] as const)('imports a video once across Worker restart (%s)', async mode => {
     const share = 'https://v.douyin.com/fixture/';
     const videoId = '7712345678901234567';
     const direct = 'https://fixture.example/video.mp4?signature=short-lived';
@@ -1005,9 +1031,10 @@ describe('Douyin share link to transcript', () => {
       return fetchHttp(input, init);
     });
     cleanup.push(async () => { providerHttp.mockRestore(); });
-    const fixture = process.env.TEST_VIDEO_NATIVE_FIXTURE;
+    const fixture = mode === 'callback' ? process.env.TEST_VIDEO_NATIVE_FIXTURE : undefined;
     const video = fixture ? await readFile(join(fixture, 'input.mp4')) : Buffer.from('link-video-fixture');
-    const wav = fixture ? await readFile(join(fixture, 'output.wav')) : Buffer.alloc(76, 0x51);
+    const wav = fixture ? await readFile(join(fixture, 'output.wav'))
+      : Buffer.alloc(mode === 'oversized' ? tianlaiMaxBytes + 1 : 32_044, 0x51);
     const download = vi.spyOn(mediaDownload, 'downloadVideo').mockImplementation(async (source, path) => {
       if (source === page) throw new Error('VIDEO_DOWNLOAD_NOT_MEDIA');
       expect(source).toBe(direct);
@@ -1021,7 +1048,11 @@ describe('Douyin share link to transcript', () => {
     });
     cleanup.push(async () => { convert.mockRestore(); });
     const provider = await fakeFunAsr(false, false, wav);
-    const env = await setupWorkflow(provider, undefined, { linkMedia: true });
+    const tianlai = mode === 'callback' ? undefined : mockTianlaiOverflow(provider.base);
+    if (mode === 'rejected') {
+      tianlai!.submit.mockRejectedValue(Object.assign(new Error('rejected'), { code: 'RequestLimitExceeded' }));
+    }
+    const env = await setupWorkflow(provider, undefined, { linkMedia: true, ...tianlai?.options });
     const user = await insertFixtureUser(root), sessionId = randomUUID();
     const headers = fixtureScopeHeaders(await insertFixtureSession(root, user, sessionId));
     const key = randomUUID(), path = '/api/v1/link-extractions';
@@ -1057,16 +1088,20 @@ describe('Douyin share link to transcript', () => {
     await vi.waitFor(async () => {
       await env.dispatchIfDue(child);
       provider.verify();
+      if (mode === 'tianlai') expect(tianlai!.submit).toHaveBeenCalledOnce();
+      else expect(provider.calls.submitted).toBe(1);
       expect(await env.state(child)).toBe('waiting_external');
-    }, { timeout: 6000, interval: 25 });
+    }, { timeout: 12000, interval: 25 });
     await env.restartWorker();
-    expect(await provider.deliver()).toBe(204);
-    expect(await provider.deliver()).toBe(204);
+    if (mode !== 'tianlai') {
+      expect(await provider.deliver()).toBe(204);
+      expect(await provider.deliver()).toBe(204);
+    }
     await vi.waitFor(async () => {
       await env.dispatchIfDue(child);
       await env.dispatchIfDue(taskId);
       expect(await status()).toMatchObject({ state: 'succeeded', taskId, result: { platform: 'douyin',
-        title: '视频分享', contentType: 'video', markdown: provider.originalText, outline: { taskId: expect.any(String) } } });
+        title: '视频分享', contentType: 'video', markdown: mode === 'tianlai' ? '花火。' : provider.originalText, outline: { taskId: expect.any(String) } } });
     }, { timeout: 10000 });
     expect((await submit()).json().data).toEqual({ taskId });
     expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'home_upload' }]);
@@ -1074,7 +1109,18 @@ describe('Douyin share link to transcript', () => {
     const saved = await root.query('SELECT nodes FROM link_media_imports WHERE link_task_id=$1', [taskId]);
     expect(saved.rows[0].nodes).toEqual([{ kind: 'media', format: 'video', id: videoId }]);
     expect(convert).toHaveBeenCalledTimes(1);
-    expect(provider.calls.submitted).toBe(1);
+    expect(provider.calls.submitted).toBe(mode === 'tianlai' ? 0 : 1);
+    if (tianlai) {
+      expect(tianlai.submit).toHaveBeenCalledTimes(mode === 'oversized' ? 0 : 1);
+      if (mode === 'tianlai') {
+        expect(tianlai.submit).toHaveBeenCalledWith(expect.objectContaining({ Data: wav.toString('base64') }));
+        expect(tianlai.start).not.toHaveBeenCalled();
+      }
+      const log = await root.query('SELECT compute_provider,tianlai_error_code,upload_attempts FROM asr_transcription_logs WHERE task_id=$1', [child]);
+      const errors = { tianlai: null, rejected: 'RequestLimitExceeded', oversized: 'TIANLAI_UNSUPPORTED_SIZE', callback: null };
+      expect(log.rows).toEqual([{ compute_provider: mode === 'tianlai' ? 'tianlai' : 'acs',
+        tianlai_error_code: errors[mode], upload_attempts: mode === 'rejected' ? 2 : 1 }]);
+    }
   }, 40_000);
 });
 
@@ -1309,15 +1355,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     ['denied', 'AuthFailure.UnauthorizedOperation'],
   ])('routes assets to Tianlai and settles once (%s)', async (mode, expectedCode) => {
     const provider = await fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0');
-    const start = vi.fn(async () => {});
-    const gpu: FunAsrCompute = {
-      start,
-      async status() { return { state: 'ready', baseUrl: provider.base, slots: 1, bestEffort: true }; },
-      async release() { return 'released'; },
-    };
-    const submit = vi.spyOn(asr.v20190614.Client.prototype, 'CreateRecTask').mockResolvedValue({ Data: { TaskId: 42 }, RequestId: 'test' });
-    const poll = vi.spyOn(asr.v20190614.Client.prototype, 'DescribeTaskStatus');
-    cleanup.push(async () => { submit.mockRestore(); poll.mockRestore(); });
+    const { start, submit, poll, options } = mockTianlaiOverflow(provider.base);
     if (mode === 'uncertain') submit.mockRejectedValue(new Error('unknown response'));
     if (mode === 'limited') submit.mockRejectedValue(Object.assign(new Error('private request data'), { code: 'RequestLimitExceeded' }));
     poll.mockResolvedValueOnce({ Data: { Status: 1 }, RequestId: 'test' }).mockResolvedValue({
@@ -1327,7 +1365,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
           { FinalSentence: '收到。', StartMs: 5000, EndMs: 11000, SpeakerId: 1 },
         ] }, RequestId: 'test',
     });
-    const scenario = await startWorkflow(provider, undefined, { gpuCompute: gpu, gpuCallbacks: true, maxComputePods: 1, tianlai: true });
+    const scenario = await startWorkflow(provider, undefined, options);
     // Ordinary uploads may not have a duration. Their source bytes are still available.
     await vi.waitFor(async () => {
       await scenario.dispatchIfDue();

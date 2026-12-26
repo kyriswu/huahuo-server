@@ -19,7 +19,7 @@
 ## 当前处理服务
 
 - 文档解析使用基于 Docling 的纯 CPU 服务 `huahuo-doc-parse`。启用 ACK 模式时，新任务绑定文档 CPU 池，后台展示 Worker 上报的池和任务状态。现有 CPU ECS 节点仍可供尚未切换的环境使用。 [解析服务源码](https://github.com/kyriswu/huahuo-doc-parse/blob/main/README.md) · [按任务申请和回收](document-parser-machine.md#ack-cpu-按任务申请和回收)
-- ASR 优先复用热 GPU。槽位忙时，预计能按时完成的任务继续排队。启用天籁后，若新开 GPU 来不及或成本更高，符合条件的录音由天籁兜底。应急选择「仅用 ACK CPU」时，新任务直接进入 ACK CPU 节点池。 [转写算力手册](funasr-compute.md)
+- ASR 优先复用热 GPU。槽位忙时，预计能按时完成的任务继续排队。启用天籁后，若新开 GPU 来不及或成本更高，符合条件的用户转写任务由天籁兜底。应急选择「仅用 ACK CPU」时，新任务直接进入 ACK CPU 节点池。 [转写算力手册](funasr-compute.md)
 
 每个 HTTP 业务请求/Worker 执行读取一版 DB 配置，通过 AsyncLocalStorage 隔离；执行中不随后台保存而改变。TXT、Markdown、CSV、PDF、Office 等源文件统一由外部服务读取 OSS 链接并解析；Server 不下载或转发源文件。CPU/GPU 参数不会自动互转。各文档节点分别保存 `documentApi`，无需共用 CPU/GPU 提取 JSON。现有 LLM/Dify 标签适配器仍未接入，选择它们不会凭空产生能力；生产拒绝 deterministic。
 

@@ -15,7 +15,7 @@ Server 沿用签名回调和补查交付。转写任务结案时在同一 Postgr
 
 ## 天籁回退原因
 
-在「用量与日志 → 语音转写 → 详情」查看。Admin 接口 `GET /admin/api/v1/asr/transcription-logs?taskId=<任务 ID>` 返回两个独立字段。 `errorCode` 记录最终任务错误，`tianlaiErrorCode` 记录转回算力池时的原因。GPU 接手成功时，前者为空，后者保留。历史记录和未发生回退的任务没有回退码。
+在「用量与日志 → 语音转写 → 详情」查看。Admin 接口 `GET /admin/api/v1/asr/transcription-logs?taskId=<任务 ID>` 返回两个独立字段。 `errorCode` 记录最终任务错误，`tianlaiErrorCode` 记录跳过天籁或转回算力池的原因。GPU 接手成功时，前者为空，后者保留。启用天籁后，超限或格式不支持的音频在排队时记录原因，直接等待算力池处理。
 
 | 情况 | 记录内容 |
 | --- | --- |

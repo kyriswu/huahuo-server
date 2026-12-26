@@ -7,6 +7,13 @@ import { parseTranscript, type FunAsrEvent } from './client.js';
 export const tianlaiUrl = 'https://asr.tencentcloudapi.com';
 export const tianlaiMaxBytes = 5_000_000;
 export const tianlaiTimeoutMs = 60_000;
+
+export function tianlaiInputError(bytes: number, fileName: string) {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > tianlaiMaxBytes) return 'TIANLAI_UNSUPPORTED_SIZE';
+  if (!/\.(wav|mp3|m4a|aac|amr|ogg|opus|flac)$/iu.test(fileName)) return 'TIANLAI_UNSUPPORTED_FORMAT';
+  return null;
+}
+
 export class TianlaiError extends Error {
   constructor(readonly code: string) { super(code); }
 }

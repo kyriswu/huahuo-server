@@ -41,7 +41,7 @@ describe('ACS pool decisions', () => {
   it('compares the entire unassigned batch with one measured A10 startup, including idle time', () => {
     const a10 = { ...card('A10'), qos: 'best-effort' as const };
     const pool = inventory(a10);
-    const assets = (count: number, seconds: number) => jobs(count, seconds).map(job => ({ ...job, fresh_asset: true }));
+    const assets = (count: number, seconds: number) => jobs(count, seconds).map(job => ({ ...job, tianlai_eligible: true }));
     expect(tianlaiFallbacks(assets(1, 600), [], now, 30_000, pool).size).toBe(0);
     expect(tianlaiFallbacks(assets(1, 600), [], now, 60_000, pool).size).toBe(1);
     expect(tianlaiFallbacks(assets(3, 240), [], now, 30_000, pool).size).toBe(0);
@@ -121,7 +121,7 @@ describe('ACS pool decisions', () => {
   it.each(['ready', 'busy', 'starting'])('uses Tianlai only for unassigned jobs when the GPU is %s', async state => {
     const assigned: string[] = [];
     const url = 'http://funasr.test';
-    const job = { task_id: 'asset', gpu_audio_seconds: 180, fresh_asset: true, gpu_recovered_at: null,
+    const job = { task_id: 'asset', gpu_audio_seconds: 180, tianlai_eligible: true, gpu_recovered_at: null,
       created_at: new Date(), gpu_enqueued_at: new Date() };
     const connect = async () => ({
       async query(statement: string | { text: string }, values?: string[]) {
