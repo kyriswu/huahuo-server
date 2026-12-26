@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { downloadVideo } from '../../src/modules/tasks/video-download.js';
+import { downloadVideo, openPublicDownload } from '../../src/modules/tasks/video-download.js';
 import { stageExternalDocument } from '../../src/modules/ingestion/external-document.js';
 import type { AppConfig } from '../../src/config/config.js';
 
@@ -18,6 +18,7 @@ describe('video download', () => {
   let directory: string;
   beforeEach(async () => {
     vi.resetAllMocks();
+    vi.stubEnv('WORKER_DOWNLOAD_HTTPS_PROXY', '');
     for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'ALL_PROXY', 'all_proxy']) vi.stubEnv(key, '');
     directory = await mkdtemp(join(tmpdir(), 'video-download-'));
     vi.mocked(lookup).mockResolvedValue([{ address: '8.8.8.8', family: 4 }] as never);
@@ -141,7 +142,70 @@ describe('video download', () => {
     expect(await readFile(target, 'utf8')).toBe('video');
   });
 
+  function selectedProxies() {
+    return vi.mocked(request).mock.calls.map(call => {
+      const options = call[1] as unknown as { agent: { options: { proxyEnv: { HTTPS_PROXY: string } } } };
+      return options.agent.options.proxyEnv.HTTPS_PROXY;
+    });
+  }
+
+  it('prefers the download pool and does not retry a CDN refusal through another exit', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://shared:3128');
+    vi.stubEnv('WORKER_DOWNLOAD_HTTPS_PROXY', 'http://download:3128');
+    respond(403, {}, '');
+    await expect(downloadVideo('https://public.example/video', join(directory, 'refusal'), new AbortController().signal))
+      .rejects.toThrow('VIDEO_DOWNLOAD_FORBIDDEN');
+    expect(selectedProxies()).toEqual(['http://download:3128']);
+  });
+
+  it('falls back before headers and tries the preferred pool again on the next download', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://shared:3128');
+    vi.stubEnv('WORKER_DOWNLOAD_HTTPS_PROXY', 'http://download:3128');
+    vi.mocked(request).mockImplementationOnce((() => {
+      const req = new EventEmitter();
+      return Object.assign(req, { end: () => queueMicrotask(() => req.emit('error', new Error('ECONNREFUSED'))) });
+    }) as never);
+    respond(200, {}, 'first');
+    respond(200, {}, 'second');
+    for (const file of ['first', 'second']) {
+      const path = join(directory, file);
+      await downloadVideo('https://public.example/video', path, new AbortController().signal);
+      expect(await readFile(path, 'utf8')).toBe(file);
+    }
+    expect(selectedProxies()).toEqual(['http://download:3128', 'http://shared:3128', 'http://download:3128']);
+  });
+
+  it.each([false, true])('limits connection time but allows slow headers after TLS (connected=%s)', async connected => {
+    vi.stubEnv('HTTPS_PROXY', 'http://shared:3128');
+    vi.stubEnv('WORKER_DOWNLOAD_HTTPS_PROXY', 'http://download:3128');
+    vi.useFakeTimers();
+    try {
+      vi.mocked(request).mockImplementationOnce(((_url: URL, _options: unknown, resolve: (response: unknown) => void) => {
+        const req = new EventEmitter();
+        return Object.assign(req, {
+          destroy: (err: Error) => req.emit('error', err),
+          end() {
+            const socket = new EventEmitter();
+            req.emit('socket', socket);
+            if (connected) {
+              socket.emit('secureConnect');
+              setTimeout(() => resolve(Object.assign(Readable.from([]), { statusCode: 200, headers: {} })), 3500);
+            }
+          },
+        });
+      }) as never);
+      if (!connected) respond(200, {}, 'shared');
+      const result = openPublicDownload('https://public.example/video', new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(3600);
+      (await result).destroy();
+      expect(selectedProxies()).toEqual(connected ? ['http://download:3128'] : ['http://download:3128', 'http://shared:3128']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('respects NO_PROXY for the original hostname', async () => {
+    vi.stubEnv('WORKER_DOWNLOAD_HTTPS_PROXY', 'http://download:3128');
     vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128');
     vi.stubEnv('NO_PROXY', '.example');
     respond(200, { 'content-length': '5' }, 'video');
