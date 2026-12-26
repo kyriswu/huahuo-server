@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readEvidence } from '../../../src/modules/diagnostics/search.js';
 import { parseLogArchive } from '../../../src/modules/diagnostics/archive.js';
 
@@ -72,6 +72,19 @@ it('passes only scoped, redacted events with local trace aliases to the evidence
     return '计算结果';
   }, signal);
   expect(result).toContain('日志有缺失');
+  const chart = vi.fn();
+  const logs = [100, 140, 180].map((durationMs, i) => JSON.stringify({
+    ...row, durationMs, errorCode: i === 0 ? 'UPLOAD_TIMEOUT' : 'UPLOAD_ERROR',
+  }));
+  const sample = await parseLogArchive(Buffer.from([header, ...logs].join('\n')), undefined, signal);
+  await analyzeEvidence(args, { summary: sample }, business, async ({ rows }) =>
+    JSON.stringify({ metrics: { arbitrary: 999 }, evidence: rows.slice(0, 2) }), signal, chart);
+  expect(chart).toHaveBeenCalledWith(expect.objectContaining({
+    title: '事件耗时', points: [{ label: '分段 1 第 2 行', value: 100 }, { label: '分段 1 第 3 行', value: 140 }],
+  }));
+  expect(chart).toHaveBeenCalledWith(expect.objectContaining({
+    title: '错误码分布', points: [{ label: 'UPLOAD_ERROR', value: 2 }, { label: 'UPLOAD_TIMEOUT', value: 1 }],
+  }));
   expect(await analyzeEvidence({ ...args, dataset: 'tasks' }, { summary }, business, async () => {
     throw new Error('unexpected query');
   }, signal)).toContain('没有已核对的登记账号');

@@ -17,7 +17,16 @@ describe('read-only runtime investigation', () => {
       ] : [];
       return Response.json({ status: 'success', data: { resultType: 'matrix', result } });
     });
-    const result = await new RuntimeDiagnostics(test, cluster, fetcher).inspect({ topic: 'queues', minutes: 20 }, signal);
+    const chart = vi.fn();
+    const result = await new RuntimeDiagnostics(test, cluster, fetcher).inspect({ topic: 'queues', minutes: 20 }, signal, chart);
+    expect(chart).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'line', points: [
+        { label: new Date((now - 600) * 1000).toISOString(), value: 0 },
+        { label: new Date((now - 300) * 1000).toISOString(), value: 12 },
+        { label: new Date(now * 1000).toISOString(), value: 3 },
+      ],
+    }));
+    expect(JSON.stringify(chart.mock.calls)).not.toContain('sensitive');
     expect(result).toContain('queue=documents');
     expect(result).toContain('起点 0，峰值 12');
     expect(result).toContain('最后 3');
@@ -40,11 +49,20 @@ describe('read-only runtime investigation', () => {
       } });
       const metric = query?.includes('kubernetes-events') ? { namespace: 'ns-applications', reason: 'Unhealthy', type: 'Warning' } :
         { service: 'huahuo-server', dimension: 'DEPENDENCY_TIMEOUT', msg: 'private record' };
-      return Response.json({ status: 'success', data: { resultType: 'vector', result: [{ metric, value: [now, '19'] }] } });
+      const result = [{ metric, value: [now, '19'] }];
+      if (metric.dimension) result.push({ metric: { ...metric, dimension: 'UPSTREAM_ERROR' }, value: [now, '5'] });
+      return Response.json({ status: 'success', data: { resultType: 'vector', result } });
     });
     const runtime = new RuntimeDiagnostics(test, cluster, fetcher);
     const args = { topic: 'logs', term: 'timeout', groupBy: 'errorCode', minutes: 25 } as const;
-    const result = await runtime.inspect(args, signal);
+    const chart = vi.fn();
+    const result = await runtime.inspect(args, signal, chart);
+    expect(chart).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'bar', points: [
+        { label: 'DEPENDENCY_TIMEOUT · huahuo-server', value: 19 },
+        { label: 'UPSTREAM_ERROR · huahuo-server', value: 5 },
+      ],
+    }));
     expect(result).toContain('dimension=DEPENDENCY_TIMEOUT 共 19 条');
     expect(result).not.toContain('private record');
     const events = await runtime.inspect({ topic: 'events' }, signal);
