@@ -1,76 +1,198 @@
-import { TextIngestionJobs } from '../text-ingestion/jobs.js';
-import { Queue, Worker } from 'bullmq';
+import { DelayedError, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
+import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
-import { queues, type QueueName } from './model.js';
-import type { Delivery, TaskPublisher } from './scheduler.js';
-import { TaskEngine } from './engine.js';
-import { StorageJobs } from '../storage/jobs.js';
-import { storageFor } from '../storage/port.js';
-import { BillingService } from '../billing/service.js';
-import { tagExtractorFor } from '../assets/tag-extractor.js';
-import { RagIngestionJobs, type RagJobError } from '../rag/jobs.js';
-import { NoteIndexJobs } from '../ingestion/jobs.js';
-import {RuntimeSettings} from '../runtime-settings/service.js';
-import {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
-import type { TaskMetrics } from '../../plugins/metrics.js';
-export const concurrency:Record<QueueName,number>={content:2,ai:1,commercial:1,maintenance:1};
-export class QueuePublisher implements TaskPublisher {
- readonly connection:Redis;readonly queues:Map<QueueName,Queue>;
- constructor(config:AppConfig){
-  this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:1,enableOfflineQueue:false,connectTimeout:1500,commandTimeout:2000});
-  this.connection.on('error',()=>undefined);
-  this.queues=new Map(queues.map(name=>{const q=new Queue(name,{connection:this.connection,prefix:config.queuePrefix});q.on('error',()=>undefined);return [name,q];}));
- }
- async publish(d:Delivery){await this.queues.get(d.queue)!.add('execute',{taskId:d.task_id},{jobId:d.id,attempts:1,removeOnComplete:{age:3600,count:1000},removeOnFail:{age:86400,count:1000}});}
- async close(){await Promise.all([...this.queues.values()].map(q=>q.close()));this.connection.disconnect();}
+import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
+import type { QueueName } from './model.js';
+import { defaultTaskConcurrency, isWorldQueue, worldAsrQueue, worldQueues, type WorldQueue } from './task-policy.js';
+import type { TaskEngine } from './engine.js';
+import type { Attempt } from './execution.js';
+import { RuntimeSettings, currentRuntimeConfig } from '../runtime-settings/service.js';
+import { observeTaskMetrics, withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
+import { taskLogFields, withTaskTrace } from './observability.js';
+
+interface DedicatedConsumer {
+ healthy(): boolean;
+ updateConcurrency?(concurrency:number):void;
+ stop(): void;
+ close(): Promise<void>;
 }
+export interface TaskWorkerOptions {
+ metrics?: TaskMetrics;
+ logger?: FastifyBaseLogger;
+ queueJobs?: Readonly<Record<string,{ run(job:Job):Promise<unknown>; delayOnDrain?:boolean }>>;
+ beforeExecute?(attempt:Attempt):Promise<void>;
+ startDedicated?(execute:(attempt:Attempt)=>Promise<void>,concurrency?:number):DedicatedConsumer;
+ onConfiguration?():void;
+ collect?(signal:AbortSignal):Promise<void>;
+ cleanup?: { run():Promise<void>; stop():void };
+ close?():Promise<void>;
+}
+export const concurrency:Record<QueueName,number>={...defaultTaskConcurrency};
 export class TaskWorkers {
+ private dedicated?:DedicatedConsumer;
  private refreshTimer?:NodeJS.Timeout;private refresh?:Promise<void>;
+ private cleanupTimer?:NodeJS.Timeout;private cleanup?:Promise<void>;private cleanupActive=false;
+ private computeCollectionTimer?:NodeJS.Timeout;private computeCollection?:Promise<void>;
+ private computeCollectionAbort?:AbortController;private computeCollectionActive=false;
  private draining?:Promise<void>;private closing?:Promise<void>;private active=0;
- private readonly nodeJobs:ProcessingNodeJobs;
- readonly connection:Redis;readonly workers:Worker[];private stopping=false;private readonly rag: RagIngestionJobs;private readonly noteIndex:NoteIndexJobs;private readonly textIngestion:TextIngestionJobs;
- constructor(pool:pg.Pool,config:AppConfig,metrics?:TaskMetrics){
-  this.nodeJobs=new ProcessingNodeJobs(pool,config);
+ readonly connection:Redis;readonly workers:Worker[];private stopping=false;
+ constructor(pool:pg.Pool,config:AppConfig,engine:TaskEngine,private readonly options:TaskWorkerOptions={}){
+  const {metrics,logger}=options;
+  const settings=new RuntimeSettings(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
-  this.connection.on('error',()=>undefined);this.rag=new RagIngestionJobs(pool,config,storageFor(config));this.noteIndex=new NoteIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
-  this.workers=config.workerQueues.map(name=>{
-   const w=new Worker(name,async job=>{
+  this.connection.on('error',()=>undefined);
+  const runAttempt = (a:Attempt) => {
+    return withTaskTrace(a,async()=>{
+    const startedAt = performance.now();
+    const log=logger;log?.info({event:'task.step.started',...taskLogFields(a)},'Task step started');
+    let lost=false;let heartbeatRunning=false;const controller=new AbortController();a.signal=controller.signal;
+    const loseLease=()=>{lost=true;clearInterval(timer);controller.abort();};
+    const timer=setInterval(()=>{
+     if(lost||heartbeatRunning)return;
+     heartbeatRunning=true;
+     void engine.heartbeat(a).then(ok=>{if(!ok)loseLease();}).catch(loseLease).finally(()=>{heartbeatRunning=false;});
+    },Math.max(250,config.taskLeaseMs/3));
+    try{
+     if(options.beforeExecute)await options.beforeExecute(a);
+     if(!lost){await engine.execute(a);log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':a.stepOutcome??'stale'},'Task step returned');}
+     else log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':'stale'},'Task step lease lost');
+    }catch(error){
+     const failure=error as {code?:unknown;retryable?:boolean;retryAfterMs?:number}|null|undefined;
+     const errorCode=typeof failure?.code==='string'?failure.code:'TASK_EXECUTION_FAILED';
+     let outcome='unrecorded';
+     try{await engine.fail(a,errorCode,failure?.retryable!==false,failure?.retryAfterMs);outcome=a.stepOutcome??'stale';}
+     finally{log?.error({event:'task.step.error',...taskLogFields(a),err:error,errorCode,'step.outcome':outcome},'Task step error');}
+    }
+    finally{
+     clearInterval(timer);
+     observeTaskMetrics(metrics, m => m.recordTaskStage?.(a.task.queue==='transcription' && !a.task.user_id ? worldAsrQueue : a.task.queue, 'execution', (performance.now() - startedAt) / 1000));
+    }
+    });
+  };
+  const runDedicated=async (attempt:Attempt)=>{
+   this.active++;
+   try { await withApplicationMetrics(metrics,()=>settings.run(()=>runAttempt(attempt))); }
+   finally { this.active--; }
+  };
+  const names:(QueueName|WorldQueue|typeof worldAsrQueue)[]=[...config.workerQueues];
+  if(config.funAsr?.role==='worker' && config.workerQueues.includes('transcription')) names.push(worldAsrQueue);
+  if(config.worldRemote && config.workerQueues.includes('maintenance')) {
+   names.push(...worldQueues.filter(q=>options.queueJobs?.[q+':world.process']));
+  }
+  this.workers=names.map(name=>{
+   const w=new Worker(name,async (job,token)=>{
+    const queueJob=options.queueJobs?.[name+':'+job.name];
     // A delivery already fetched during pause remains recoverable from the PG outbox.
-    if(this.stopping)return;
+    if(this.stopping){
+     if(queueJob?.delayOnDrain){await job.moveToDelayed(Date.now()+1000,token);throw new DelayedError();}
+     return;
+    }
     this.active++;
-    try{return await settings.run(async()=>{
-    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config)),tagExtractorFor(config.tagExtractorProvider),this.rag,this.noteIndex,this.textIngestion,this.nodeJobs,metrics);
+    observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, 1));
+    try{
+    if(queueJob)return await queueJob.run(job);
+    if(isWorldQueue(name))return;
+    return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
-    const a=await engine.claim(job.data.taskId,config.instanceId);if(!a)return;
-    let lost=false;let heartbeatRunning=false;const controller=new AbortController();a.signal=controller.signal;
-    const timer=setInterval(()=>{if(heartbeatRunning)return;heartbeatRunning=true;void engine.heartbeat(a).then(ok=>{if(!ok){lost=true;controller.abort();}}).catch(()=>{lost=true;controller.abort();}).finally(()=>{heartbeatRunning=false;});},Math.max(250,config.taskLeaseMs/3));
-    try{
-     // Explicit test-only processing barrier for kill/SIGTERM acceptance; never enabled in production.
-     if(config.testTaskDelayMs&&a.task.kind==='demo.digest')await new Promise(r=>setTimeout(r,config.testTaskDelayMs));
-     if(!lost)await engine.execute(a);
-    }catch(error){const ragError=error as Partial<RagJobError>;await engine.fail(a,typeof ragError.code==='string'?ragError.code:'TASK_EXECUTION_FAILED',ragError.retryable!==false);}
-    finally{clearInterval(timer);}
-   });}finally{this.active--;}
-   },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
+    const background=name===worldAsrQueue;
+    const attempt=await engine.claim(job.data.taskId,config.instanceId,background?'transcription':name,background);
+    if(attempt){
+     // Re-armed Redis jobs retain their original timestamp.
+     const processedOn = job.processedOn;
+     if (job.attemptsStarted === 1 && processedOn != null) {
+      observeTaskMetrics(metrics, m => m.recordTaskStage?.(name, 'redis_wait', (processedOn - job.timestamp) / 1000));
+     }
+     return runAttempt(attempt);
+    }
+   }));}finally{
+    this.active--;
+    observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, -1));
+   }
+   },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:isWorldQueue(name)||name===worldAsrQueue?1:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
    w.on('error',()=>undefined);return w;
   });
-  const refresh=async()=>{try{await settings.run(async()=>{for(const w of this.workers){w.concurrency=config.taskPolicy.concurrency[w.name as QueueName];if(!w.isRunning()&&!this.stopping)void w.run().catch(()=>undefined);}});}catch{/* Keep last validated limits; task execution still requires a current DB snapshot. */}finally{if(!this.stopping){this.refreshTimer=setTimeout(()=>{this.refresh=refresh();},5000);this.refreshTimer.unref();}}};
+  const refresh = async () => {
+   try {
+    const voiceprintConcurrency=await settings.run(async () => {
+     options.onConfiguration?.();
+     for (const w of this.workers) {
+      if (!isWorldQueue(w.name) && w.name!==worldAsrQueue) w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
+      observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(w.name, w.concurrency));
+      if (!w.isRunning() && !this.stopping) void w.run().catch(() => undefined);
+     }
+     return currentRuntimeConfig()?.voiceprint?.dispatchConcurrency;
+    });
+    if(!this.stopping&&options.startDedicated){
+     this.dedicated??=options.startDedicated(runDedicated,voiceprintConcurrency);
+     if(voiceprintConcurrency!==undefined)this.dedicated.updateConcurrency?.(voiceprintConcurrency);
+    }
+   } catch { /* Keep last validated limits; task execution still requires a current DB snapshot. */ }
+   finally {
+    if (!this.stopping) {
+     this.refreshTimer = setTimeout(() => { this.refresh = refresh(); }, 5000);
+     this.refreshTimer.unref();
+    }
+   }
+  };
   this.refresh=refresh();
+  if(options.collect)this.startComputeCollection(options.collect);
+  if(options.cleanup){
+   const maintenance=options.cleanup;
+   const cleanup=async()=>{
+    if(this.stopping)return;
+    this.cleanupActive=true;
+    try{await maintenance.run();}
+    catch{logger?.warn({code:'UPLOAD_CLEANUP_UNAVAILABLE'},'Temporary upload cleanup unavailable');}
+    finally{this.cleanupActive=false;if(!this.stopping){this.cleanupTimer=setTimeout(()=>{this.cleanup=cleanup();},60_000);this.cleanupTimer.unref();}}
+   };
+   this.cleanupTimer=setTimeout(()=>{this.cleanup=cleanup();},5000);this.cleanupTimer.unref();
+  }
  }
- healthy(){return !this.stopping&&this.workers.every(w=>w.isRunning());}
- activeJobs(){return this.active;}
+ private startComputeCollection(collect: (signal: AbortSignal) => Promise<void>) {
+  const controller = new AbortController();
+  this.computeCollectionAbort = controller;
+  const run = async () => {
+   if (controller.signal.aborted) return;
+   this.computeCollectionActive = true;
+   try { await collect(controller.signal); }
+   catch {
+    if (!controller.signal.aborted) this.options.logger?.warn({ code: 'COMPUTE_RECONCILIATION_DEFERRED' }, 'Compute reconciliation deferred');
+   } finally {
+    this.computeCollectionActive = false;
+    if (!controller.signal.aborted) schedule();
+   }
+  };
+  const schedule = () => {
+   this.computeCollectionTimer = setTimeout(() => { this.computeCollection = run(); }, COMPUTE_READINESS_POLL_MS);
+   this.computeCollectionTimer.unref();
+  };
+  schedule();
+ }
+ healthy(){return !this.stopping&&(!this.options.startDedicated||this.dedicated?.healthy()===true)&&this.workers.every(w=>w.isRunning());}
+ activeJobs(){return this.active+Number(this.cleanupActive)+Number(this.computeCollectionActive);}
  drain(){
   if(this.draining)return this.draining;
   this.stopping=true;if(this.refreshTimer)clearTimeout(this.refreshTimer);
+  if(this.cleanupTimer)clearTimeout(this.cleanupTimer);this.options.cleanup?.stop();
+  if (this.computeCollectionTimer) clearTimeout(this.computeCollectionTimer);
+  this.computeCollectionAbort?.abort();
+  this.dedicated?.stop();
   // Local pause stops fetching immediately, while preserving active job lock/lease renewal.
   this.draining=Promise.all(this.workers.map(w=>w.pause(true))).then(()=>undefined);
   return this.draining;
  }
  close(){
-  this.closing??=(async()=>{await this.drain();await this.refresh;await Promise.all(this.workers.map(w=>w.close()));await this.rag.close();await this.textIngestion.close();await this.nodeJobs.close();this.connection.disconnect();})();
+  this.closing??=(async()=>{
+   try{
+    await this.drain();
+    await Promise.all([this.refresh,this.cleanup,this.computeCollection]);
+    await Promise.all([...this.workers.map(w=>w.close()),this.dedicated?.close()]);
+    await this.options.close?.();
+   }finally{this.connection.disconnect();}
+  })();
   return this.closing;
  }
 }

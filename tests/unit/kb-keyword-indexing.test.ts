@@ -17,4 +17,22 @@ describe('standalone model-free keyword indexing',()=>{
  it('rejects fake vectors, over-limit text, and duplicate point IDs before writing',async()=>{
   const index=mockKnowledgeIndex().keyword;for(const input of [[{...records[0]!,embedding:[1]}],[{...records[0]!,content:'x'.repeat(2001)}],[records[0]!,records[0]!]])await expect(indexKeywordChunks(input as readonly KeywordPoint[],index,{maxContentChars:2000})).rejects.toThrow();expect(index.points.size).toBe(0);
  });
+ it('stops queued keyword batches when the owner cancels an unresolved write',async()=>{
+  const controller=new AbortController(), reason=new Error('source lock lost');
+  let notifyStarted!:(signal:AbortSignal|undefined)=>void, finishWrite!:()=>void;
+  const started=new Promise<AbortSignal|undefined>(resolve=>{notifyStarted=resolve;});
+  const write=new Promise<void>(resolve=>{finishWrite=resolve;});
+  const upsert=vi.fn<KeywordIndex['upsert']>(async(_rows,options)=>{
+   notifyStarted(options?.signal);
+   return write;
+  });
+  const result=indexKeywordChunks(records,{upsert},{batchSize:1,concurrency:1,signal:controller.signal});
+  const signal=await started;
+  controller.abort(reason);
+  try{
+   await expect(result).rejects.toBe(reason);
+   expect(signal?.aborted).toBe(true);
+   expect(upsert).toHaveBeenCalledTimes(1);
+  }finally{finishWrite();}
+ });
 });

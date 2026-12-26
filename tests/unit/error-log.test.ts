@@ -28,6 +28,15 @@ describe('bounded redacted error diagnostics',()=>{
   const body=JSON.stringify(result);expect(body).toContain('[REDACTED]');
   for(const value of [secret,encodeURIComponent(secret),nodeToken,cfg.appTokenSecret!])expect(body).not.toContain(value);
  });
+ it('redacts each JevModel pool key even when diagnostics contain only one credential',()=>{
+  const cfg=config(),apiKeys=['fixture-jev-key-one','fixture-jev-key-two'];
+  cfg.jev={provider:'jevmodel',apiKeys,model:'jev-1.16.0',timeoutMs:10000};
+  const envKey='fixture-env-jev-key';
+  const serializer=createErrorSerializer(cfg,{JEVMODEL_API_KEYS:'fixture-env-other-key,'+envKey});
+  const body=JSON.stringify(serializer(new Error(apiKeys.join(' ')+' '+envKey)));
+  for(const key of [...apiKeys,envKey])expect(body).not.toContain(key);
+  expect(body).toContain('[REDACTED]');
+ });
  it('redacts connection credentials, signed URL values, auth headers and personal contact details',()=>{
   const message='connect postgresql://user:short@db.test/app failed\nfetch https://oss.test/file?OSSAccessKeyId=secret-id&Signature=secret-signature#private-fragment\nAuthorization: Bearer bearer-private-token\nCookie: session=private-cookie\npassword="quoted password"\napi_key=private-key\ncontact person@example.com +8613812345678';
   const body=JSON.stringify(createErrorSerializer(config(),{})(new Error(message)));
@@ -64,7 +73,7 @@ describe('bounded redacted error diagnostics',()=>{
  });
 });
 
-interface LogRow{level:number;service:string;instanceId:string;traceId:string;msg:string;errorCode?:string;method?:string;route?:string;statusCode?:number;err?:DiagnosticError;}
+interface LogRow{level:number;service:string;service_instance_id:string;traceId:string;msg:string;errorCode?:string;method?:string;route?:string;statusCode?:number;err?:DiagnosticError;}
 describe('error diagnostics through the real Fastify HTTP logger',()=>{
  it.each(['api-server','admin','worker','scheduler'] as const)('%s correlates one redacted 500 with its response and route template',async role=>{
   const cfg={...config(role),logLevel:'info'},lines:string[]=[];
@@ -83,7 +92,8 @@ describe('error diagnostics through the real Fastify HTTP logger',()=>{
    expect(body).not.toMatch(/TypeError|upstream data|ECONNREFUSED|stack|driver-password/);
    const errorRows=lines.join('').trim().split('\n').map(line=>JSON.parse(line) as LogRow).filter(row=>row.level===50);
    expect(errorRows).toHaveLength(1);const log=errorRows[0]!;
-   expect(log).toMatchObject({service:role,instanceId:cfg.instanceId,traceId,errorCode:'INTERNAL_ERROR',method:'GET',route:'/broken/:id',statusCode:500,err:{type:'TypeError',message:'failed to read upstream data',cause:{code:'ECONNREFUSED'}}});
+   expect(log).toMatchObject({service:cfg.metrics.service,role,env:'test',version:cfg.telemetry.version,service_instance_id:cfg.instanceId,traceId,errorCode:'INTERNAL_ERROR',method:'GET',route:'/broken/:id',statusCode:500,err:{type:'TypeError',message:'failed to read upstream data',cause:{code:'ECONNREFUSED'}}});
+   expect(log).not.toHaveProperty('instanceId');
    expect(log.err!.stack).toMatch(/error-log\.test\.ts:\d+:\d+/);
    expect(log.err!.cause!.stack).toContain('database failed');
    await (await fetch(base+'/dependency',{headers:{'x-trace-id':'dependency-trace-'+role}})).text();

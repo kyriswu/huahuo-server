@@ -7,7 +7,12 @@ import { DomainError } from './domain-error.js';
  * and encrypted response commit together, so failures can safely retry.
  * Expired keys fail explicitly rather than silently repeating a mutation.
  */
-export async function idempotent<T>(tx: pg.PoolClient, secret: string, scope: string, operation: string, key: string | undefined, input: unknown, fn: () => Promise<T>, ttl = 86400): Promise<T> {
+export interface IdempotencyCodec<T> {
+  encode(value: T): Promise<unknown>;
+  decode(value: unknown): Promise<T>;
+}
+
+export async function idempotent<T>(tx: pg.PoolClient, secret: string, scope: string, operation: string, key: string | undefined, input: unknown, fn: () => Promise<T>, ttl = 86400, codec?: IdempotencyCodec<T>): Promise<T> {
   if (!key) return fn();
   if (!secret || secret.length < 32) throw new Error('IDEMPOTENCY_SECRET_REQUIRED');
   if (!Number.isSafeInteger(ttl) || ttl <= 0) throw new Error('IDEMPOTENCY_TTL_INVALID');
@@ -18,9 +23,10 @@ export async function idempotent<T>(tx: pg.PoolClient, secret: string, scope: st
   if (previous) {
     if (!previous.valid) throw new DomainError(409, 'IDEMPOTENCY_KEY_EXPIRED');
     if (previous.request_hash !== hash) throw new DomainError(409, 'IDEMPOTENCY_CONFLICT');
-    return unseal<T>(previous.response_cipher, secret);
+    const previousValue = unseal<T>(previous.response_cipher, secret);
+    return codec ? codec.decode(previousValue) : previousValue;
   }
   const result = await fn();
-  await tx.query("INSERT INTO api_idempotency(scope,operation,key,request_hash,response_cipher,expires_at) VALUES($1,$2,$3,$4,$5,now()+$6*interval '1 second')", [scope, operation, key, hash, seal(result, secret), ttl]);
+  await tx.query("INSERT INTO api_idempotency(scope,operation,key,request_hash,response_cipher,expires_at) VALUES($1,$2,$3,$4,$5,now()+$6*interval '1 second')", [scope, operation, key, hash, seal(codec ? await codec.encode(result) : result, secret), ttl]);
   return result;
 }

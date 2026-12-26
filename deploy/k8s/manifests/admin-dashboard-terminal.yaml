@@ -1,0 +1,48 @@
+# Apply only to the approved test ACK cluster.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huahuo-admin-dashboard-terminal
+  namespace: ns-applications
+rules:
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huahuo-admin-dashboard-terminal
+  namespace: ns-applications
+subjects:
+  - kind: ServiceAccount
+    name: sa-huahuo-admin-pod-reader
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huahuo-admin-dashboard-terminal
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huahuo-admin-dashboard-terminal
+  namespace: ns-monitoring
+rules:
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huahuo-admin-dashboard-terminal
+  namespace: ns-monitoring
+subjects:
+  - kind: ServiceAccount
+    name: sa-huahuo-admin-pod-reader
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huahuo-admin-dashboard-terminal

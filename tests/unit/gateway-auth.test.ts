@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { GatewaySession, studioAuthCookieHeaders, studioCookies } from '../../src/modules/gateway/studio-session.js';
+import { registerInternalApi } from '../../src/http/internal-api.js';
 import { registerGatewayAuthRoute } from '../../src/modules/gateway/routes.js';
 import { readTrustedScope } from '../../src/modules/identity/trusted-scope.js';
 import { DomainError } from '../../src/modules/identity/store.js';
@@ -11,7 +12,7 @@ import { config, env } from '../helpers.js';
 import { loadConfig } from '../../src/config/config.js';
 
 const userId = randomUUID(), sessionId = randomUUID();
-const scope = { userId, sessionId, traceId: 'gateway-unit' };
+const scope = { userId, sessionId, accessJti: randomUUID(), traceId: 'gateway-unit' };
 const studio = { enabled: true, origin: 'https://api.example.test', publicPath: '/agent' };
 const jwt = (seconds: number) => `e30.${Buffer.from(JSON.stringify({ sub: userId, exp: Math.floor(Date.now() / 1000) + seconds })).toString('base64url')}.signature`;
 const forwarded = { 'x-forwarded-uri': '/agent/api/agents/huox', 'x-forwarded-method': 'GET' };
@@ -33,7 +34,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('trusted business identity', () => {
   it('accepts only a complete scope and never falls back to a Bearer or ServiceKey', () => {
     const headers = { 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-auth-method': 'bearer' };
-    expect(readTrustedScope(headers, 'trace')).toEqual({ userId, sessionId, traceId: 'trace' });
+    expect(readTrustedScope(headers, 'trace')).toEqual({ userId, sessionId, authMethod: 'bearer', traceId: 'trace' });
     expect(Object.isFrozen(readTrustedScope(headers, 'trace'))).toBe(true);
     for (const value of [{}, { authorization: `Bearer ${access}` }, { 'x-huahuo-service-key': 'retired' },
       { ...headers, 'x-huahuo-user-id': `${userId},${userId}` }, { ...headers, 'x-huahuo-session-id': [sessionId] },
@@ -46,12 +47,23 @@ describe('trusted business identity', () => {
 describe('gateway admission and Studio refresh', () => {
   it('outputs the authenticated scope rather than forged incoming identity headers', async () => {
     const id = identity(), app = Fastify();
-    registerGatewayAuthRoute(app, id as unknown as IdentityService);
+    registerInternalApi(app, internal => registerGatewayAuthRoute(internal, id as unknown as IdentityService));
     try {
       const result = await app.inject({ url: '/internal/v1/gateway/auth', headers: { authorization: `Bearer ${access}`, 'x-huahuo-user-id': randomUUID() } });
       expect(result.statusCode).toBe(204);
-      expect(result.headers).toMatchObject({ 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-auth-method': 'bearer', 'cache-control': 'no-store' });
+      expect(result.headers).toMatchObject({ 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-access-jti':scope.accessJti, 'x-huahuo-auth-method': 'bearer', 'cache-control': 'no-store' });
       expect(id.authenticate).toHaveBeenCalledOnce();
+    } finally { await app.close(); }
+  });
+  it('rejects malformed gateway requests before refreshing or revoking sessions', async () => {
+    const id = identity(), app = Fastify({ajv:{customOptions:{removeAdditional:false}}});
+    registerInternalApi(app, internal => registerGatewayAuthRoute(internal, id as unknown as IdentityService));
+    try {
+      const auth = await app.inject({url:'/internal/v1/gateway/auth?unexpected=true',headers:{...forwarded,cookie:`huahuo-studio-access=${expired}; huahuo-studio-refresh=refresh_old`}});
+      expect(auth.statusCode).toBe(400);expect(auth.headers['set-cookie']).toBeUndefined();
+      const logout = await app.inject({method:'POST',url:'/internal/v1/gateway/logout',headers:{origin:studio.origin,cookie:`huahuo-studio-access=${access}`,'content-type':'application/json'},payload:'{malformed'});
+      expect(logout.statusCode).toBe(400);expect(logout.headers['set-cookie']).toBeUndefined();
+      expect(id.authenticate).not.toHaveBeenCalled();expect(id.refresh).not.toHaveBeenCalled();expect(id.logout).not.toHaveBeenCalled();
     } finally { await app.close(); }
   });
   it('keeps Bearer priority and does not refresh a bad Bearer using browser cookies', async () => {
@@ -110,7 +122,7 @@ describe('gateway admission and Studio refresh', () => {
   it('returns a denied subrequest with a redirect hint only for unauthenticated Studio navigation', async () => {
     const id = identity(), app = Fastify();
     app.setErrorHandler((error, request, reply) => reply.code(error instanceof DomainError ? error.statusCode : 500).send(failure(error instanceof DomainError ? error.code : 'INTERNAL_ERROR', 'Authentication failed', request.id)));
-    registerGatewayAuthRoute(app, id as unknown as IdentityService);
+    registerInternalApi(app, internal => registerGatewayAuthRoute(internal, id as unknown as IdentityService));
     try {
       const headers = { ...forwarded, 'x-forwarded-uri': '/agent/agents/huox', accept: 'text/html' };
       const page = await app.inject({ url: '/internal/v1/gateway/auth', headers });
@@ -135,7 +147,7 @@ describe('gateway admission and Studio refresh', () => {
   });
   it('returns every refreshed cookie as a separate opaque auth header without exposing tokens to business requests', async () => {
     const id = identity(), app = Fastify();
-    registerGatewayAuthRoute(app, id as unknown as IdentityService);
+    registerInternalApi(app, internal => registerGatewayAuthRoute(internal, id as unknown as IdentityService));
     try {
       const result = await app.inject({ url: '/internal/v1/gateway/auth', headers: {
         ...forwarded, cookie: `huahuo-studio-access=${expired}; huahuo-studio-refresh=refresh_old`,
@@ -158,24 +170,23 @@ describe('gateway admission and Studio refresh', () => {
   it('clears expired browser cookies at logout and revokes valid sessions', async () => {
     const id = identity(), app = Fastify();
     app.setErrorHandler((error, request, reply) => reply.code(error instanceof DomainError ? error.statusCode : 500).send(failure(error instanceof DomainError ? error.code : 'INTERNAL_ERROR', 'Authentication failed', request.id)));
-    registerGatewayAuthRoute(app, id as unknown as IdentityService);
+    registerInternalApi(app, internal => registerGatewayAuthRoute(internal, id as unknown as IdentityService));
     try {
       const valid = await app.inject({ method: 'POST', url: '/internal/v1/gateway/logout', headers: { origin: studio.origin, cookie: `huahuo-studio-access=${access}` } });
       expect(valid.statusCode).toBe(200); expect(valid.json()).toEqual({ signedOut: true });
       expect(id.logout).toHaveBeenCalledWith(scope);
       const invalid = await app.inject({ method: 'POST', url: '/internal/v1/gateway/logout', headers: { origin: studio.origin, cookie: `huahuo-studio-access=${expired}` } });
       expect(invalid.statusCode).toBe(200);
-      expect(invalid.headers['set-cookie']).toHaveLength(4);
+      expect(invalid.headers['set-cookie']).toHaveLength(2);
       expect((invalid.headers['set-cookie'] as string[]).every(value => value.includes('Max-Age=0'))).toBe(true);
       const foreign = await app.inject({ method: 'POST', url: '/internal/v1/gateway/logout', headers: { origin: 'https://other.test' } });
       expect(foreign.statusCode).toBe(403); expect(foreign.headers['set-cookie']).toBeUndefined();
     } finally { await app.close(); }
   });
-  it('uses scoped secure cookies and retires legacy root-path cookies', () => {
+  it('uses only current scoped secure cookies', () => {
     const cookies = studioCookies(studio, pair);
-    expect(cookies).toHaveLength(4);
-    expect(cookies.slice(0, 2).every(value => value.includes('Path=/;') && value.includes('Max-Age=0'))).toBe(true);
-    expect(cookies.slice(2).every(value => value.includes('Path=/agent; HttpOnly; SameSite=Lax; Secure'))).toBe(true);
+    expect(cookies).toHaveLength(2);
+    expect(cookies.every(value => value.includes('Path=/agent; HttpOnly; SameSite=Lax; Secure'))).toBe(true);
   });
   it('validates Studio gateway configuration without any service keys', () => {
     expect(loadConfig('api-server', { ...env, HUAHUO_STUDIO_AUTH_ENABLED: 'true' }).gatewayStudio).toEqual({ enabled: true, origin: 'http://localhost:3000', publicPath: '/agent' });

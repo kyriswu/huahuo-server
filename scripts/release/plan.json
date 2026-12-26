@@ -1,132 +1,40 @@
 {
   "version": 1,
-  "id": "20261117-sms-live-only",
-  "baseRevision": "b729842c687251e7bb5620d8ac506a50f7412353",
+  "id": "20261226-world-langchain",
+  "baseRevision": "3cab699775b01fef8677d089d28ea51a311e6069",
   "services": [
-    "api-server",
-    "admin",
     "worker",
-    "scheduler"
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261117-sms-live-only/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
-      "mode": "none",
-      "reason": "No SQL or data changes. All environments use Aliyun SMS. Existing provider_mode remains for history; simulated receipts and OTPs are rejected without rewriting historical rows."
+      "mode": "separate",
+      "reason": "由测试环境维护人员在滚动完成后独立提交索引重建。当前约 498 篇，沿用 Worker 限流与逐篇校验。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "SMS_PROVIDER",
-        "operation": "remove",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler",
-          "migrate"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "SHOW_TEST_OTP",
-        "operation": "remove",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler",
-          "migrate"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "SMS_ALIYUN_SIGN_NAME",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "SMS_ALIYUN_TEMPLATE_CODE",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "SMS_ALIYUN_REGION_ID",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "SMS_ALIYUN_CODE_PARAM",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "SMS_ALIYUN_CONNECT_TIMEOUT_MS",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "SMS_ALIYUN_READ_TIMEOUT_MS",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      "compose.yaml",
-      ".env.example",
-      ".env.compose.local.example",
-      ".env.compose.cloud.example",
-      ".env.host.example",
-      "specs/backend-plan/examples/.env.compose.local.example",
-      "specs/backend-plan/examples/.env.compose.cloud.example",
-      "src/config/config.ts",
-      "src/config/sms.ts",
-      "src/integrations/sms.ts",
-      "src/modules/identity/service.ts",
-      "src/modules/identity/schemas.ts",
-      "src/tools/sms.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261117-sms-live-only/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
-    "required": false,
-    "reference": null
+    "required": true,
+    "reference": "docs/acceptance/external-world.md"
   },
   "compatibility": {
     "database": true,
     "api": true,
     "tasks": true,
     "configuration": true
+  },
+  "rollout": {
+    "mode": "automatic",
+    "impact": "Worker 用 LangChain 切片，API 按当前规格读取。滚动期间和重建前，规格不匹配的文章暂时无法通过关键词检索。资讯列表和正文按原文读取。维护消息仍为文章 ID，原文块和引用坐标保留。",
+    "steps": "按 Worker、API 顺序滚动，核对镜像、就绪和测试入口。独立执行重建并核对旧切片清理、关键词召回和引用回读。",
+    "recovery": "按文章构建号和维护任务状态核对进度。重建中断时恢复相同规格的 Worker 后继续排队，已完成的文章跳过。若需恢复旧镜像，使用该镜像对应的切片规则重新构建索引。"
   },
   "smoke": "health"
 }

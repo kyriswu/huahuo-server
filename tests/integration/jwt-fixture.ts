@@ -12,8 +12,8 @@ export const testJwtEnv = {
   APP_JWT_KEY_ID: 'test-current',
 };
 
-export async function fixtureAccessToken(userId: string, sessionId: string): Promise<string> {
-  const settings = { issuer: 'huahuo-server', audience: ['huahuo-server', 'huahuo-agent'], serverAudience: 'huahuo-server', keyId: 'test-current', accessTtlSeconds: 900, refreshTtlSeconds: 2_592_000 };
+export async function fixtureAccessToken(userId: string, sessionId: string, accessTtlSeconds = 900): Promise<string> {
+  const settings = { issuer: 'huahuo-server', audience: ['huahuo-server', 'huahuo-agent'], serverAudience: 'huahuo-server', keyId: 'test-current', accessTtlSeconds, refreshTtlSeconds: 2_592_000 };
   const keys = await loadEd25519Keys({ ...settings, privateKeyPem: Buffer.from(testJwtEnv.APP_JWT_PRIVATE_KEY, 'base64').toString('utf8'), publicKeyPem: Buffer.from(testJwtEnv.APP_JWT_PUBLIC_KEY, 'base64').toString('utf8') });
   return (await signAccessToken(keys.privateKey, settings, userId, sessionId)).token;
 }
@@ -40,5 +40,5 @@ export async function insertFixtureSession(pool: pg.Pool, userId: string, sessio
 export function fixtureScopeHeaders(bearer: string): Record<string, string> {
   const claims = decodeJwt(bearer);
   if (!claims.sub || !claims.jti) throw new Error('FIXTURE_IDENTITY_REQUIRED');
-  return { 'x-huahuo-user-id': claims.sub, 'x-huahuo-session-id': claims.jti, 'x-huahuo-auth-method': 'bearer' };
+  return { 'x-huahuo-user-id': claims.sub, 'x-huahuo-session-id': claims.jti, 'x-huahuo-access-jti': claims.jti, 'x-huahuo-auth-method': 'bearer' };
 }

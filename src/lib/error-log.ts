@@ -10,7 +10,7 @@ export interface DiagnosticError {
   errors?: DiagnosticError[];
 }
 
-const sensitiveKey = /password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie|credential/i;
+const sensitiveKey = /password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie|credential|message[_-]?url/i;
 const credentialValue = /((?:["']?)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key(?:[_-]?(?:id|secret))?|security[_-]?token|access[_-]?token|refresh[_-]?token|authorization|cookie|set-cookie|signature|sig)(?:["']?)\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\n,;}\]]+)/gi;
 const urlPattern = /\b(?:https?|postgres(?:ql)?|rediss?|mysql|mongodb(?:\+srv)?):\/\/[^\s<>"'`]+/gi;
 const censor = '[REDACTED]';
@@ -45,6 +45,8 @@ function knownSecrets(config: AppConfig, env: Env): string[] {
       } else visit(child, depth + 1);
     }
   };
+  if (config.jev?.provider === 'jevmodel') config.jev.apiKeys.forEach(add);
+  for (const key of env.JEVMODEL_API_KEYS?.split(',') ?? []) add(key.trim());
   visit(config, 0); visit(env, 0);
   return [...found].sort((a, b) => b.length - a.length);
 }

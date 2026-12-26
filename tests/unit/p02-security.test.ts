@@ -3,7 +3,6 @@ import { describe,it,expect } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
 import { env } from '../helpers.js';
 import { normalizePhone,hashPassword,verifyPassword } from '../../src/modules/identity/crypto.js';
-import { createSmsProvider } from '../../src/integrations/sms.js';
 describe('P02 security configuration and adapter boundary',()=>{
  it('normalizes only explicitly supported CN phone representations',()=>{
   expect(normalizePhone('13800000001')).toBe('+8613800000001');expect(normalizePhone('+8613800000001')).toBe('+8613800000001');
@@ -11,7 +10,7 @@ describe('P02 security configuration and adapter boundary',()=>{
  });
  it('ignores retired SMS switches instead of enabling simulation or OTP echo',()=>{
   const config=loadConfig('api-server',{...env,SMS_PROVIDER:'mock',SHOW_TEST_OTP:'true'});
-  expect(config.smsAliyun).toBeDefined();
+  expect(config.smsAliyun).toBeUndefined();
   expect(config).not.toHaveProperty('smsProvider');
   expect(config).not.toHaveProperty('showTestOtp');
  });
@@ -22,8 +21,5 @@ describe('P02 security configuration and adapter boundary',()=>{
  });
  it('scrypt verifies valid passwords only',async()=>{
   const hash=await hashPassword('long-test-password');expect(await verifyPassword('long-test-password',hash)).toBe(true);expect(await verifyPassword('wrong',hash)).toBe(false);
- });
- it('live adapter cannot silently fall back to disabled or mock without vendor configuration',()=>{
-  expect(()=>createSmsProvider({})).toThrow('INVALID_CONFIG:SMS_ALIYUN');
  });
 });

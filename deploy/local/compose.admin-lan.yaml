@@ -1,0 +1,6 @@
+services:
+  admin:
+    environment:
+      ADMIN_LAN_HOST: ${ADMIN_LAN_HOST:?Set the private IPv4 address of the local network interface}
+    ports:
+      - '${ADMIN_LAN_HOST:?Set a private IPv4 address}:${ADMIN_HOST_PORT:-3001}:3000'

@@ -26,6 +26,8 @@ jobs:
       actions: read
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      tree: ${{ steps.mode.outputs.tree }}
+      h5_layout: ${{ steps.mode.outputs.h5_layout }}
       diff_base: ${{ steps.mode.outputs.diff_base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,7 +35,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Test CI scope rules
-        run: node --test .github/release-impact/check-ci-scope.test.mjs
+        run: node --test .github/release-impact/check-ci-scope.test.mjs .github/release-impact/reuse-integration.test.mjs
       - name: Select checks using the verified comparison base
         id: mode
         env:
@@ -65,7 +67,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check release shell syntax and run local release tests
-        if: needs.scope.outputs.mode == 'release' || needs.scope.outputs.mode == 'full'
+        if: needs.scope.outputs.mode == 'full' || needs.scope.outputs.mode == 'release'
         run: |
           bash -n deploy/k8s/build-and-push.sh
           bash -n deploy/k8s/verify-from-ecs.sh
@@ -114,21 +116,56 @@ jobs:
             python3 deploy/k8s/render.py "$role" --image "$image" |
               ruby .github/release-impact/check-workload.rb "$role" "$image"
           done
+      - name: Test egress proxy policy and process lifecycle
+        if: needs.scope.outputs.mode == 'full'
+        env:
+          EGRESS_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
+        run: |
+          if [[ -n "$EGRESS_DIFF_BASE" ]] && git diff --quiet "$EGRESS_DIFF_BASE" HEAD -- deploy/k8s/egress-proxy .github/workflows/release-smoke-check.yml; then
+            exit 0
+          fi
+          kubectl kustomize deploy/k8s/egress-proxy/overlays/test > /dev/null
+          kubectl kustomize deploy/k8s/egress-proxy/overlays/production > /dev/null
+          python3 -B deploy/k8s/egress-proxy/tests/validate-policy.py
+          python3 -B deploy/k8s/egress-proxy/tests/test-proxy.py
+      - name: Verify H5 and Web runtime and page artifacts
+        if: needs.scope.outputs.mode == 'full'
+        run: |
+          test -s dist/entrypoints/web.js
+          test -s dist/web-ui/index.html
+          test -d dist/web-ui/assets
+          test -s dist/entrypoints/h5.js
+          test -s dist/h5-ui/index.html
+          test -d dist/h5-ui/assets
+          docker buildx build --network none --output type=cacheonly -f - . <<'DOCKERFILE'
+          FROM scratch
+          COPY h5-ui/index.html h5-ui/vite.config.ts /h5-ui/
+          COPY h5-ui/src/ /h5-ui/src/
+          COPY web-ui/ /web-ui/
+          DOCKERFILE
       - name: Review release plan against its deployed base revision
         if: needs.scope.outputs.mode == 'full'
         # Compatibility controls deployment, not whether an incompatible change can be tested.
         run: pnpm release:review
       - name: Unit and contract tests
         if: needs.scope.outputs.mode == 'full'
-        run: pnpm test
+        run: pnpm test h5-ui/tests --exclude h5-ui/tests/layout-scale.test.mjs
+      - name: Large H5 graph layout when affected
+        if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.h5_layout != 'false'
+        run: pnpm exec vitest run h5-ui/tests/layout-scale.test.mjs --maxWorkers=1 --no-file-parallelism
+
       - name: Test the Node01 voiceprint release locally
         if: needs.scope.outputs.mode == 'full'
         run: python3 -B deploy/k8s/voiceprint/test_release.py
 
   integration:
-    name: PostgreSQL and Redis integration
+    name: PostgreSQL and Redis integration (${{ matrix.group }})
     needs: scope
     if: needs.scope.outputs.mode == 'full'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [funasr, workflows, remaining]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -136,24 +173,33 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: ${{ format('Integration checkout · {0} · {1}', github.event.pull_request.base.sha || github.event.before || 'manual', needs.scope.outputs.tree) }}
+        env:
+          EXPECTED_TREE: ${{ needs.scope.outputs.tree }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26.11.0'
           package-manager-cache: false
-      - name: Install locked dependencies
-        run: |
-          npm install --global pnpm@10.15.1
-          pnpm install --frozen-lockfile
-      - name: Prepare isolated integration images
+      - name: Install locked dependencies and prepare isolated images
         # integration.mjs deliberately uses --pull=never. These match its pins.
         run: |
-          docker pull postgres:17.9-bookworm
-          docker pull redis:7.4.8-bookworm
-      - name: PostgreSQL and Redis integration tests
-        # Each hosted job has its own VM; the runner also uses unique containers,
-        # loopback ports, tmpfs and credentials, and cleans only resources it owns.
-        # No --milvus or --milvus-cloud: remote providers stay disabled.
-        run: pnpm test:integration
+          docker pull postgres:17.9-bookworm & pg=$!
+          docker pull redis:7.4.8-bookworm & redis=$!
+          docker pull "$(cat infra/manticore/test-image.lock)" & manticore=$!
+          npm install --global pnpm@10.15.1
+          pnpm install --frozen-lockfile
+          wait "$pg"
+          wait "$redis"
+          wait "$manticore"
+      - name: PostgreSQL, Redis and Manticore integration tests
+        # Each job has its own runner and disposable database/Redis.
+        # Server CI waits for every matrix job, including cleanup.
+        env:
+          CI_GROUP: ${{ matrix.group }}
+        run: pnpm test:integration "--ci-group=$CI_GROUP"
 
   server-ci:
     # This required check stays present for every scope.

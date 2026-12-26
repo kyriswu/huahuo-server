@@ -7,6 +7,9 @@ import { AliyunEciGpuProvider } from '../../integrations/gpu-spot/aliyun-eci.js'
 import { DocumentParserEciFallback, type ParserEciProvider } from './eci-fallback.js';
 import { ParserMachineRedis, ParserMachineError, type MachinePhase } from './redis.js';
 import { ParserMachineIdleMonitor, type MonitorEvents } from './monitor.js';
+import {currentTraceId} from '../trace.js';
+import { COMPUTE_READINESS_POLL_MS } from '../compute-readiness.js';
+import { ServiceHttpClient } from '../../integrations/http-client.js';
 
 export { ParserMachineError, ParserMachineRedis } from './redis.js';
 export type { MachineState, MachinePhase } from './redis.js';
@@ -34,13 +37,21 @@ export interface MachineObservation {
 }
 /** Use settled only after proving the remote parser has finished or never received the request. */
 export class ParserExecutionError extends Error {
-  constructor(readonly code: string, readonly outcome: 'settled' | 'unknown' = 'unknown') {
-    super(/^[A-Z][A-Z0-9_]{0,95}$/.test(code) ? code : 'DOCUMENT_PARSER_EXECUTION_FAILED');
+  constructor(readonly code: string, readonly outcome: 'settled' | 'unknown' = 'unknown', options?: ErrorOptions) {
+    super(/^[A-Z][A-Z0-9_]{0,95}$/.test(code) ? code : 'DOCUMENT_PARSER_EXECUTION_FAILED', options);
     this.name = 'ParserExecutionError';
   }
 }
 export class ParserExecutionDeferred extends Error {
-  constructor(readonly phase:'admitting'|'external',readonly delayMs=60000){super('DOCUMENT_PARSER_DEFERRED');this.name='ParserExecutionDeferred';}
+  constructor(readonly phase:'admitting'|'external',readonly delayMs=60_000,
+    readonly admission?: { reason:'startup'|'capacity'; timeoutMs:number }) {
+    super('DOCUMENT_PARSER_DEFERRED');
+    this.name='ParserExecutionDeferred';
+  }
+  static waitingFor(reason: 'startup' | 'capacity' | 'queue-full', timeoutMs: number) {
+    const delay = reason === 'queue-full' ? 10_000 : COMPUTE_READINESS_POLL_MS;
+    return new ParserExecutionDeferred('admitting',delay,{reason:reason==='queue-full'?'capacity':reason,timeoutMs});
+  }
 }
 function identity(input: ParserRequest): string {
   if (!input.requestId.trim() || input.requestId.length > 256 || !/^[a-f0-9]{64}$/.test(input.fingerprint)) throw new ParserMachineError('DOCUMENT_PARSER_REQUEST_INVALID');
@@ -64,14 +75,11 @@ export class DocumentParserMachine {
     if (config.mode === 'ecs' && config.eciFallback) this.eci = new DocumentParserEciFallback(state, config.eciFallback,
       eciProvider ?? new AliyunEciGpuProvider({ regionId: config.regionId, credentials: config.credentials,
         connectTimeoutMs: 1000, readTimeoutMs: 6000, workloadRamCredentials: true }));
+    const http=new ServiceHttpClient({dependency:'processing_node',operation:'health'});
     this.healthy = healthCheck ?? (async ({ baseUrl, signal, headers }) => {
       if (!config.healthPath) return true;
       try {
-        const response = await fetch(new URL(config.healthPath, baseUrl), {
-          method: 'GET', headers, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-        });
-        await response.body?.cancel();
-        return response.status === 200;
+        return await http.request(new URL(config.healthPath, baseUrl), {method:'GET',headers,signal}, {timeoutMs:3000}, async response=>response.status===200);
       } catch { return false; }
     });
   }
@@ -141,8 +149,9 @@ export class DocumentParserMachine {
     }
     throw new ParserMachineError('DOCUMENT_PARSER_STARTUP_TIMEOUT');
   }
-  private async context(signal: AbortSignal): Promise<ParserContext> {
+  async context(signal: AbortSignal): Promise<ParserContext> {
     const headers: Record<string, string> = this.config.apiToken ? { Authorization: `Bearer ${this.config.apiToken}` } : {};
+    const traceId=currentTraceId();if(traceId)headers['X-Trace-Id']=traceId;
     return { baseUrl: await this.eci?.baseUrl() ?? this.config.baseUrl, signal, headers: Object.freeze(headers) };
   }
 
@@ -191,7 +200,7 @@ export class DocumentParserMachine {
       while(true){
         const result=await this.state.recoverAdmission(id,owner,input.fingerprint);
         if(result!=='wait'){admissionResumed=result==='resumed';break;}
-        if(input.step)throw new ParserExecutionDeferred('admitting',3000);
+        if(input.step)throw ParserExecutionDeferred.waitingFor('capacity',this.config.queueTimeoutMs);
         if(Date.now()>=deadline)throw new ParserMachineError('DOCUMENT_PARSER_RESUME_TIMEOUT');
         await pause(this.config.pollMs,admissionSignal);
       }
@@ -214,7 +223,7 @@ export class DocumentParserMachine {
     try {
       const queueDeadline = Date.now() + this.config.queueTimeoutMs;
       while (!input.resume&&!admissionResumed&&!await this.state.claim(id, owner)) {
-        if(input.step)throw new ParserExecutionDeferred('admitting',3000);
+        if(input.step)throw ParserExecutionDeferred.waitingFor('capacity',this.config.queueTimeoutMs);
         assertNotAborted(admissionSignal);
         if (Date.now() >= queueDeadline) throw new ParserMachineError('DOCUMENT_PARSER_QUEUE_TIMEOUT');
         // Also reconcile a stop already underway, so a caller can work without a local timer.
@@ -223,7 +232,10 @@ export class DocumentParserMachine {
       }
       if(input.step&&input.resume){/* A persisted job is queried on its original service; never restart it to resume. */}
       else if(input.step){
-        if(!await this.online(id,owner,input.readiness!=='instance')||(input.readiness!=='instance'&&!await this.healthy(await this.context(admissionSignal))))throw new ParserExecutionDeferred('admitting',3000);
+        if(!await this.online(id,owner,input.readiness!=='instance')||(input.readiness!=='instance'&&!await this.healthy(await this.context(admissionSignal)))){
+          if(input.readiness==='instance')throw new ParserExecutionDeferred('admitting',COMPUTE_READINESS_POLL_MS);
+          throw ParserExecutionDeferred.waitingFor('startup',this.config.startupTimeoutMs);
+        }
       }else await this.ready(id, owner, admissionSignal,input.readiness==='instance');
       assertNotAborted(admissionSignal);
       await this.state.renew(id, owner);
@@ -302,7 +314,7 @@ export class DocumentParserMachine {
     } finally { await this.state.unlock(token); }
   }
 
-  /** Internal reconciliation ONLY after an authoritative parser/task result proves completion. */
+  /** The caller owns the task fence and has closed this exact request. */
   async acknowledgeSettled(input: ParserRequest): Promise<void> { await this.state.resolve(identity(input), input.fingerprint); }
 }
 
@@ -312,6 +324,9 @@ export function createDocumentParserMachine(config: EnabledDocumentParserMachine
   const state = new ParserMachineRedis(redis, config, prefix);
   const machine = new DocumentParserMachine(state, config.mode === 'ecs' ? new AliyunEcsPower(config) : undefined, config);
   let monitor: ParserMachineIdleMonitor | undefined;
+  let monitorStart: Promise<void> | undefined;
+  let closed = false;
+  let closeTask: Promise<void> | undefined;
   let statusSubscriber:Redis|undefined,statusConnecting:Promise<void>|undefined;
   const statusListeners=new Set<()=>void>();
   const statusChanged=()=>{for(const changed of statusListeners)changed();};
@@ -325,15 +340,29 @@ export function createDocumentParserMachine(config: EnabledDocumentParserMachine
       try{await statusConnecting;}catch(error){statusListeners.delete(changed);if(!statusListeners.size){statusSubscriber?.disconnect();statusSubscriber=undefined;statusConnecting=undefined;}throw error;}
       return ()=>{statusListeners.delete(changed);if(!statusListeners.size){statusSubscriber?.disconnect();statusSubscriber=undefined;statusConnecting=undefined;}};
     },
-    async startIdleMonitor(events: MonitorEvents = {}) {
-      if (config.mode !== 'ecs') return;
-      if (!monitor) {
-        const subscriber = redis.duplicate({ lazyConnect: true });
-        subscriber.on('error', () => undefined);
-        monitor = new ParserMachineIdleMonitor(machine, subscriber, state.eventsChannel, config.idleMs, events);
-        await monitor.start();
-      }
+    startIdleMonitor(events: MonitorEvents = {}): Promise<void> {
+      if (closed || config.mode !== 'ecs') return Promise.resolve();
+      if (monitorStart) return monitorStart;
+      const subscriber = redis.duplicate({ lazyConnect: true });
+      subscriber.on('error', () => undefined);
+      const next = new ParserMachineIdleMonitor(machine, subscriber, state.eventsChannel, config.idleMs, events);
+      monitor = next;
+      monitorStart = next.start().catch(async error => {
+        await next.close();
+        monitor = undefined;
+        monitorStart = undefined;
+        throw error;
+      });
+      return monitorStart;
     },
-    async close() { statusListeners.clear();statusSubscriber?.disconnect();statusSubscriber=undefined;await statusConnecting?.catch(()=>undefined);await monitor?.close();redis.disconnect(); },
+    close(): Promise<void> {
+      closed = true;
+      return closeTask ??= (async () => {
+        statusListeners.clear(); statusSubscriber?.disconnect(); statusSubscriber = undefined;
+        const monitorClosed = monitor?.close();
+        await Promise.all([statusConnecting?.catch(() => undefined), monitorClosed, monitorStart?.catch(() => undefined)]);
+        redis.disconnect();
+      })();
+    },
   };
 }

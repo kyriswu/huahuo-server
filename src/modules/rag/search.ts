@@ -1,9 +1,27 @@
-/** Reranker contract and stable-key deduplication shared by RAG queries.
+/** Reranker contract shared by RAG queries.
  *
  * These helpers deliberately know nothing about PostgreSQL, Milvus, or the
  * document parser.  The query service is responsible for applying workspace,
  * active-index, and ready-state filters before passing candidates here.
  */
+
+import { SearchIndexError,type RecallHit } from '../../lib/search-index/types.js';
+import { ServiceHttpClient, readJsonResponse } from '../../integrations/http-client.js';
+import { waitForAbort } from '../../lib/work-gate.js';
+/** Inputs contain each branch's global best hits, never per-window RRF scores. */
+export function fuseRankedRecall(branches:readonly (readonly RecallHit[])[],limit:number,k:number):RecallHit[]{
+ const fused=new Map<string,RecallHit>();
+ for(const branch of branches){
+  const seen=new Set<string>();
+  for(const hit of [...branch].sort((a,b)=>b.score-a.score||a.chunkKey.localeCompare(b.chunkKey))){
+   if(seen.has(hit.chunkKey))continue;seen.add(hit.chunkKey);
+   const old=fused.get(hit.chunkKey);
+   if(old&&old.content!==hit.content)throw new SearchIndexError('SEARCH_INDEX_CONTENT_CONFLICT');
+   fused.set(hit.chunkKey,{...hit,score:(old?.score??0)+1/(k+seen.size)});
+  }
+ }
+ return [...fused.values()].sort((a,b)=>b.score-a.score||a.chunkKey.localeCompare(b.chunkKey)).slice(0,limit);
+}
 
 export interface RagSearchCandidate {
   chunkKey: string;
@@ -23,20 +41,6 @@ export interface RagSearchCandidate {
   metadata?: Record<string, unknown>;
 }
 
-function finiteScore(value: number | undefined): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
-}
-
-/** Remove duplicate logical chunks, preferring ready/active results upstream. */
-export function dedupeByChunkKey<T extends { chunkKey: string; rrfScore?: number; rerankScore?: number }>(rows: T[]): T[] {
-  const byKey = new Map<string, T>();
-  for (const row of rows) {
-    const current = byKey.get(row.chunkKey);
-    if (!current || finiteScore(row.rerankScore ?? row.rrfScore) > finiteScore(current.rerankScore ?? current.rrfScore)) byKey.set(row.chunkKey, row);
-  }
-  return [...byKey.values()];
-}
-
 export interface RerankAdapter {
   rerank(query: string, candidates: RagSearchCandidate[], options?: { signal?: AbortSignal }): Promise<Array<RagSearchCandidate & { rerankScore: number }>>;
 }
@@ -45,15 +49,21 @@ export type RerankFallback = 'timeout' | 'error' | 'invalid_response';
 
 /** Retain only authorized candidates in their Milvus order on failure. The
  * deadline includes body decoding and also bounds adapters ignoring abort. */
-export async function rerankWithinBudget(adapter: RerankAdapter, query: string, candidates: RagSearchCandidate[], budgetMs: number): Promise<{ candidates: RagSearchCandidate[]; fallback?: RerankFallback }> {
+export async function rerankWithinBudget(adapter: RerankAdapter, query: string, candidates: RagSearchCandidate[], budgetMs: number,
+  request?: {signal:AbortSignal;track<T>(work:Promise<T>):Promise<T>},
+): Promise<{ candidates: RagSearchCandidate[]; fallback?: RerankFallback }> {
   const controller = new AbortController();
+  const signal=request?AbortSignal.any([request.signal,controller.signal]):controller.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const original = candidates.map(candidate => ({ ...candidate }));
   try {
-    const ranked = await Promise.race([
-      Promise.resolve().then(() => adapter.rerank(query, original.map(candidate => ({ ...candidate })), { signal: controller.signal })),
-      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new RerankError('RERANK_BUDGET_EXCEEDED', 'Rerank deadline reached')); }, budgetMs); }),
-    ]);
+    signal.throwIfAborted();
+    timer=setTimeout(()=>controller.abort(new RerankError('RERANK_BUDGET_EXCEEDED','Rerank deadline reached')),budgetMs);
+    const work=Promise.resolve().then(()=>{
+      signal.throwIfAborted();
+      return adapter.rerank(query,original.map(candidate=>({...candidate})),{signal});
+    });
+    const ranked=await waitForAbort(request?.track(work)??work,signal);
     const byKey = new Map(original.map(candidate => [candidate.chunkKey, candidate]));
     const seen = new Set<string>();
     if (ranked.length !== original.length) return { candidates: original, fallback: 'invalid_response' };
@@ -66,6 +76,7 @@ export async function rerankWithinBudget(adapter: RerankAdapter, query: string, 
     }
     return { candidates: trusted.sort((a, b) => b.rerankScore! - a.rerankScore!) };
   } catch (error) {
+    request?.signal.throwIfAborted();
     return { candidates: original, fallback: error instanceof RerankError && error.code === 'RERANK_BUDGET_EXCEEDED' ? 'timeout' : 'error' };
   } finally { if (timer) clearTimeout(timer); }
 }
@@ -89,26 +100,24 @@ interface RerankProviderRow { index?: unknown; relevance_score?: unknown }
 
 /** Native DashScope rerank API. Only scores and input indexes are trusted. */
 export class HttpRerankAdapter implements RerankAdapter {
-  constructor(private readonly options: HttpRerankOptions) {}
+  private readonly http:ServiceHttpClient;
+  constructor(private readonly options: HttpRerankOptions) { this.http=new ServiceHttpClient({fetchImpl:options.fetchImpl,dependency:'rerank',operation:'rerank'}); }
 
   async rerank(query: string, candidates: RagSearchCandidate[], options?: { signal?: AbortSignal }): Promise<Array<RagSearchCandidate & { rerankScore: number }>> {
     if (!candidates.length) return [];
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 30_000);
     try {
-      const response = await (this.options.fetchImpl ?? fetch)(`${this.options.baseUrl.replace(/\/$/u, '')}/services/rerank/text-rerank/text-rerank`, {
+      return await this.http.request(`${this.options.baseUrl.replace(/\/$/u, '')}/services/rerank/text-rerank/text-rerank`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           ...(this.options.apiKey ? { authorization: `Bearer ${this.options.apiKey}` } : {}),
         },
         body: JSON.stringify({ model: this.options.model, input: { query, documents: candidates.map((candidate) => candidate.content) }, parameters: { top_n: candidates.length } }),
-        redirect: 'error',
-        signal: options?.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
-      });
-      if (!response.ok) { await response.body?.cancel(); throw new RerankError('RERANK_PROVIDER_UNAVAILABLE', `Rerank provider HTTP ${response.status}`, response.status >= 500 || response.status === 429); }
+        signal: options?.signal,
+      }, {timeoutMs:this.options.timeoutMs??30_000}, async response => {
+      if (!response.ok) { throw new RerankError('RERANK_PROVIDER_UNAVAILABLE', `Rerank provider HTTP ${response.status}`, response.status >= 500 || response.status === 429); }
       let payload: unknown;
-      try { payload = await response.json(); } catch (error) { throw new RerankError('RERANK_RESPONSE_INVALID', 'Rerank provider returned invalid JSON', false, { cause: error }); }
+      try { payload = await readJsonResponse(response,1024*1024); } catch (error) {if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))throw error; throw new RerankError('RERANK_RESPONSE_INVALID', 'Rerank provider returned invalid JSON', false, { cause: error }); }
       const resultObject = payload && typeof payload === 'object' ? payload as { output?: { results?: unknown } } : {};
       const rawRows = Array.isArray(resultObject.output?.results) ? resultObject.output.results : [];
       const rows = rawRows as RerankProviderRow[];
@@ -121,11 +130,10 @@ export class HttpRerankAdapter implements RerankAdapter {
         seen.add(index);
         return { ...candidates[index]!, rerankScore: score };
       }).sort((left, right) => right.rerankScore - left.rerankScore);
+      });
     } catch (error) {
       if (error instanceof RerankError) throw error;
-      throw new RerankError(error instanceof Error && error.name === 'AbortError' ? 'RERANK_PROVIDER_TIMEOUT' : 'RERANK_PROVIDER_UNAVAILABLE', 'Rerank request failed', true, { cause: error });
-    } finally {
-      clearTimeout(timer);
+      throw new RerankError(error instanceof Error && ['AbortError','TimeoutError'].includes(error.name) ? 'RERANK_PROVIDER_TIMEOUT' : 'RERANK_PROVIDER_UNAVAILABLE', 'Rerank request failed', true, { cause: error });
     }
   }
 }

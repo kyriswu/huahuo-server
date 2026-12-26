@@ -4,21 +4,26 @@ import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { migrate } from '../../src/db/migrate.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
-import { TaskWorkers, QueuePublisher } from '../../src/modules/tasks/queue.js';
+import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
+import { createTaskWorkers } from '../../src/apps/worker.js';
+import type { TaskWorkers } from '../../src/modules/tasks/queue.js';
+import { assembleTaskWorkers } from '../../src/apps/worker-services.js';
 import { insertFixtureUser, insertFixtureSession, testJwtEnv } from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { hash } from '../../src/modules/tasks/model.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 
-const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL!;
-if (!migrationUrl || !/^huahuo_test_/.test(new URL(migrationUrl).pathname.slice(1))) throw new Error('TEST_DB_REQUIRED');
+const migrationUrl = process.env.TEST_DRAIN_DATABASE_MIGRATION_URL!;
+if (!migrationUrl || !/^\/huahuo_test_[a-f0-9]{32}_drain$/.test(new URL(migrationUrl).pathname)) throw new Error('TEST_DRAIN_DB_REQUIRED');
+const apiUrl = process.env.TEST_DRAIN_DATABASE_API_URL;
+const workerUrl = process.env.TEST_DRAIN_DATABASE_WORKER_URL;
 const env = { ...process.env, ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'silent', APP_TOKEN_SECRET: 'test-'.repeat(12),
   APP_PUBLIC_BASE_URL: 'http://localhost:3000', ENABLE_DEMO_TASKS: 'true',
-  REDIS_KEY_PREFIX: 'release-' + randomUUID(), WORKER_QUEUES: 'content', TASK_LEASE_MS: '5000' };
-const apiConfig = loadConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL });
-const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
-const schedulerConfig = loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL });
+  REDIS_KEY_PREFIX: 'release-' + randomUUID(), WORKER_QUEUES: 'indexing', TASK_LEASE_MS: '5000' };
+const apiConfig = loadConfig('api-server', { ...env, DATABASE_URL: apiUrl });
+const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: workerUrl });
+const schedulerConfig = loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DRAIN_DATABASE_SCHEDULER_URL });
 const root = poolFor(loadConfig('migrate', { DATABASE_URL: migrationUrl }));
 const apiPool = poolFor(apiConfig), workerPool = poolFor(workerConfig), schedulerPool = poolFor(schedulerConfig);
 const publisher = new QueuePublisher(schedulerConfig);
@@ -39,10 +44,9 @@ async function publish() {
   return id;
 }
 async function deliver(id: string) {
-  // Deliver only this fixture's outbox entry; the shared test DB also contains
-  // unrelated fixtures. Scheduler claim/repair is covered by tasks.test.ts.
+  // Deliver directly for the lease test. The handover test below uses the real scheduler.
   const row = (await root.query('SELECT id,task_id,attempts FROM task_outbox WHERE task_id=$1', [id])).rows[0];
-  await publisher.publish({ ...row, queue: 'content' });
+  await publisher.publish({ ...row, queue: 'indexing' });
 }
 async function state(id: string) { return (await root.query('SELECT state,attempt_no,lease_until,lease_until>now() AS leased FROM tasks WHERE id=$1', [id])).rows[0]; }
 async function until(check: () => Promise<boolean>) {
@@ -53,7 +57,7 @@ async function until(check: () => Promise<boolean>) {
 it('drains one worker with live lease renewal while a replacement finishes new work', async () => {
   // Deliberately longer than the retired ten-second exit deadline; no provider calls.
   workerConfig.testTaskDelayMs = 11000;
-  const old = new TaskWorkers(workerPool, workerConfig);
+  const old = createTaskWorkers(workerPool, workerConfig);
   let replacement: TaskWorkers | undefined;
   try {
     const first = await publish();
@@ -71,8 +75,8 @@ it('drains one worker with live lease renewal while a replacement finishes new w
     expect(closed).toBe(false);
     expect(await state(first)).toMatchObject({ state: 'running', leased: true, attempt_no: 1 });
     expect(await state(second)).toMatchObject({ state: 'queued', attempt_no: 0 });
-    const nextConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
-    replacement = new TaskWorkers(workerPool, nextConfig);
+    const nextConfig = loadConfig('worker', { ...env, DATABASE_URL: workerUrl });
+    replacement = createTaskWorkers(workerPool, nextConfig);
     await until(async () => (await state(second)).state === 'succeeded');
     expect(closed).toBe(false);
     await closing;
@@ -87,14 +91,14 @@ it('updates all shared-queue consumers before API handover, including late reque
   // not compatibility between two historical images or an external gateway.
   const roleConfig = (role: 'api-server' | 'worker') => loadConfig(role, {
     ...env, BILLING_MODE: 'disabled',
-    DATABASE_URL: process.env[role === 'api-server' ? 'TEST_DATABASE_API_URL' : 'TEST_DATABASE_WORKER_URL'],
+    DATABASE_URL: role === 'api-server' ? apiUrl : workerUrl,
   });
   const oldApi = await buildApiServer({ config: roleConfig('api-server') });
   const nextApi = await buildApiServer({ config: roleConfig('api-server') });
-  const oldWorkers = [new TaskWorkers(workerPool, roleConfig('worker')), new TaskWorkers(workerPool, roleConfig('worker'))];
+  const oldWorkers = [createTaskWorkers(workerPool, roleConfig('worker')), createTaskWorkers(workerPool, roleConfig('worker'))];
   const nextConfig = roleConfig('worker');
   // Shorten only the fixture's delivery repair interval. Production remains 30s.
-  const nextScheduler = new TaskScheduler(schedulerPool, publisher, randomUUID(), 50);
+  const nextScheduler = createTaskScheduler(schedulerPool, publisher, randomUUID(), 50);
   let next: TaskWorkers | undefined;
   const accept = async (api: typeof oldApi, text: string, key = randomUUID()) => {
     const response = await api.inject({ method: 'POST', url: '/api/v1/tasks/demo',
@@ -108,7 +112,7 @@ it('updates all shared-queue consumers before API handover, including late reque
     const backlog = await accept(oldApi, text, key);
     expect(await state(backlog)).toMatchObject({ state: 'queued', attempt_no: 0 });
 
-    next = new TaskWorkers(workerPool, nextConfig);
+    next = createTaskWorkers(workerPool, nextConfig);
     await until(async () => next!.healthy());
     await Promise.all(oldWorkers.map(worker => worker.drain()));
     expect(oldWorkers.every(worker => !worker.healthy())).toBe(true);
@@ -130,7 +134,7 @@ it('updates all shared-queue consumers before API handover, including late reque
       const tasks = (await root.query('SELECT id,state,attempt_no,error_code,lease_owner FROM tasks WHERE id=ANY($1::uuid[])', [ids])).rows;
       const jobs = await Promise.all(ids.map(async id => {
         const row = (await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1', [id])).rows[0];
-        const job = await publisher.queues.get('content')!.getJob(row.id);
+        const job = await publisher.queues.get('indexing')!.getJob(row.id);
         return { taskId: id, outbox: row.status, queueState: await job?.getState(), failure: job?.failedReason };
       }));
       throw new Error(JSON.stringify({ tasks, jobs, nextHealthy: next?.healthy() }), { cause: error });
@@ -148,3 +152,35 @@ it('updates all shared-queue consumers before API handover, including late reque
     await Promise.all([oldApi.close(), nextApi.close()]);
   }
 }, 30000);
+
+it('aborts an in-flight FunASR allocation cleanup on drain and waits for it on close', async () => {
+  let started!: (signal: AbortSignal) => void, finish!: () => void;
+  const entered = new Promise<AbortSignal>(resolve => { started = resolve; });
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  let calls = 0, closed = false;
+  const workers = assembleTaskWorkers(workerPool, { ...workerConfig, workerQueues: ['transcription'] }, {
+    asr: {
+    execute: async () => false,
+    collect: async signal => {
+      calls++;
+      started(signal!);
+      await finished;
+    },
+  } });
+  try {
+    const signal = await entered;
+    expect(workers.activeJobs()).toBe(1);
+    await workers.drain();
+    expect(signal.aborted).toBe(true);
+    const closing = workers.close().then(() => { closed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(closed).toBe(false);
+    finish();
+    await closing;
+    expect(calls).toBe(1);
+    expect(workers.activeJobs()).toBe(0);
+  } finally {
+    finish();
+    await workers.close();
+  }
+}, 10000);

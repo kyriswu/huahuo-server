@@ -1,8 +1,37 @@
 # 花火 Server
 
-花火应用的独立后端，使用 Fastify、TypeScript/ESM、PostgreSQL、Redis 和 BullMQ。一个仓库、一份应用镜像，按 API、Admin、Worker、Scheduler 四个角色分别运行；宿主入口统一鉴权并转发，数据库迁移由一次性 `migrate` 执行。
+花火应用的独立后端，使用 Fastify、TypeScript/ESM、PostgreSQL、Redis 和 BullMQ。主服务使用同一份应用镜像，按 API、Admin、Worker、Scheduler 四个角色分别运行；宿主入口统一鉴权并转发，数据库迁移由一次性 `migrate` 执行。
 
 本文说明首次运行、依赖、服务关系、开发与发布入口。实际配置以代码、`compose.yaml` 和环境模板为准；功能状态与验收边界见 [开发进度](docs/progress.md)。
+
+花火 Web 的页面在 `web-ui/`，`electron/` 只负责打开网页。安装两端依赖后运行 `pnpm dev:desktop` 启动联调。详见 [Web 与桌面端开发指南](docs/web.md)。
+
+业务代码、数据库、API 和文档统一使用 `ContentAsset`（资产）与 `Resource`（原文件）。底层索引模式使用 `hybrid` 和 `keyword`。 [资产与搜索术语](docs/content-assets.md)
+
+Server 镜像包含 `/usr/local/bin/audio-extract`。在 Worker 容器的 `/app` 下，可同步把本地 MP4/MOV 或可直接下载此类视频的 HTTP(S) 链接的 AAC 音轨转换为 16 kHz 单声道 PCM16 WAV：
+
+```sh
+node dist/entrypoints/worker.js --extract-audio /tmp/video.mp4 /tmp/audio.wav
+node dist/entrypoints/worker.js --extract-audio 'https://example.com/video.mp4' /tmp/audio.wav
+```
+
+调用完成时返回退出状态。输出路径须不存在，所在目录须可写。追加多组输入和输出路径时，本次调用使用内容队列默认并发值（2），每个转换在独立沙箱进程中执行。每次命令独立计数，与运行中任务队列的并发名额分开。远程视频流式下载到输出目录旁的临时文件，转换完成或失败后删除，支持最多 2 GiB 视频和 5 次重定向，并沿用环境中的代理设置。输入和输出文件由调用方管理，输出所在文件系统需有空间同时容纳视频和 WAV。该文件入口由调用方显式启动，现有链接导入业务尚未接入。
+
+API Server 的内部同步调用入口为 `await app.prepareAudio({requestId, videoUrl})`。`requestId` 由上游生成 UUID，同一次调用重试时复用；`videoUrl` 是直接下载 MP4/MOV（AAC 音轨）的 HTTP(S) 链接。调用沿用现有 `content` 队列和 Worker 并发名额，等待文件结果后返回 `{objectKey, version, mimeType, sizeBytes, url, expiresAt}`，其中 URL 有效 15 分钟。相同请求 ID 不允许更换链接；已完成队列结果按 1 小时/1000 条策略随新任务完成清理，重试重新签发 URL。
+
+Worker 的处理函数只下载、调用 C/libav 转 WAV、流式单次 PUT 到 OSS，然后返回对象信息。它不创建资产、不调用 FunASR、不认领 Resource、不写任何业务表，也不新增数据库；队列沿用现有 Redis 保存排队和返回结果的必要元数据。返回值没有业务 `resourceId`，上游需要时自行登记，转写、收录及 OSS 对象的后续保留/删除由上游负责。需要将上传视频转写为资产时，客户端使用专用的业务接口。
+
+在现有 Worker 内可通过同一个队列调用并获得 JSON 文件结果：
+
+```sh
+node dist/entrypoints/worker.js --prepare-audio 'https://example.com/video.mp4'
+```
+
+Worker 内存上限为 1 GiB，`/tmp` 为 8 GiB 磁盘 `emptyDir`（临时存储请求 8 GiB、上限 10 GiB）。原视频最多 2 GiB、WAV 最多 1 GiB，默认两个转换最多暂存约 6 GiB；提高队列并发前须重新核算容量。所有本地临时文件在调用退出时清理。OSS 使用现有配置，不安装 ffmpeg 可执行文件或数据库。
+
+## 上传视频并转写
+
+客户端沿用媒体上传凭证将 MP4/MOV 直传 OSS。确认上传完成后，使用返回的 `resource.resourceId` 调用 `POST /api/v1/video-transcriptions`，附用户鉴权和 `Idempotency-Key`。响应为 HTTP 202，`data.contentAssetId` 用于查询进度和转写文本。Worker 从视频的指定对象版本提取 AAC 音轨，登记 WAV 并投递 FunASR 任务。调用步骤、重试条件和本地验证见[视频转写](docs/acceptance/video-transcription.md)。
 
 ## 运行环境与工具
 
@@ -26,9 +55,9 @@ Server 进程本身不要求本机安装 CUDA 或 GPU；解析和模型服务按
 | 能力 | 依赖与配置边界 |
 | --- | --- |
 | 文件存储 | `StoragePort` 支持本地卷、阿里云 OSS、S3；同机 API/Worker 可共用本地卷，跨主机不能各用一份不共享的目录 |
-| 知识库 | 启用索引/检索时需要兼容的 Milvus；资料走 BM25，笔记使用 qwen3.7-text-embedding-flash 原生1024维/FP16与BM25，召回后由qwen3.7-text-rerank重排 |
-| PDF / Office | Xberg 解析服务；按后台节点配置调用常驻 API 或按需唤醒 ECS，内网地址须在实际运行环境可达 |
-| 短信登录 | 阿里云 SMS 的 RAM 凭据、已审核签名和模板；默认不因启动服务就发送短信 |
+| 知识库 | 通过 Milvus 实现资产入库与资产查询，支持资产向量化和可选重排；搜索产品细节待定，现有技术参数不作为需求 |
+| PDF / Office | 文档解析服务；按后台节点配置调用常驻 API 或按需唤醒 ECS，内网地址须在实际运行环境可达 |
+| 手机号验证码登录 | 本地可使用飞书测试群。阿里云 SMS 需要 RAM 凭据、已审核签名和模板 |
 | Agent 等服务 | 内部地址直连，传递可信用户/会话身份；不携带 JWT 或 ServiceKey |
 
 未配置某项外部能力，不代表启动检查验证了它；也不要把 Mock、demo 任务或健康检查当作真实模型/解析验收。外部服务手册见文末。
@@ -50,11 +79,11 @@ flowchart LR
     Worker --> PG
     API --> Files[本地共享卷 / OSS / S3]
     Worker --> Files
-    Worker -.文档解析.-> Parser[Xberg 解析服务]
+    Worker -.文档解析.-> Parser[文档解析服务]
     Worker --> Index[Milvus]
-    Worker -.笔记向量化.-> Models[Embedding / Rerank API]
+    Worker -.资产向量化.-> Models[Embedding / Rerank API]
     API --> Index
-    API -.笔记查询.-> Models
+    API -.资产查询.-> Models
 ```
 
 API 先在 PostgreSQL 事务中保存业务任务和 Outbox，Scheduler 再投递至 Redis/BullMQ，Worker 领取后通过 PG 租约执行并发布结果；Redis 不是业务结果的唯一存储。各角色使用自己的数据库账号，连接同一业务库与相应 Redis 逻辑库/命名空间。Admin 管理会话、配置和节点状态也依赖这些共享服务。
@@ -100,76 +129,59 @@ pnpm install --frozen-lockfile
 
 只做构建或运行 Server 不依赖 Flutter/App 仓库。需要核对 App 契约时，将已有 App 放在同级 `../huahuo-ai`，仅使用 `pnpm app:reference` / `pnpm app:reference:diff` 只读核对；不在本项目安装 Flutter 或修改 App。
 
-### 2. 准备环境文件
+### 2. 初始化本地环境
 
-`.env` 是日常 Compose 的默认配置，真实凭据不提交到 Git。已有文件、密钥和数据库账号保持不变；新环境从相应模板复制后填写，模板中的占位符不是可用凭据。
-
-| 模板 | 场景 |
-| --- | --- |
-| [.env.example](.env.example) | 主配置说明，准备已有共享数据库/云服务的连接 |
-| [.env.compose.local.example](.env.compose.local.example) | 全新的独立本地 PG/Redis，显式启用 `local-db` profile |
-| [.env.compose.cloud.example](.env.compose.cloud.example) | 测试/云端 Compose，数据库与服务使用实际可达地址 |
-| [.env.host.example](.env.host.example) | Node 在宿主调试；数据库/Redis 地址须能从宿主访问 |
+首次在仓库根目录创建 `.env`，使用已启动的本地 Docker。
 
 ```bash
-# 仅首次且没有 .env 时复制；随后编辑真实配置。
-if [ ! -f .env ]; then cp .env.example .env; fi
+node scripts/init-local.mjs
 ```
 
-至少确认以下项目：
+初始化使用 `huahuo-server-local` 项目、`local-db` profile、独立 PostgreSQL 和 Redis、本地文件存储以及各角色的随机凭据。处理节点默认停用（`PROCESSING_NODES_ENABLED=false`）。初始化会保留已有配置和卷。从旧版切换时先按[本地开发手册](docs/runbooks/local-development.md)核对原数据库、项目和端口。
 
-- `APP_ENV`：本地 `development`，测试 `test`，生产 `production`。Docker 的 `NODE_ENV=production` 不代表业务环境是生产。
-- 数据库：为 API/Admin/Worker/Scheduler/migrate 分别填写 `DATABASE_*_URL` 和所需 TLS/CA；不要把所有角色改成数据库管理员。RDS 账号、库、网络和权限须已准备。
-- Redis：容器通过 `redis:6379` 或实际共享私网地址连接，宿主调试使用宿主可达地址；逻辑 DB 和前缀保持一致，`127.0.0.1` 在容器中指向容器自身。
-- 鉴权：准备 `APP_TOKEN_SECRET`、`ADMIN_SESSION_SECRET`、Ed25519 JWT 密钥（仅签发与网关统一认证使用）。服务间 ServiceKey 已移除。JWT 的 PEM 按模板要求进行 Base64 编码；不要为重新部署轮换已有密钥。
-- 地址：`APP_PUBLIC_BASE_URL` 给客户端使用，`ADMIN_PUBLIC_BASE_URL` 对应管理页面 Origin，`API_SERVICE_BASE_URL` 给其他服务/解析回调使用。地址必须从调用方可达，不能把容器名或 localhost 当作跨机地址。
-- 存储和可选外部服务：选择实际存储驱动，配置 Bucket/前缀、Milvus、模型等；不要为了健康检查随意启用短信、模型或云资源操作。
+在本机 `.env` 私下填入 `HUAHUO_MESSAGE_URL`，使用 Auth 的 huahuo-server 项目、elon 渠道发送地址。验证码由统一渠道接收；旧的 `SMS_FEISHU_WEBHOOK_URL` 和 `SMS_FEISHU_SIGNING_SECRET` 已停用，机器人凭据仅由 Auth 管理。阿里云发送所需设置见 [短信配置](docs/runbooks/sms.md)。
 
-**本地开发与当前测试服共用数据库及云资源。** 本地迁移、改配置或开停节点可能直接影响测试服，不能把它当作可随意清空的本地数据。需要完全独立环境时使用新的 Compose project、独立凭据/卷和 `local-db` 模板；自动化集成测试已有独立依赖，不必改业务 `.env`。
+登录时 API 会校验 App 提交的用户协议和隐私政策版本。初始化写入的两个版本与当前 App 一致。
 
 ### 3. 构建、迁移并启动
 
-以下用于准备好的开发配置或全新隔离环境；现有测试/生产更新使用后文发布流程。连接共享库时先核对已审迁移与仍在运行的测试版本，确认兼容后才执行迁移，不能把它当作每次启动前的数据库重置。
-
 ```bash
-pnpm compose --env-file .env config --quiet
-pnpm compose --env-file .env build
-
-# 常规共享/RDS 模式只需本地 Redis：
-pnpm compose --env-file .env up -d redis
-# 仅全新 local-db 环境，改用：
-# docker compose --env-file .env --profile local-db up -d postgres redis
-
-# 迁移单独执行；成功后才继续启动。
-pnpm compose --env-file .env run --rm --no-deps migrate
-
-# 四个应用角色及独立 HTTP 网关。
-pnpm compose --env-file .env up -d --no-build api-server admin worker scheduler
-pnpm compose --env-file .env ps -a
-curl --fail http://127.0.0.1:3000/health/ready
-curl --fail http://127.0.0.1:3001/health/ready
+docker compose --env-file .env up -d --wait postgres redis
+pnpm compose:up
+curl --fail --retry 10 --retry-connrefused http://127.0.0.1:3000/health/ready
+curl --fail --retry 10 --retry-connrefused http://127.0.0.1:3001/health/ready
 ```
 
-`run --rm migrate` 成功后容器会移除；由 Compose 创建的 migrate 显示 `Exited (0)` 也是正常状态。应用启动不自动迁移；首次依赖尚未 ready 时查看日志并确认其健康，不靠清库或重新生成密码解决连接失败。
+Compose 先运行一次性 `migrate`，成功退出后启动 API、Admin、Worker 和 Scheduler。用 `docker compose --env-file .env ps -a` 查看状态，`migrate` 显示 `Exited (0)` 表示迁移成功。
 
-Admin 页面为 `http://127.0.0.1:3001/admin`，没有默认管理员或公开注册。首次账号使用 [Admin bootstrap](docs/runbooks/p02-identity.md) 的 stdin JSON 方式创建；已有账号时不重复初始化。
+App 调试使用 `HUAHUO_SERVER=http://127.0.0.1:3000`，受保护的业务接口仍需通过现有可信鉴权入口。Admin 页面为 `http://127.0.0.1:3001/admin`。首次账号通过 stdin JSON 创建。 [Admin bootstrap](docs/runbooks/p02-identity.md#管理员-cli-和会话)
+
+### 其他环境与调试方式
+
+| 模板 | 场景 |
+| --- | --- |
+| [.env.example](.env.example) | 主配置示例，按需准备已有服务连接 |
+| [.env.compose.local.example](.env.compose.local.example) | 手动准备独立 PostgreSQL 和 Redis，使用 `local-db` profile |
+| [.env.compose.cloud.example](.env.compose.cloud.example) | 使用可达数据库地址的云端 Compose 联调 |
+| [.env.host.example](.env.host.example) | 在宿主运行 Node，通过宿主可达的地址连接依赖 |
+
+不同目标各自保管配置、数据库角色凭据和 TLS 设置。宿主调试和已有 Compose 环境见 [本地开发手册](docs/runbooks/local-development.md)。
 
 ## 配置放在哪里
 
-- **ENV / 部署配置**：连接、凭据、监听、公开/内部服务地址、部署总开关、固定模型规格和 tokenizer/集合绑定。
-- **Admin → 运行配置 / PostgreSQL**：业务功能、任务并发/重试、文件额度、RAG 预算及发布排空预算。修改业务参数不要再添加一条重复 ENV 覆盖路径。
-- **处理节点**：已有节点的运行参数在后台修改，新增节点通过受审查的代码清单/迁移发布；登记后默认接收匹配任务，无单独启用开关。凭据保留在运行环境，不写进节点 JSON。
+- **ENV / 部署配置**：连接、凭据、监听、公开/内部服务地址、云控制开关、固定模型规格和集合绑定。
+- **Admin → 运行配置 / PostgreSQL**：业务功能、任务并发/重试、文件额度、正文索引预算及发布排空预算。修改业务参数不要再添加一条重复 ENV 覆盖路径。
+- **处理节点**：启用处理节点的环境可在后台修改已有节点，新增节点通过受审查的代码清单或迁移发布。凭据保留在运行环境。
 
 环境按部署用途区分：`development` 是本地开发，`test` 是线上测试，`production` 是线上生产。分支名、Docker 的 NODE_ENV 和服务器是否能访问内网都不能代替 APP_ENV。
 
-云端开停机与解析 API 调用是两个独立权限：`PROCESSING_NODES_CLOUD_CONTROL_ENABLED` 控制云操作，`PROCESSING_NODES_ENABLED` 控制私网解析调用。线上测试、线上生产的云控制默认开启；本地保留按完整 RAM 凭据或节点调用配置判断的原有规则，显式 false 始终优先。非本地部署使用各自配置，不能沿用开发环境的 APP_ENV：
+本地初始化通过 `PROCESSING_NODES_ENABLED=false` 跳过处理节点。需要联调解析时，在对应环境开启并配置节点。`PROCESSING_NODES_CLOUD_CONTROL_ENABLED` 独立控制云端启停，测试和生产默认允许。非本地部署使用各自的 `APP_ENV` 和凭据。
 
 ```dotenv
 # 线上测试使用 test；线上生产使用 production。
 APP_ENV=test
 PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true
 # ALIYUN_RAM_ACCESS_KEY_ID / ALIYUN_RAM_ACCESS_KEY_SECRET 沿用已授权的实际凭据。
-# PROCESSING_NODES_ENABLED 按既有内网解析配置保留，不随云控制一起修改。
 ```
 
 本期测试发布在写库前核对五角色的 APP_ENV，并核对四常驻角色的云控制开关和完整 RAM 凭据；migrate 不注入云凭据。旧 ENV 若显式为 false，需先按[测试配置片段](resources/processing-nodes/test-control.env.example)改为 true 并重新创建容器。此断言只验证本地配置，不调用云接口，RAM 实际权限和网络仍需验收；解析 API 是否可达不影响云端开机。详见 [运行配置](docs/runbooks/runtime-configuration.md) 和[本期验收边界](docs/acceptance/cloud-control-environments.md)。
@@ -201,7 +213,7 @@ pnpm test:integration
 
 CI 的 APP_ENV 也使用 test，但隔离运行器会显式关闭云控制及真实供应商，不继承业务凭据；它与测试服务器的部署授权分开。
 
-宿主直接运行不会自动加载 `.env`，应明确选择宿主环境文件，在不同终端运行需要的角色，例如：
+默认使用 Compose 开发。需要宿主热重载或断点时，可用 [宿主 Node 调试](docs/runbooks/local-development.md#宿主-node-调试)。现有 Node 入口也支持明确选择各角色的宿主环境文件，例如：
 
 ```bash
 node --env-file=.env.host --import tsx src/entrypoints/api-server.ts
@@ -210,7 +222,7 @@ node --env-file=.env.host.worker --import tsx src/entrypoints/worker.ts
 # Admin / Scheduler 同理；不要将 API 数据库账号复用给其他角色。
 ```
 
-`.env.host` 需自行从模板准备；宿主直连 Redis/PG 还需实际可达地址或受控端口，不假定 Compose 已公开它们。仅预览 Admin UI 可运行 `pnpm dev:admin-ui`，默认 `http://127.0.0.1:4173/admin/` 是示例模式；真实管理操作使用运行中的 Admin 服务。
+`.env.host` 需自行从模板准备；宿主直连 Redis/PG 还需实际可达地址或受控端口，不假定 Compose 已公开它们。`pnpm dev:admin-ui` 启动 UI 开发服务，默认 `http://127.0.0.1:4173/admin/`；已删除示例登录绕过，登录及真实管理操作需使用有同源 API 的 Admin 服务。
 
 没有宿主 pnpm 时可用 `bash scripts/tooling.sh install --frozen-lockfile` 及 `bash scripts/tooling.sh typecheck` 等工具容器命令；容器只挂 Server。Compose 编排、隔离依赖和 App 参照脚本仍在宿主执行，不能给业务容器挂 Docker socket。
 
@@ -235,7 +247,7 @@ node --env-file=.env.host.worker --import tsx src/entrypoints/worker.ts
 - 后端只在本仓库修改；同级 App 只读参照，不合并为父级 workspace，也不运行会写 App 的 Flutter 命令。
 - 使用严格 TypeScript + ESM、项目 pin 和锁文件；真实配置、凭据、签名 URL、原始敏感日志不进入 Git。
 - 数据库关联使用普通 ID 与必要索引，**不新增物理外键或模拟外键触发器**；存在性、归属、并发和清理由 Service/Repository 在事务边界处理。
-- 测试服已上线，`0001_initial_schema.sql` 与所有已执行迁移冻结；后续新增编号，不改历史 SQL/checksum、不在启动时 DROP 或重置。
+- 当前本机开发基线从空库开始，后续按编号追加迁移。旧迁移链留在 Git 历史中。已应用迁移的校验和冻结，应用启动不重置数据库。 [本机基线切换](docs/runbooks/local-development.md#本机基线切换)
 - CI 使用独立 PG/Redis，不携带生产凭据或调用真实付费业务。分别记录单元替身、真实依赖、实际环境验收，不能混写证据。
 - 具体工作约束以 [AGENTS.md](AGENTS.md) 为准；发布准备使用 [huahuo-release Skill](.agents/skills/huahuo-release/SKILL.md)，普通开发不自动获得部署权限。
 
@@ -257,7 +269,11 @@ Docker JSON 日志继续交给现有 Dozzle。按角色、时间和路由找到 
 | [认证与 Admin](docs/runbooks/p02-identity.md) | 用户 JWT、会话、管理员初始化 |
 | [运行配置](docs/runbooks/runtime-configuration.md) | ENV/数据库边界、节点及业务参数 |
 | [文档提取](docs/runbooks/document-extraction.md) / [解析机](docs/runbooks/document-parser-machine.md) | 异步解析、稳定 UUID、云操作与协调 |
-| [知识库](docs/runbooks/milvus.md) / [文本入库](docs/runbooks/text-ingestion.md) | BM25、笔记混合检索及原文管理 |
+| [知识库](docs/runbooks/milvus.md) / [文本入库](docs/runbooks/text-ingestion.md) | 正文解析、入库、索引维护及原文管理 |
 | [短信](docs/runbooks/sms.md) / [对象存储](docs/runbooks/user-storage-layout.md) | 供应商配置与存储布局 |
 | [发布规范](docs/runbooks/standard-release.md) / [发布冒烟](docs/runbooks/release-smoke.md) | 候选、迁移、配置、退出及验收 |
 | [进度](docs/progress.md) / [验收记录](docs/acceptance/) | 当前实现和已知未验收事项 |
+
+### 管理后台的统一授权
+
+开启飞书统一登录时，在花火 Auth「用户与角色」中选择当前后台与环境，设置默认角色或为同事单独指定普通管理员、超级管理员或禁止登录。业务通过 `/admin/api/v1/roles` 发布可选角色。已登录的飞书会话在下一次受保护请求时使用当前权限。本地已停用的账号继续受停用限制。

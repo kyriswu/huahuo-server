@@ -1,0 +1,67 @@
+import { ServiceHttpClient, readJsonResponse } from './http-client.js';
+import { LinkError, type LinkProvider, type Platform } from '../lib/link-extraction/index.js';
+import { articleNodes } from '../lib/link-extraction/wechat.js';
+import { justOnePaths, type RecordCall } from './link-resolution/catalog.js';
+import { localWorkId, redirectWorkId } from './link-resolution/work-id.js';
+import { access, mapBilibili, mapDouyin, mapNote, object, string } from './link-resolution/normalize.js';
+
+const endpoints = {
+  xiaohongshu:{ path:justOnePaths.xiaohongshu, key:'noteId' },
+  bilibili:{ path:justOnePaths.bilibili, key:'bvid' },
+  douyin:{ path:justOnePaths.douyin, key:'videoId' },
+};
+
+export class JustOneApiAdapter implements LinkProvider {
+  private readonly http: ServiceHttpClient;
+  constructor(private readonly token?: string, private readonly fetchImpl: typeof fetch = fetch, private readonly record?: RecordCall) {
+    this.http = new ServiceHttpClient({fetchImpl});
+  }
+  private async get(path: string, key: string, value: string, signal: AbortSignal) {
+    if (!this.token) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+    const url = new URL('/api/' + path, 'https://api.justoneapi.com');
+    url.searchParams.set('token',this.token);
+    url.searchParams.set(key,value);
+    try {
+      return await this.http.request(url,{signal},{timeoutMs:60_000},async response => {
+        if (!response.ok) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+        const body = object(await readJsonResponse(response,4 * 1024 * 1024));
+        if (body.code !== 0) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+        this.record?.(url.pathname,'success');
+        return body.data;
+      });
+    } catch (error) {
+      if (!signal.aborted) this.record?.(url.pathname,'failed');
+      if (signal.aborted || error instanceof Error && error.name === 'TimeoutError') throw new LinkError('LINK_EXTRACTION_TIMEOUT');
+      throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+    }
+  }
+
+  private async workId(platform: keyof typeof endpoints, original: string, signal: AbortSignal) {
+    const local = await localWorkId(platform, original, signal, this.fetchImpl);
+    if (local) return local;
+    signal.throwIfAborted();
+    const result = object(await this.get(platform + '/share-url-transfer/v1','shareUrl',original,signal));
+    const target = string(result.redirect_url);
+    const url = URL.parse(target);
+    const id = url && redirectWorkId(platform,url);
+    if (!id) throw new LinkError('LINK_ACCESS_UNKNOWN');
+    return id;
+  }
+
+  async resolve(platform: Platform, original: string, signal: AbortSignal) {
+    if (platform === 'wechat') {
+      const article = object(await this.get(justOnePaths.wechat,'articleUrl',original,signal));
+      access(article);
+      if (!string(article.html).trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
+      return {title:string(article.title),nodes:articleNodes(string(article.html))};
+    }
+    if (platform === 'huahuo' || platform === 'xiaoyuzhou') throw new LinkError('LINK_SOURCE_UNAVAILABLE');
+    if (!this.token) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+    const endpoint = endpoints[platform];
+    const id = await this.workId(platform,original,signal);
+    const data = await this.get(endpoint.path, endpoint.key, id, signal);
+    if (platform === 'bilibili') return mapBilibili(data,id);
+    if (platform === 'douyin') return mapDouyin(data,id);
+    return mapNote(data,id,() => this.get(justOnePaths.noteVideo,'noteId',id,signal));
+  }
+}

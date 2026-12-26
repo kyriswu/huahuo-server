@@ -1,0 +1,9 @@
+Speaker verification model: CAM++, iic/speech_campplus_sv_zh-cn_16k-common.
+Model card and license declaration:
+https://modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common
+The model card declares Apache License 2.0. The Docker image supplies the
+Apache License 2.0 text in /usr/share/common-licenses/Apache-2.0.
+
+The ONNX export is distributed by the sherpa-onnx project:
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models
+The artifact filename and SHA-256 are recorded in model_lock.py.

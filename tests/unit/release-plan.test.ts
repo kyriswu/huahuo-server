@@ -76,6 +76,38 @@ describe('reviewed release plan', () => {
     plan.services = ['admin']; plan.database.migrations = ['0002_schema.sql'];
     await expect(validateReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_INVALID');
   });
+  it('allows CI to review maintenance while the ordinary deploy check stops it', async () => {
+    plan.rollout = { mode: 'maintenance', impact: 'Legacy callers', steps: 'Pause writes', recovery: 'Reconcile the ledger' };
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ automaticReleaseReady: false });
+    await expect(validateReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_INCOMPATIBLE');
+    plan.rollout.mode = 'staged';
+    plan.rollout.pendingPrerequisites = ['Confirm old callers have retired'];
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ automaticReleaseReady: false });
+    plan.rollout.pendingPrerequisites = [];
+    await expect(validateReleasePlan(plan, root)).resolves.toMatchObject({ automaticReleaseReady: true });
+  });
+  it('requires the optional preflight and compatibility evidence files to exist in the approved paths', async () => {
+    const migration = '0002_schema.sql';
+    plan.database.migrations = [migration];
+    const preflight = `scripts/release/changes/${plan.id}/preflight-db.sql`;
+    plan.database.preflightSql = preflight;
+    plan.database.preflightThrough = migration;
+    plan.database.compatibilityEvidence = { test: 'tests/integration/legacy-schema.test.ts', caseName: 'old schema reads' };
+    await put(`migrations/${migration}`, 'SELECT 1;');
+    await verifyFile();
+    commit();
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_FILE_INVALID');
+    await put(preflight, "SELECT 'old_rows' AS check_name, true AS ok;");
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_FILE_INVALID');
+    await put(plan.database.compatibilityEvidence.test, 'export {};');
+    commit();
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ migrationCount: 1 });
+    delete plan.database.compatibilityEvidence.caseName;
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_COMPATIBILITY_CASE_REQUIRED');
+    plan.database.compatibilityEvidence.caseName = 'old schema reads';
+    plan.database.preflightThrough = '0003_unknown.sql';
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_INVALID');
+  });
   it('requires every cumulative migration since the deployed base, not just the latest commit', async () => {
     await put('migrations/0002_first.sql', 'SELECT 1;'); commit();
     await put('migrations/0003_second.sql', 'SELECT 2;'); await verifyFile(); commit();
@@ -187,6 +219,56 @@ describe('reviewed release plan', () => {
     await put('migrations/0001_initial_schema.sql', 'CREATE TABLE fixture(id integer);\n');
     await put('src/config/config.ts', 'export const changed = true;'); commit();
     await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_CONFIG_REVIEW_REQUIRED');
+  });
+  it('reads the fresh-only baseline consolidation plan and refuses automatic deployment', async () => {
+    plan.baseRevision = '65e03b27afcbd97876db4c08ef01df754b9426dc';
+    plan.database.bootstrap = 'fresh-only';
+    plan.database.migrations = ['0001_initial_schema.sql'];
+    plan.database.dataChange = { mode: 'inline', reason: 'Initialize a replacement local database.' };
+    plan.compatibility.database = false;
+    await verifyFile(); await save();
+    await expect(readReleasePlan(root)).resolves.toEqual(plan);
+    await expect(validateReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_INCOMPATIBLE');
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_BASE_INVALID');
+
+    plan.compatibility.database = true;
+    await save();
+    await expect(readReleasePlan(root)).rejects.toThrow('RELEASE_PLAN_INVALID');
+    plan.compatibility.database = false;
+
+    plan.database.migrations.push('0002_extra.sql');
+    await save();
+    await expect(readReleasePlan(root)).rejects.toThrow('RELEASE_PLAN_INVALID');
+    plan.database.migrations.pop();
+
+    plan.baseRevision = base;
+    await save();
+    await expect(readReleasePlan(root)).rejects.toThrow('RELEASE_PLAN_INVALID');
+  });
+  it('reviews one baseline replacement and freezes that file on the same fresh-only plan', async () => {
+    const objectDirectory = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    await put('.git/objects/info/alternates', objectDirectory);
+    plan.baseRevision = '65e03b27afcbd97876db4c08ef01df754b9426dc';
+    git('checkout', '--quiet', '--detach', plan.baseRevision);
+    await rm(join(root, 'migrations'), { recursive: true });
+    await put('migrations/0001_initial_schema.sql', 'SELECT 1;');
+    plan.database.bootstrap = 'fresh-only';
+    plan.database.migrations = ['0001_initial_schema.sql'];
+    plan.database.dataChange = { mode: 'inline', reason: 'Initialize a replacement local database.' };
+    plan.compatibility.database = false;
+    await verifyFile(); const resetRevision = commit();
+
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ migrationCount: 1, automaticReleaseReady: false });
+    await put('migrations/0001_initial_schema.sql', 'SELECT 3;');
+    git('add', 'migrations/0001_initial_schema.sql');
+    const rewrittenMerge = git('commit-tree', git('write-tree'), '-p', resetRevision, '-p', plan.baseRevision, '-m', 'modify in merge');
+    git('reset', '--hard', rewrittenMerge);
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_MIGRATION_HISTORY_CHANGED');
+
+    git('reset', '--hard', resetRevision);
+    await put('migrations/0001_initial_schema.sql', 'SELECT 2;'); commit();
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_MIGRATION_HISTORY_CHANGED');
   });
   it('rejects unknown and divergent deployed baselines', async () => {
     plan.baseRevision = 'f'.repeat(40); await expect(validateReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_BASE_INVALID');

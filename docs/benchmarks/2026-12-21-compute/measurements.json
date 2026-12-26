@@ -1,0 +1,5843 @@
+{
+  "schemaVersion": 1,
+  "campaignDate": "2026-12-21",
+  "experiments": [
+    {
+      "sourceReceiptSha256": "18adf02069e05526ca8e9537c91bdbd8c88ac0055e32fa8289e97f450455ea77",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-a10-4c15-b16-final",
+        "stage": "asr-host-and-availability-final",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.90GHz",
+          "cpuCapacity": 4,
+          "cpuAffinity": 4,
+          "memoryLimitBytes": 16106127360,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 75.242,
+            "readySec": 75.242,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 20,
+            "wallSec": 99.214,
+            "audioSec": 6000,
+            "throughput": 60.4754,
+            "p50": 9.878,
+            "p95": 10.653,
+            "p99": 10.653,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 20,
+                "p95": 10.653,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12519,
+            "gpuMean": 56.4,
+            "gpuP95": 93,
+            "cpuCores": 1.988,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8269.8,
+            "gpuOom": 0,
+            "torchPeakMiB": 12202,
+            "stageSec": {
+              "stage_decode": 2.714,
+              "stage_inference": 192.037
+            },
+            "measuredStartEpoch": 1797790468.144,
+            "measuredEndEpoch": 1797790567.357
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790570.0673018
+      }
+    },
+    {
+      "sourceReceiptSha256": "e806e921a823c6f8352719d3a2a7027e114891f98ab5ddc8447804731bc4e124",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-a10-4c15-host-r2",
+        "stage": "asr-host-budget-comparison",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.90GHz",
+          "cpuCapacity": 4,
+          "cpuAffinity": 4,
+          "memoryLimitBytes": 16106127360,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 74.445,
+            "readySec": 74.445,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 14,
+            "wallSec": 91.977,
+            "audioSec": 4200,
+            "throughput": 45.6635,
+            "p50": 12.921,
+            "p95": 13.701,
+            "p99": 13.701,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 10377,
+            "gpuMean": 54.82,
+            "gpuP95": 90,
+            "cpuCores": 1.922,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8293.2,
+            "gpuOom": 0,
+            "torchPeakMiB": 10060,
+            "stageSec": {
+              "stage_decode": 1.949,
+              "stage_inference": 179.18
+            },
+            "measuredStartEpoch": 1797789354.337,
+            "measuredEndEpoch": 1797789446.315
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 72.836,
+            "readySec": 72.836,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 14,
+            "wallSec": 94.326,
+            "audioSec": 4200,
+            "throughput": 44.5266,
+            "p50": 13.428,
+            "p95": 14.21,
+            "p99": 14.21,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 10369,
+            "gpuMean": 54.37,
+            "gpuP95": 80,
+            "cpuCores": 1.861,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8525.6,
+            "gpuOom": 0,
+            "torchPeakMiB": 10064,
+            "stageSec": {
+              "stage_decode": 1.962,
+              "stage_inference": 182.971
+            },
+            "measuredStartEpoch": 1797789522.852,
+            "measuredEndEpoch": 1797789617.177
+          }
+        ],
+        "overlay": {
+          "settings.py": "0b91533b0db89dc96a2a5964fe6171657088a35df6a3ae68a61c0a7d3ebb6774",
+          "engine.py": "ab2c222bf6f7ee66ad7bac82e700afb0590807d1f4dd93aa7fa0bd9deebb5b2f",
+          "main.py": "0b9b0e5dabd6a080e94a3567cf4bcf539421def7457361cdfd22d0ffb5473afb"
+        },
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789619.8890917
+      }
+    },
+    {
+      "sourceReceiptSha256": "6bad10866342e16ea7d4c90dd6029546cd2777f64454617855921d59b5cb6051",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-a10-6c24-final-sweep",
+        "stage": "asr-final-image-profile-comparison",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.90GHz",
+          "cpuCapacity": 6,
+          "cpuAffinity": 6,
+          "memoryLimitBytes": 25200861184,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 3,
+            "batch": 120,
+            "nanoBatch": 12,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 73.64,
+            "readySec": 73.64,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 16,
+            "wallSec": 99.109,
+            "audioSec": 4800,
+            "throughput": 48.4316,
+            "p50": 12.394,
+            "p95": 13.056,
+            "p99": 13.056,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 16,
+                "p95": 13.056,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 11563,
+            "gpuMean": 57.52,
+            "gpuP95": 89,
+            "cpuCores": 1.84,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8284.5,
+            "gpuOom": 0,
+            "torchPeakMiB": 11246,
+            "stageSec": {
+              "stage_decode": 2.089,
+              "stage_inference": 192.456
+            },
+            "measuredStartEpoch": 1797789940.195,
+            "measuredEndEpoch": 1797790039.304
+          },
+          {
+            "requested": 2,
+            "threads": 3,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 72.033,
+            "readySec": 72.033,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 20,
+            "wallSec": 92.194,
+            "audioSec": 6000,
+            "throughput": 65.0804,
+            "p50": 9.115,
+            "p95": 9.885,
+            "p99": 9.885,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 20,
+                "p95": 9.885,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12507,
+            "gpuMean": 60.19,
+            "gpuP95": 100,
+            "cpuCores": 1.894,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8217.8,
+            "gpuOom": 0,
+            "torchPeakMiB": 12190,
+            "stageSec": {
+              "stage_decode": 2.558,
+              "stage_inference": 176.811
+            },
+            "measuredStartEpoch": 1797790115.052,
+            "measuredEndEpoch": 1797790207.245
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790209.9534395
+      }
+    },
+    {
+      "sourceReceiptSha256": "44758108e6b3702ad768df618c1d16990ed7bceb386a0f36b67911140df3904b",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-a10-8c32-final-sweep",
+        "stage": "asr-final-image-profile-comparison",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.90GHz",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656066048,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 73.639,
+            "readySec": 73.639,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 16,
+            "wallSec": 95.916,
+            "audioSec": 4800,
+            "throughput": 50.0436,
+            "p50": 11.889,
+            "p95": 12.731,
+            "p99": 12.731,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 16,
+                "p95": 12.731,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 10377,
+            "gpuMean": 60.26,
+            "gpuP95": 86,
+            "cpuCores": 2.139,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8447.5,
+            "gpuOom": 0,
+            "torchPeakMiB": 10060,
+            "stageSec": {
+              "stage_decode": 2.341,
+              "stage_inference": 186.347
+            },
+            "measuredStartEpoch": 1797789972.682,
+            "measuredEndEpoch": 1797790068.598
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 12,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 72.034,
+            "readySec": 72.034,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 16,
+            "wallSec": 97.13,
+            "audioSec": 4800,
+            "throughput": 49.4181,
+            "p50": 12.137,
+            "p95": 12.91,
+            "p99": 12.91,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 16,
+                "p95": 12.91,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 11545,
+            "gpuMean": 58.72,
+            "gpuP95": 95,
+            "cpuCores": 2.295,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8312.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 11264,
+            "stageSec": {
+              "stage_decode": 2.09,
+              "stage_inference": 189.411
+            },
+            "measuredStartEpoch": 1797790144.34,
+            "measuredEndEpoch": 1797790241.471
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 72.04,
+            "readySec": 72.04,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 21,
+            "wallSec": 96.522,
+            "audioSec": 6300,
+            "throughput": 65.27,
+            "p50": 9.116,
+            "p95": 9.643,
+            "p99": 9.648,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 21,
+                "p95": 9.643,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12467,
+            "gpuMean": 63.61,
+            "gpuP95": 100,
+            "cpuCores": 1.925,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8279.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 12222,
+            "stageSec": {
+              "stage_decode": 2.648,
+              "stage_inference": 182.76
+            },
+            "measuredStartEpoch": 1797790317.257,
+            "measuredEndEpoch": 1797790413.779
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 24,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 72.032,
+            "readySec": 72.032,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 21,
+            "wallSec": 94.666,
+            "audioSec": 6300,
+            "throughput": 66.5495,
+            "p50": 8.857,
+            "p95": 9.635,
+            "p99": 9.885,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 21,
+                "p95": 9.635,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12487,
+            "gpuMean": 63.73,
+            "gpuP95": 98,
+            "cpuCores": 2.091,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8445.2,
+            "gpuOom": 0,
+            "torchPeakMiB": 12218,
+            "stageSec": {
+              "stage_decode": 2.693,
+              "stage_inference": 179.701
+            },
+            "measuredStartEpoch": 1797790489.531,
+            "measuredEndEpoch": 1797790584.197
+          },
+          {
+            "requested": 1,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 24,
+            "speakerBatch": 16,
+            "capacity": 1,
+            "loadSec": 43.219,
+            "readySec": 43.219,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 16,
+            "wallSec": 93.289,
+            "audioSec": 4800,
+            "throughput": 51.4533,
+            "p50": 5.814,
+            "p95": 6.067,
+            "p99": 6.067,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 16,
+                "p95": 6.067,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 5903,
+            "gpuMean": 55,
+            "gpuP95": 90,
+            "cpuCores": 1.564,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 7934,
+            "gpuOom": 0,
+            "torchPeakMiB": 5594,
+            "stageSec": {
+              "stage_decode": 1.949,
+              "stage_inference": 89.088
+            },
+            "measuredStartEpoch": 1797790631.144,
+            "measuredEndEpoch": 1797790724.432
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790727.1465394
+      }
+    },
+    {
+      "sourceReceiptSha256": "066862a6749ad33654b97c770c38a4d8a1eb19851cd3cc25d024afba70bdeeba",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-a10-i-4c15-d-r2",
+        "stage": "initial-measured",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuQuota": null,
+          "memoryLimit": null
+        },
+        "runs": [
+          {
+            "requested": 1,
+            "threads": "auto",
+            "batch": 120,
+            "capacity": 1,
+            "loadSec": 45.63,
+            "readySec": 45.63,
+            "warmHash": "3cb27df9ce1e524a",
+            "ok": true,
+            "tasks": 4,
+            "wallSec": 6.591,
+            "audioSec": 144,
+            "throughput": 21.8464,
+            "p50": 1.52,
+            "p95": 1.771,
+            "textHashes": [
+              "c6edf604ddf335b4"
+            ],
+            "charRange": [
+              114,
+              114
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 4089,
+            "gpuMean": 6.36,
+            "gpuP95": 51,
+            "ramPeakMiB": 0,
+            "cpuCores": 0,
+            "throttledPeriods": 0,
+            "gpuOom": 0,
+            "torchPeakMiB": 4566,
+            "stageSec": {
+              "stage_decode": 0.428,
+              "stage_inference": 6.737
+            }
+          },
+          {
+            "requested": 2,
+            "threads": "auto",
+            "batch": 120,
+            "capacity": 2,
+            "loadSec": 72.833,
+            "readySec": 72.833,
+            "warmHash": "3cb27df9ce1e524a",
+            "ok": true,
+            "tasks": 4,
+            "wallSec": 5.585,
+            "audioSec": 144,
+            "throughput": 25.7854,
+            "p50": 2.541,
+            "p95": 3.041,
+            "textHashes": [
+              "c6edf604ddf335b4"
+            ],
+            "charRange": [
+              114,
+              114
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 8821,
+            "gpuMean": 3.56,
+            "gpuP95": 42,
+            "ramPeakMiB": 0,
+            "cpuCores": 0,
+            "throttledPeriods": 0,
+            "gpuOom": 0,
+            "torchPeakMiB": 8506,
+            "stageSec": {
+              "stage_decode": 0.443,
+              "stage_inference": 10.939
+            }
+          }
+        ],
+        "pcmHash": "e812625783c61c7b",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797787328.5541918
+      }
+    },
+    {
+      "sourceReceiptSha256": "7ed2260dace8c1c062b01ce24f0124ed09c5e5518d6443f967caf309f192cb89",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-a10-i-8c32-b-sweep",
+        "stage": "asr-batch-sweep-mixed",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.90GHz",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656066048,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 1,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 1,
+            "loadSec": 45.652,
+            "readySec": 45.652,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 10,
+            "wallSec": 76.608,
+            "audioSec": 3000,
+            "throughput": 39.1606,
+            "p50": 7.579,
+            "p95": 8.087,
+            "p99": 8.087,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 4797,
+            "gpuMean": 52.78,
+            "gpuP95": 78,
+            "cpuCores": 1.44,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8086.1,
+            "gpuOom": 0,
+            "torchPeakMiB": 4566,
+            "stageSec": {
+              "stage_decode": 1.219,
+              "stage_inference": 73.866
+            },
+            "measuredStartEpoch": 1797788985.586,
+            "measuredEndEpoch": 1797789062.194
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 72.034,
+            "readySec": 72.034,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 14,
+            "wallSec": 83.819,
+            "audioSec": 4200,
+            "throughput": 50.1082,
+            "p50": 11.639,
+            "p95": 12.98,
+            "p99": 12.98,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 10381,
+            "gpuMean": 58.63,
+            "gpuP95": 89,
+            "cpuCores": 1.891,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8464.1,
+            "gpuOom": 0,
+            "torchPeakMiB": 10064,
+            "stageSec": {
+              "stage_decode": 1.881,
+              "stage_inference": 162.148
+            },
+            "measuredStartEpoch": 1797789137.955,
+            "measuredEndEpoch": 1797789221.774
+          }
+        ],
+        "overlay": {
+          "settings.py": "0b91533b0db89dc96a2a5964fe6171657088a35df6a3ae68a61c0a7d3ebb6774",
+          "engine.py": "ab2c222bf6f7ee66ad7bac82e700afb0590807d1f4dd93aa7fa0bd9deebb5b2f",
+          "main.py": "0b9b0e5dabd6a080e94a3567cf4bcf539421def7457361cdfd22d0ffb5473afb"
+        },
+        "pcmHash": "df2bf0050b3e4372",
+        "complete": false,
+        "reportedAt": 1797789224.3882227
+      }
+    },
+    {
+      "sourceReceiptSha256": "c14b3bc26207060156216596330355689f34038c30ba1dd275bc3b8b8d81aa94",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-a10-i-8c32-be-r1",
+        "stage": "initial-measured",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuQuota": null,
+          "memoryLimit": null
+        },
+        "runs": [
+          {
+            "requested": 1,
+            "threads": 4,
+            "batch": 120,
+            "capacity": 1,
+            "loadSec": 45.631,
+            "readySec": 45.631,
+            "warmHash": "3cb27df9ce1e524a",
+            "ok": true,
+            "tasks": 4,
+            "wallSec": 6.333,
+            "audioSec": 144,
+            "throughput": 22.7375,
+            "p50": 1.517,
+            "p95": 1.77,
+            "textHashes": [
+              "c6edf604ddf335b4"
+            ],
+            "charRange": [
+              114,
+              114
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 4089,
+            "gpuMean": 6.59,
+            "gpuP95": 51,
+            "ramPeakMiB": 0,
+            "cpuCores": 0,
+            "throttledPeriods": 0,
+            "gpuOom": 0,
+            "torchPeakMiB": 4566,
+            "stageSec": {
+              "stage_decode": 0.428,
+              "stage_inference": 6.592
+            }
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "capacity": 2,
+            "loadSec": 72.032,
+            "readySec": 72.032,
+            "warmHash": "3cb27df9ce1e524a",
+            "ok": true,
+            "tasks": 4,
+            "wallSec": 5.078,
+            "audioSec": 144,
+            "throughput": 28.3584,
+            "p50": 2.535,
+            "p95": 2.54,
+            "textHashes": [
+              "c6edf604ddf335b4"
+            ],
+            "charRange": [
+              114,
+              114
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 8821,
+            "gpuMean": 2.73,
+            "gpuP95": 18,
+            "ramPeakMiB": 0,
+            "cpuCores": 0,
+            "throttledPeriods": 0,
+            "gpuOom": 0,
+            "torchPeakMiB": 8504,
+            "stageSec": {
+              "stage_decode": 0.431,
+              "stage_inference": 10.178
+            }
+          },
+          {
+            "requested": 3,
+            "threads": "auto",
+            "batch": 120,
+            "capacity": 2,
+            "loadSec": 72.032,
+            "readySec": 97.669,
+            "warmHash": "3cb27df9ce1e524a",
+            "ok": true,
+            "tasks": 4,
+            "wallSec": 5.323,
+            "audioSec": 144,
+            "throughput": 27.051,
+            "p50": 2.53,
+            "p95": 2.791,
+            "textHashes": [
+              "c6edf604ddf335b4"
+            ],
+            "charRange": [
+              114,
+              114
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 8821,
+            "gpuMean": 2.72,
+            "gpuP95": 36,
+            "ramPeakMiB": 0,
+            "cpuCores": 0,
+            "throttledPeriods": 0,
+            "gpuOom": 0,
+            "torchPeakMiB": 8506,
+            "stageSec": {
+              "stage_decode": 0.381,
+              "stage_inference": 10.54
+            }
+          }
+        ],
+        "pcmHash": "e812625783c61c7b",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797787435.747227
+      }
+    },
+    {
+      "sourceReceiptSha256": "503fc5a1574fdc46f068c14043f575feee8e530c50943146ac5920f4a2cb36b1",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-a10-i-8c32-w-sweep",
+        "stage": "asr-worker-sweep",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.90GHz",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656070144,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 73.639,
+            "readySec": 73.639,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 26,
+            "wallSec": 79.005,
+            "audioSec": 4680,
+            "throughput": 59.2368,
+            "p50": 6.064,
+            "p95": 6.59,
+            "p99": 6.593,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 9887,
+            "gpuMean": 51.99,
+            "gpuP95": 91,
+            "cpuCores": 1.96,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8380.4,
+            "gpuOom": 0,
+            "torchPeakMiB": 9650,
+            "stageSec": {
+              "stage_decode": 3.231,
+              "stage_inference": 149.96
+            },
+            "measuredStartEpoch": 1797788359.803,
+            "measuredEndEpoch": 1797788438.808
+          },
+          {
+            "requested": 3,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 3,
+            "loadSec": 100.844,
+            "readySec": 100.844,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 25,
+            "wallSec": 79.002,
+            "audioSec": 4500,
+            "throughput": 56.9607,
+            "p50": 9.361,
+            "p95": 10.127,
+            "p99": 10.133,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 15223,
+            "gpuMean": 48.94,
+            "gpuP95": 89,
+            "cpuCores": 2.34,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 9375.4,
+            "gpuOom": 0,
+            "torchPeakMiB": 14998,
+            "stageSec": {
+              "stage_decode": 3.096,
+              "stage_inference": 222.534
+            },
+            "measuredStartEpoch": 1797788543.387,
+            "measuredEndEpoch": 1797788622.389
+          },
+          {
+            "requested": 4,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 4,
+            "loadSec": 129.657,
+            "readySec": 129.657,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 24,
+            "wallSec": 83.815,
+            "audioSec": 4320,
+            "throughput": 51.5421,
+            "p50": 13.898,
+            "p95": 14.457,
+            "p99": 14.712,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 20681,
+            "gpuMean": 44.27,
+            "gpuP95": 75,
+            "cpuCores": 2.616,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 9965.3,
+            "gpuOom": 0,
+            "torchPeakMiB": 20348,
+            "stageSec": {
+              "stage_decode": 3.038,
+              "stage_inference": 327.263
+            },
+            "measuredStartEpoch": 1797788755.784,
+            "measuredEndEpoch": 1797788839.598
+          },
+          {
+            "requested": 5,
+            "threads": 1,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 5,
+            "loadSec": 159.273,
+            "readySec": 159.273,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 24,
+            "wallSec": 88.177,
+            "audioSec": 4320,
+            "throughput": 48.9923,
+            "p50": 18.464,
+            "p95": 19.237,
+            "p99": 19.323,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 22067,
+            "gpuMean": 42.2,
+            "gpuP95": 73,
+            "cpuCores": 2.365,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 11803.1,
+            "gpuOom": 0,
+            "torchPeakMiB": 22242,
+            "stageSec": {
+              "stage_decode": 3.011,
+              "stage_inference": 420.073
+            },
+            "measuredStartEpoch": 1797789002.544,
+            "measuredEndEpoch": 1797789090.721
+          }
+        ],
+        "overlay": {
+          "settings.py": "b6b31123c1995e10b797551bb00232948776aeb26c2506c9964049a4d6fe577d",
+          "engine.py": "36258e00314deaa17455171b6236906fe75640833f95376289c731d0fdfd9ea3"
+        },
+        "pcmHash": "e812625783c61c7b",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789093.4420695
+      }
+    },
+    {
+      "sourceReceiptSha256": "f2f7738d60594c92769d68c99169f26076322bf0ea5945fb07773a87b3e6c8e1",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-l20-4c15-b16-b32-final",
+        "stage": "asr-host-and-availability-final",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor",
+          "cpuCapacity": 4,
+          "cpuAffinity": 4,
+          "memoryLimitBytes": 16106127360,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 56.028,
+            "readySec": 56.028,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 30,
+            "wallSec": 92.028,
+            "audioSec": 9000,
+            "throughput": 97.7964,
+            "p50": 6.076,
+            "p95": 6.602,
+            "p99": 6.603,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 30,
+                "p95": 6.602,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12573,
+            "gpuMean": 55.37,
+            "gpuP95": 90,
+            "cpuCores": 2.014,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8329.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 12190,
+            "stageSec": {
+              "stage_decode": 3.677,
+              "stage_inference": 174.498
+            },
+            "measuredStartEpoch": 1797790448.525,
+            "measuredEndEpoch": 1797790540.553
+          },
+          {
+            "requested": 2,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 32,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 54.433,
+            "readySec": 54.433,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 30,
+            "wallSec": 91.506,
+            "audioSec": 9000,
+            "throughput": 98.3542,
+            "p50": 6.078,
+            "p95": 6.589,
+            "p99": 6.589,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 30,
+                "p95": 6.589,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12465,
+            "gpuMean": 54.58,
+            "gpuP95": 89,
+            "cpuCores": 2.011,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8333.2,
+            "gpuOom": 0,
+            "torchPeakMiB": 12202,
+            "stageSec": {
+              "stage_decode": 3.685,
+              "stage_inference": 173.753
+            },
+            "measuredStartEpoch": 1797790598.451,
+            "measuredEndEpoch": 1797790689.957
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790692.6467326
+      }
+    },
+    {
+      "sourceReceiptSha256": "6452b890122ec363e8bcb742b25a8501aa5374cc68cd365d581873b5301c9f34",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-l20-4c15-host-r2",
+        "stage": "asr-host-budget-comparison",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor",
+          "cpuCapacity": 4,
+          "cpuAffinity": 4,
+          "memoryLimitBytes": 16106127360,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 56.032,
+            "readySec": 56.032,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 22,
+            "wallSec": 92.645,
+            "audioSec": 6600,
+            "throughput": 71.2399,
+            "p50": 8.355,
+            "p95": 8.989,
+            "p99": 8.993,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 10447,
+            "gpuMean": 53.87,
+            "gpuP95": 80,
+            "cpuCores": 1.913,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8285.4,
+            "gpuOom": 0,
+            "torchPeakMiB": 10064,
+            "stageSec": {
+              "stage_decode": 2.705,
+              "stage_inference": 177.776
+            },
+            "measuredStartEpoch": 1797789334.887,
+            "measuredEndEpoch": 1797789427.532
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 54.431,
+            "readySec": 54.431,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 22,
+            "wallSec": 94.644,
+            "audioSec": 6600,
+            "throughput": 69.7348,
+            "p50": 8.596,
+            "p95": 9.114,
+            "p99": 9.37,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 10447,
+            "gpuMean": 54.05,
+            "gpuP95": 78,
+            "cpuCores": 1.847,
+            "throttledPeriods": 1,
+            "ramPeakMiB": 8356.2,
+            "gpuOom": 0,
+            "torchPeakMiB": 10064,
+            "stageSec": {
+              "stage_decode": 2.668,
+              "stage_inference": 183.162
+            },
+            "measuredStartEpoch": 1797789485.443,
+            "measuredEndEpoch": 1797789580.087
+          }
+        ],
+        "overlay": {
+          "settings.py": "0b91533b0db89dc96a2a5964fe6171657088a35df6a3ae68a61c0a7d3ebb6774",
+          "engine.py": "ab2c222bf6f7ee66ad7bac82e700afb0590807d1f4dd93aa7fa0bd9deebb5b2f",
+          "main.py": "0b9b0e5dabd6a080e94a3567cf4bcf539421def7457361cdfd22d0ffb5473afb"
+        },
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789582.809013
+      }
+    },
+    {
+      "sourceReceiptSha256": "0a8bc4a72db4de7af2353f927c399e5445efa33ef809ef0a893273454277962e",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-l20-6c24-final-sweep",
+        "stage": "asr-final-image-profile-comparison",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor",
+          "cpuCapacity": 6,
+          "cpuAffinity": 6,
+          "memoryLimitBytes": 25200861184,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 3,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 55.234,
+            "readySec": 55.234,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 33,
+            "wallSec": 93.726,
+            "audioSec": 9900,
+            "throughput": 105.6273,
+            "p50": 5.565,
+            "p95": 6.34,
+            "p99": 6.34,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 33,
+                "p95": 6.34,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12481,
+            "gpuMean": 61.63,
+            "gpuP95": 89,
+            "cpuCores": 1.888,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8305.3,
+            "gpuOom": 0,
+            "torchPeakMiB": 12194,
+            "stageSec": {
+              "stage_decode": 4.024,
+              "stage_inference": 176.936
+            },
+            "measuredStartEpoch": 1797789920.152,
+            "measuredEndEpoch": 1797790013.877
+          },
+          {
+            "requested": 2,
+            "threads": 3,
+            "batch": 120,
+            "nanoBatch": 24,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 53.623,
+            "readySec": 53.623,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 32,
+            "wallSec": 94.543,
+            "audioSec": 9600,
+            "throughput": 101.5408,
+            "p50": 5.824,
+            "p95": 6.336,
+            "p99": 6.336,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 32,
+                "p95": 6.336,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12465,
+            "gpuMean": 55.85,
+            "gpuP95": 94,
+            "cpuCores": 1.871,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8505.6,
+            "gpuOom": 0,
+            "torchPeakMiB": 12202,
+            "stageSec": {
+              "stage_decode": 3.901,
+              "stage_inference": 178.617
+            },
+            "measuredStartEpoch": 1797790070.979,
+            "measuredEndEpoch": 1797790165.523
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790168.2431653
+      }
+    },
+    {
+      "sourceReceiptSha256": "997ab75565234943d6e809a50d6ef68b3e2136d60bf7a33c2ad37cba9546311a",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-l20-8c32-final-sweep",
+        "stage": "asr-final-image-profile-comparison",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656066048,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 55.233,
+            "readySec": 55.233,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 33,
+            "wallSec": 92.282,
+            "audioSec": 9900,
+            "throughput": 107.2794,
+            "p50": 5.56,
+            "p95": 6.073,
+            "p99": 6.074,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 33,
+                "p95": 6.073,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12455,
+            "gpuMean": 62.11,
+            "gpuP95": 92,
+            "cpuCores": 2.216,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8427.2,
+            "gpuOom": 0,
+            "torchPeakMiB": 12190,
+            "stageSec": {
+              "stage_decode": 4.014,
+              "stage_inference": 173.569
+            },
+            "measuredStartEpoch": 1797789921.664,
+            "measuredEndEpoch": 1797790013.947
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 24,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 53.622,
+            "readySec": 53.622,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 32,
+            "wallSec": 91.981,
+            "audioSec": 9600,
+            "throughput": 104.3694,
+            "p50": 5.822,
+            "p95": 6.076,
+            "p99": 6.076,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 32,
+                "p95": 6.076,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12601,
+            "gpuMean": 57.37,
+            "gpuP95": 94,
+            "cpuCores": 2.234,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8520.9,
+            "gpuOom": 0,
+            "torchPeakMiB": 12218,
+            "stageSec": {
+              "stage_decode": 3.792,
+              "stage_inference": 174.36
+            },
+            "measuredStartEpoch": 1797790071.008,
+            "measuredEndEpoch": 1797790162.989
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790165.6844008
+      }
+    },
+    {
+      "sourceReceiptSha256": "1b5d669f48173c2b5a8f74acc6a47f7a705e5cdd1b4b96f54b09a435137cc52f",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-l20-l-4c15-be-r1",
+        "stage": "initial-measured",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuQuota": null,
+          "memoryLimit": null
+        },
+        "runs": [
+          {
+            "requested": 1,
+            "threads": "auto",
+            "batch": 120,
+            "capacity": 1,
+            "loadSec": 34.422,
+            "readySec": 34.422,
+            "warmHash": "3cb27df9ce1e524a",
+            "ok": true,
+            "tasks": 4,
+            "wallSec": 4.312,
+            "audioSec": 144,
+            "throughput": 33.3914,
+            "p50": 1.014,
+            "p95": 1.264,
+            "textHashes": [
+              "c6edf604ddf335b4"
+            ],
+            "charRange": [
+              114,
+              114
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 4155,
+            "gpuMean": 5.22,
+            "gpuP95": 63,
+            "ramPeakMiB": 0,
+            "cpuCores": 0,
+            "throttledPeriods": 0,
+            "gpuOom": 0,
+            "torchPeakMiB": 4566,
+            "stageSec": {
+              "stage_decode": 0.329,
+              "stage_inference": 4.177
+            }
+          },
+          {
+            "requested": 2,
+            "threads": "auto",
+            "batch": 120,
+            "capacity": 2,
+            "loadSec": 54.426,
+            "readySec": 54.426,
+            "warmHash": "3cb27df9ce1e524a",
+            "ok": true,
+            "tasks": 4,
+            "wallSec": 3.814,
+            "audioSec": 144,
+            "throughput": 37.7599,
+            "p50": 1.783,
+            "p95": 2.029,
+            "textHashes": [
+              "c6edf604ddf335b4"
+            ],
+            "charRange": [
+              114,
+              114
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 8887,
+            "gpuMean": 3.9,
+            "gpuP95": 50,
+            "ramPeakMiB": 0,
+            "cpuCores": 0,
+            "throttledPeriods": 0,
+            "gpuOom": 0,
+            "torchPeakMiB": 8506,
+            "stageSec": {
+              "stage_decode": 0.432,
+              "stage_inference": 7.349
+            }
+          }
+        ],
+        "pcmHash": "e812625783c61c7b",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797787381.5558612
+      }
+    },
+    {
+      "sourceReceiptSha256": "20a577e4c02eafc3ada23360e6fd9288d7f57106e5f35153ed324c48c6d0ee8b",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-l20-l-8c32-b-sweep",
+        "stage": "asr-batch-sweep-mixed",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656061952,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 1,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 1,
+            "loadSec": 34.423,
+            "readySec": 34.423,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 17,
+            "wallSec": 78.117,
+            "audioSec": 5100,
+            "throughput": 65.287,
+            "p50": 4.546,
+            "p95": 4.801,
+            "p99": 4.801,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 4863,
+            "gpuMean": 56.64,
+            "gpuP95": 85,
+            "cpuCores": 1.537,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8076,
+            "gpuOom": 0,
+            "torchPeakMiB": 4566,
+            "stageSec": {
+              "stage_decode": 2.047,
+              "stage_inference": 73.931
+            },
+            "measuredStartEpoch": 1797788978.864,
+            "measuredEndEpoch": 1797789056.981
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 53.625,
+            "readySec": 53.625,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 21,
+            "wallSec": 79.087,
+            "audioSec": 6300,
+            "throughput": 79.6593,
+            "p50": 7.327,
+            "p95": 7.844,
+            "p99": 8.091,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 10443,
+            "gpuMean": 59.82,
+            "gpuP95": 82,
+            "cpuCores": 1.866,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8305.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 10060,
+            "stageSec": {
+              "stage_decode": 2.603,
+              "stage_inference": 148.804
+            },
+            "measuredStartEpoch": 1797789114.083,
+            "measuredEndEpoch": 1797789193.17
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 53.637,
+            "readySec": 53.637,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 28,
+            "wallSec": 78.254,
+            "audioSec": 8400,
+            "throughput": 107.3434,
+            "p50": 5.56,
+            "p95": 6.081,
+            "p99": 6.084,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 12527,
+            "gpuMean": 58.25,
+            "gpuP95": 89,
+            "cpuCores": 1.961,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8372.1,
+            "gpuOom": 0,
+            "torchPeakMiB": 12192,
+            "stageSec": {
+              "stage_decode": 3.419,
+              "stage_inference": 148.079
+            },
+            "measuredStartEpoch": 1797789250.259,
+            "measuredEndEpoch": 1797789328.513
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 24,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 53.623,
+            "readySec": 53.623,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 28,
+            "wallSec": 77.201,
+            "audioSec": 8400,
+            "throughput": 108.8071,
+            "p50": 5.55,
+            "p95": 5.829,
+            "p99": 5.83,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 12577,
+            "gpuMean": 61.65,
+            "gpuP95": 95,
+            "cpuCores": 2.171,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8372.5,
+            "gpuOom": 0,
+            "torchPeakMiB": 12194,
+            "stageSec": {
+              "stage_decode": 3.405,
+              "stage_inference": 144.2
+            },
+            "measuredStartEpoch": 1797789385.602,
+            "measuredEndEpoch": 1797789462.802
+          },
+          {
+            "requested": 1,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 32,
+            "speakerBatch": 16,
+            "capacity": 1,
+            "loadSec": 32.814,
+            "readySec": 32.814,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 21,
+            "wallSec": 76.217,
+            "audioSec": 6300,
+            "throughput": 82.6586,
+            "p50": 3.542,
+            "p95": 3.792,
+            "p99": 3.793,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 5969,
+            "gpuMean": 53.17,
+            "gpuP95": 88,
+            "cpuCores": 1.672,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8182.5,
+            "gpuOom": 0,
+            "torchPeakMiB": 5594,
+            "stageSec": {
+              "stage_decode": 2.53,
+              "stage_inference": 71.541
+            },
+            "measuredStartEpoch": 1797789499.111,
+            "measuredEndEpoch": 1797789575.328
+          }
+        ],
+        "overlay": {
+          "settings.py": "0b91533b0db89dc96a2a5964fe6171657088a35df6a3ae68a61c0a7d3ebb6774",
+          "engine.py": "ab2c222bf6f7ee66ad7bac82e700afb0590807d1f4dd93aa7fa0bd9deebb5b2f",
+          "main.py": "0b9b0e5dabd6a080e94a3567cf4bcf539421def7457361cdfd22d0ffb5473afb"
+        },
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789578.0220728
+      }
+    },
+    {
+      "sourceReceiptSha256": "840877d3f5b8925deba34c1cddb51b2b55d642dcadd6600536606dffecc75abc",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-l20-l-8c32-w-sweep",
+        "stage": "asr-worker-sweep",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656066048,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 55.23,
+            "readySec": 55.23,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 40,
+            "wallSec": 77.166,
+            "audioSec": 7200,
+            "throughput": 93.3058,
+            "p50": 3.792,
+            "p95": 4.049,
+            "p99": 4.307,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 9953,
+            "gpuMean": 51.98,
+            "gpuP95": 77,
+            "cpuCores": 2.006,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8190.1,
+            "gpuOom": 0,
+            "torchPeakMiB": 9650,
+            "stageSec": {
+              "stage_decode": 3.414,
+              "stage_inference": 145.207
+            },
+            "measuredStartEpoch": 1797788429.861,
+            "measuredEndEpoch": 1797788507.026
+          },
+          {
+            "requested": 4,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 4,
+            "loadSec": 96.841,
+            "readySec": 96.841,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 32,
+            "wallSec": 79.001,
+            "audioSec": 5760,
+            "throughput": 72.9101,
+            "p50": 9.855,
+            "p95": 10.181,
+            "p99": 10.378,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 20607,
+            "gpuMean": 40.45,
+            "gpuP95": 59,
+            "cpuCores": 2.554,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 10778.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 20348,
+            "stageSec": {
+              "stage_decode": 3.154,
+              "stage_inference": 307.41
+            },
+            "measuredStartEpoch": 1797788607.347,
+            "measuredEndEpoch": 1797788686.349
+          },
+          {
+            "requested": 6,
+            "threads": 1,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 6,
+            "loadSec": 139.261,
+            "readySec": 139.261,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 30,
+            "wallSec": 86.03,
+            "audioSec": 5400,
+            "throughput": 62.7687,
+            "p50": 17.157,
+            "p95": 17.504,
+            "p99": 17.714,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 31459,
+            "gpuMean": 36.12,
+            "gpuP95": 48,
+            "cpuCores": 2.327,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 12955.2,
+            "gpuOom": 0,
+            "torchPeakMiB": 31044,
+            "stageSec": {
+              "stage_decode": 3.31,
+              "stage_inference": 507.367
+            },
+            "measuredStartEpoch": 1797788829.074,
+            "measuredEndEpoch": 1797788915.104
+          },
+          {
+            "requested": 8,
+            "threads": 1,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 8,
+            "loadSec": 181.678,
+            "readySec": 181.678,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 29,
+            "wallSec": 88.726,
+            "audioSec": 5220,
+            "throughput": 58.8328,
+            "p50": 24.566,
+            "p95": 25.465,
+            "p99": 25.47,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 42173,
+            "gpuMean": 34.9,
+            "gpuP95": 48,
+            "cpuCores": 2.322,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 15238.2,
+            "gpuOom": 0,
+            "torchPeakMiB": 41742,
+            "stageSec": {
+              "stage_decode": 3.659,
+              "stage_inference": 659.991
+            },
+            "measuredStartEpoch": 1797789100.251,
+            "measuredEndEpoch": 1797789188.977
+          }
+        ],
+        "overlay": {
+          "settings.py": "b6b31123c1995e10b797551bb00232948776aeb26c2506c9964049a4d6fe577d",
+          "engine.py": "36258e00314deaa17455171b6236906fe75640833f95376289c731d0fdfd9ea3"
+        },
+        "pcmHash": "e812625783c61c7b",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789191.7373853
+      }
+    },
+    {
+      "sourceReceiptSha256": "27384789459b553178c2d88d9e5ef5409b09568705cf1452c0556c5e412fd47c",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-t4-eci-8c31-r1",
+        "stage": "asr-small-vram-sweep",
+        "hardware": {
+          "name": "Tesla T4",
+          "vramMiB": 15360,
+          "driver": "580.178.04",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            7,
+            5
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Platinum 8163 CPU @ 2.50GHz",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 32592277504,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 1,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 1,
+            "loadSec": 69.641,
+            "readySec": 69.641,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 11,
+            "wallSec": 76.454,
+            "audioSec": 1980,
+            "throughput": 25.8979,
+            "p50": 6.846,
+            "p95": 7.104,
+            "p99": 7.104,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 4717,
+            "gpuMean": 43.59,
+            "gpuP95": 70,
+            "cpuCores": 1.304,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 4721.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 4566,
+            "stageSec": {
+              "stage_decode": 1.898,
+              "stage_inference": 72.83
+            },
+            "measuredStartEpoch": 1797789041.614,
+            "measuredEndEpoch": 1797789118.068
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 112.854,
+            "readySec": 112.854,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 14,
+            "wallSec": 79.883,
+            "audioSec": 2520,
+            "throughput": 31.5463,
+            "p50": 11.431,
+            "p95": 11.677,
+            "p99": 11.677,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 9813,
+            "gpuMean": 50.73,
+            "gpuP95": 95,
+            "cpuCores": 1.765,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 4723.6,
+            "gpuOom": 0,
+            "torchPeakMiB": 9650,
+            "stageSec": {
+              "stage_decode": 2.451,
+              "stage_inference": 154.98
+            },
+            "measuredStartEpoch": 1797789235.603,
+            "measuredEndEpoch": 1797789315.486
+          },
+          {
+            "requested": 3,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 3,
+            "loadSec": 156.873,
+            "readySec": 156.873,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 180,
+            "ok": true,
+            "tasks": 15,
+            "wallSec": 87.648,
+            "audioSec": 2700,
+            "throughput": 30.8051,
+            "p50": 17.501,
+            "p95": 17.577,
+            "p99": 17.577,
+            "textHashes": [
+              "bd4492f3bc87ebb4"
+            ],
+            "charRange": [
+              574,
+              574
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 15049,
+            "gpuMean": 51.67,
+            "gpuP95": 98,
+            "cpuCores": 2.245,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 5964.9,
+            "gpuOom": 0,
+            "torchPeakMiB": 14918,
+            "stageSec": {
+              "stage_decode": 2.63,
+              "stage_inference": 258.065
+            },
+            "measuredStartEpoch": 1797789477.031,
+            "measuredEndEpoch": 1797789564.679
+          }
+        ],
+        "overlay": {
+          "settings.py": "b6b31123c1995e10b797551bb00232948776aeb26c2506c9964049a4d6fe577d",
+          "engine.py": "36258e00314deaa17455171b6236906fe75640833f95376289c731d0fdfd9ea3",
+          "main.py": "effab1bec0a36f09be3c34ee262b0ec5211f161364519927ca05866a6c159300"
+        },
+        "pcmHash": "e812625783c61c7b",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789567.6148593
+      }
+    },
+    {
+      "sourceReceiptSha256": "f2717cf22438d1927bf6868920e968b18b89493dd5195a261af54d9602ef86f3",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-t4-eci-batch-r2",
+        "stage": "t4-final-image-batch-sweep",
+        "hardware": {
+          "name": "Tesla T4",
+          "vramMiB": 15360,
+          "driver": "580.178.04",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            7,
+            5
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Platinum 8163 CPU @ 2.50GHz",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 32592273408,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 113.671,
+            "readySec": 113.671,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 8,
+            "wallSec": 91.897,
+            "audioSec": 2400,
+            "throughput": 26.1162,
+            "p50": 22.889,
+            "p95": 23.369,
+            "p99": 23.369,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 10223,
+            "gpuMean": 63.97,
+            "gpuP95": 95,
+            "cpuCores": 1.914,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 5045.4,
+            "gpuOom": 0,
+            "torchPeakMiB": 10060,
+            "stageSec": {
+              "stage_decode": 1.454,
+              "stage_inference": 180.613
+            },
+            "measuredStartEpoch": 1797790131.716,
+            "measuredEndEpoch": 1797790223.614
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 12,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 113.669,
+            "readySec": 113.669,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 8,
+            "wallSec": 93.28,
+            "audioSec": 2400,
+            "throughput": 25.7289,
+            "p50": 23.414,
+            "p95": 23.48,
+            "p99": 23.48,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 11427,
+            "gpuMean": 62.36,
+            "gpuP95": 100,
+            "cpuCores": 1.91,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 5113.6,
+            "gpuOom": 0,
+            "torchPeakMiB": 11264,
+            "stageSec": {
+              "stage_decode": 1.459,
+              "stage_inference": 183.742
+            },
+            "measuredStartEpoch": 1797790341.955,
+            "measuredEndEpoch": 1797790435.235
+          },
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 113.669,
+            "readySec": 113.669,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 10,
+            "wallSec": 91.592,
+            "audioSec": 3000,
+            "throughput": 32.7538,
+            "p50": 18.054,
+            "p95": 19.05,
+            "p99": 19.05,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 12373,
+            "gpuMean": 66.03,
+            "gpuP95": 100,
+            "cpuCores": 1.834,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 5326.6,
+            "gpuOom": 0,
+            "torchPeakMiB": 12210,
+            "stageSec": {
+              "stage_decode": 1.801,
+              "stage_inference": 178.993
+            },
+            "measuredStartEpoch": 1797790553.596,
+            "measuredEndEpoch": 1797790645.188
+          },
+          {
+            "requested": 1,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 1,
+            "loadSec": 69.641,
+            "readySec": 69.641,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": 300,
+            "ok": true,
+            "tasks": 9,
+            "wallSec": 96.669,
+            "audioSec": 2700,
+            "throughput": 27.9304,
+            "p50": 10.663,
+            "p95": 10.912,
+            "p99": 10.912,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "rejected": 0,
+            "gpuPeakMiB": 5749,
+            "gpuMean": 61.15,
+            "gpuP95": 100,
+            "cpuCores": 1.329,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 5041.3,
+            "gpuOom": 0,
+            "torchPeakMiB": 5594,
+            "stageSec": {
+              "stage_decode": 1.603,
+              "stage_inference": 93.324
+            },
+            "measuredStartEpoch": 1797790719.544,
+            "measuredEndEpoch": 1797790816.213
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790819.0735445
+      }
+    },
+    {
+      "sourceReceiptSha256": "20796a2dabbde2a5025003693cc20c35cfb96d348a053301fafe1be5d1a00c0b",
+      "measurement": {
+        "schema": 1,
+        "id": "asr-t4-i-4c15-availability",
+        "stage": "asr-host-and-availability-final",
+        "hardware": {
+          "name": "Tesla T4",
+          "vramMiB": 15360,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            7,
+            5
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.50GHz",
+          "cpuCapacity": 4,
+          "cpuAffinity": 4,
+          "memoryLimitBytes": 16106127360,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 2,
+            "batch": 120,
+            "nanoBatch": 8,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 186.545,
+            "readySec": 186.545,
+            "warmHash": "3cb27df9ce1e524a",
+            "audioFixtureSeconds": [
+              300
+            ],
+            "ok": true,
+            "tasks": 6,
+            "wallSec": 90.612,
+            "audioSec": 1800,
+            "throughput": 19.8649,
+            "p50": 30.148,
+            "p95": 30.791,
+            "p99": 30.791,
+            "textHashes": [
+              "ad05744df5ca17b1"
+            ],
+            "charRange": [
+              1350,
+              1350
+            ],
+            "segmentsRange": [
+              68,
+              71
+            ],
+            "speakersRange": [
+              3,
+              3
+            ],
+            "qualityByLength": {
+              "300": {
+                "tasks": 6,
+                "p95": 30.791,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 10223,
+            "gpuMean": 50.07,
+            "gpuP95": 83,
+            "cpuCores": 1.835,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8245.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 10060,
+            "stageSec": {
+              "stage_decode": 1.4,
+              "stage_inference": 178.339
+            },
+            "measuredStartEpoch": 1797790761.857,
+            "measuredEndEpoch": 1797790852.469
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790855.3083968
+      }
+    },
+    {
+      "sourceReceiptSha256": "8606a9639dc311000cf503b0010089a795c40197a5656be0509e2bdb6b692a2d",
+      "measurement": {
+        "schema": 2,
+        "id": "doc-16c32-long-r2",
+        "stage": "cpu-long-document",
+        "runs": [
+          {
+            "workers": 4,
+            "threads": 4,
+            "jobs": 2,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 26.442,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 4,
+            "pages": 96,
+            "wallSec": 123.621,
+            "pagesPerMinute": 46.594,
+            "p50": 61.746,
+            "p95": 61.827,
+            "p99": 61.827,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 4
+            },
+            "ocrCalls": 48,
+            "parseP95": 61.662,
+            "workerPeakMiB": 2812.71875,
+            "rejected": 0,
+            "cpuCores": 13.487,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8453.9,
+            "startupPeakMiB": 8453.9
+          },
+          {
+            "workers": 4,
+            "threads": 4,
+            "jobs": 4,
+            "batch": 8,
+            "chunk": 8,
+            "readySec": 26.43,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 6,
+            "pages": 144,
+            "wallSec": 177.543,
+            "pagesPerMinute": 48.664,
+            "p50": 100.166,
+            "p95": 116.804,
+            "p99": 116.804,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 6
+            },
+            "ocrCalls": 72,
+            "parseP95": 116.55,
+            "workerPeakMiB": 2655.56640625,
+            "rejected": 0,
+            "cpuCores": 12.969,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8204.5,
+            "startupPeakMiB": 8204.5
+          },
+          {
+            "workers": 8,
+            "threads": 2,
+            "jobs": 4,
+            "batch": 4,
+            "chunk": 4,
+            "readySec": 28.039,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 6,
+            "pages": 144,
+            "wallSec": 164.988,
+            "pagesPerMinute": 52.367,
+            "p50": 91.834,
+            "p95": 115.053,
+            "p99": 115.053,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 6
+            },
+            "ocrCalls": 72,
+            "parseP95": 114.719,
+            "workerPeakMiB": 2207.9921875,
+            "rejected": 0,
+            "cpuCores": 14.177,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 11656,
+            "startupPeakMiB": 11656
+          }
+        ],
+        "hardware": {
+          "cpuModel": "Intel(R) Xeon(R) Platinum",
+          "cpuCapacity": 16,
+          "cpuAffinity": 16,
+          "memoryLimitBytes": 32572465152,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "fixtureSha": "32bfc00bf293366c1dfed24ec25df81817eec8b5d3f0b347311729581f92bc69",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789804.6695135
+      }
+    },
+    {
+      "sourceReceiptSha256": "6ffe443a827f4017a1fe0b434417aa210fbcacdd592268503a20e2b4d84aa3ee",
+      "measurement": {
+        "schema": 2,
+        "id": "doc-16c32-r1",
+        "stage": "cpu-baseline",
+        "runs": [
+          {
+            "workers": 4,
+            "threads": 4,
+            "jobs": 4,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 25.755,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 8,
+            "pages": 64,
+            "wallSec": 79.435,
+            "pagesPerMinute": 48.342,
+            "p50": 39.414,
+            "p95": 40.323,
+            "p99": 40.323,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 8
+            },
+            "ocrCalls": 32,
+            "parseP95": 40.267,
+            "workerPeakMiB": 2646.609375,
+            "rejected": 0,
+            "cpuCores": 13.786,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 7844.5,
+            "startupPeakMiB": 7844.5
+          },
+          {
+            "workers": 8,
+            "threads": 2,
+            "jobs": 2,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 28.83,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 4,
+            "pages": 32,
+            "wallSec": 78.514,
+            "pagesPerMinute": 24.454,
+            "p50": 38.653,
+            "p95": 39.86,
+            "p99": 39.86,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 4
+            },
+            "ocrCalls": 16,
+            "parseP95": 39.704,
+            "workerPeakMiB": 2227.859375,
+            "rejected": 0,
+            "cpuCores": 3.736,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 9167.5,
+            "startupPeakMiB": 9167.5
+          },
+          {
+            "workers": 8,
+            "threads": 2,
+            "jobs": 8,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 30.431,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 16,
+            "pages": 128,
+            "wallSec": 158.878,
+            "pagesPerMinute": 48.339,
+            "p50": 78.555,
+            "p95": 81.052,
+            "p99": 81.052,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 16
+            },
+            "ocrCalls": 64,
+            "parseP95": 80.626,
+            "workerPeakMiB": 2557.140625,
+            "rejected": 0,
+            "cpuCores": 14.857,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 13946.1,
+            "startupPeakMiB": 13946.1
+          }
+        ],
+        "hardware": {
+          "cpuModel": "Intel(R) Xeon(R) Platinum",
+          "cpuCapacity": 16,
+          "cpuAffinity": 16,
+          "memoryLimitBytes": 32572473344,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "fixtureSha": "22103abeaf03d99c2df2b9f197d03217d18a0710565374048d65b5f14450785e",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797788677.6518512
+      }
+    },
+    {
+      "sourceReceiptSha256": "e1589e91e38b9da37881a879f0addf2472dc4419677370b7bde9a774f0dc84f1",
+      "measurement": {
+        "schema": 2,
+        "id": "doc-32c32-eci-long-r2",
+        "stage": "cpu-32core-long-validation",
+        "runs": [
+          {
+            "workers": 8,
+            "threads": 4,
+            "jobs": 4,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 20.028,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 8,
+            "pages": 192,
+            "wallSec": 205.92,
+            "pagesPerMinute": 55.944,
+            "p50": 102.465,
+            "p95": 103.607,
+            "p99": 103.607,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 8
+            },
+            "ocrCalls": 96,
+            "parseP95": 103.332,
+            "workerPeakMiB": 2814.16796875,
+            "rejected": 0,
+            "cpuCores": 27.743,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 16586.8,
+            "startupPeakMiB": 16586.8
+          },
+          {
+            "workers": 4,
+            "threads": 4,
+            "jobs": 4,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 16.82,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 8,
+            "pages": 192,
+            "wallSec": 175.16,
+            "pagesPerMinute": 65.768,
+            "p50": 85.577,
+            "p95": 90.017,
+            "p99": 90.017,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 8
+            },
+            "ocrCalls": 96,
+            "parseP95": 89.802,
+            "workerPeakMiB": 2985.828125,
+            "rejected": 0,
+            "cpuCores": 14.495,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 9566.7,
+            "startupPeakMiB": 9566.7
+          },
+          {
+            "workers": 4,
+            "threads": 8,
+            "jobs": 4,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 16.82,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 8,
+            "pages": 192,
+            "wallSec": 178.462,
+            "pagesPerMinute": 64.552,
+            "p50": 87.639,
+            "p95": 91.424,
+            "p99": 91.424,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 8
+            },
+            "ocrCalls": 96,
+            "parseP95": 91.171,
+            "workerPeakMiB": 3185.22265625,
+            "rejected": 0,
+            "cpuCores": 26.948,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 9701.1,
+            "startupPeakMiB": 9701.1
+          },
+          {
+            "workers": 8,
+            "threads": 2,
+            "jobs": 4,
+            "batch": 4,
+            "chunk": 8,
+            "readySec": 20.02,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 6,
+            "pages": 144,
+            "wallSec": 151.114,
+            "pagesPerMinute": 57.175,
+            "p50": 64.968,
+            "p95": 125.816,
+            "p99": 125.816,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 6
+            },
+            "ocrCalls": 72,
+            "parseP95": 125.626,
+            "workerPeakMiB": 2444.62109375,
+            "rejected": 0,
+            "cpuCores": 13.418,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 14186.5,
+            "startupPeakMiB": 14186.5
+          }
+        ],
+        "hardware": {
+          "cpuModel": "AMD EPYC 7T83 64-Core Processor",
+          "cpuCapacity": 32,
+          "cpuAffinity": 32,
+          "memoryLimitBytes": 65283899392,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "fixtureSha": "32bfc00bf293366c1dfed24ec25df81817eec8b5d3f0b347311729581f92bc69",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790364.8144627
+      }
+    },
+    {
+      "sourceReceiptSha256": "5970b6ca2206367bfa030569f1d40ca687244735a9899697fa8aff5ecc17ecd0",
+      "measurement": {
+        "schema": 2,
+        "id": "doc-32c32-eci-r1",
+        "stage": "cpu-32core-validation",
+        "runs": [
+          {
+            "workers": 8,
+            "threads": 4,
+            "jobs": 2,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 20.031,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 10,
+            "pages": 80,
+            "wallSec": 102.5,
+            "pagesPerMinute": 46.829,
+            "p50": 20.496,
+            "p95": 20.907,
+            "p99": 20.907,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 10
+            },
+            "ocrCalls": 40,
+            "parseP95": 20.532,
+            "workerPeakMiB": 2490.8828125,
+            "rejected": 0,
+            "cpuCores": 7.269,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 11295.3,
+            "startupPeakMiB": 11295.3
+          },
+          {
+            "workers": 8,
+            "threads": 4,
+            "jobs": 4,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 20.025,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 16,
+            "pages": 128,
+            "wallSec": 117.922,
+            "pagesPerMinute": 65.128,
+            "p50": 29.061,
+            "p95": 30.706,
+            "p99": 30.706,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 16
+            },
+            "ocrCalls": 64,
+            "parseP95": 30.647,
+            "workerPeakMiB": 2644.625,
+            "rejected": 0,
+            "cpuCores": 14.483,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 12826.8,
+            "startupPeakMiB": 12826.8
+          },
+          {
+            "workers": 8,
+            "threads": 4,
+            "jobs": 8,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 20.023,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 16,
+            "pages": 128,
+            "wallSec": 137.97,
+            "pagesPerMinute": 55.664,
+            "p50": 67.708,
+            "p95": 70.366,
+            "p99": 70.366,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 16
+            },
+            "ocrCalls": 64,
+            "parseP95": 70.196,
+            "workerPeakMiB": 2576.12890625,
+            "rejected": 0,
+            "cpuCores": 27.986,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 15193.4,
+            "startupPeakMiB": 15193.4
+          },
+          {
+            "workers": 8,
+            "threads": 4,
+            "jobs": 12,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 20.022,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 24,
+            "pages": 192,
+            "wallSec": 205.792,
+            "pagesPerMinute": 55.979,
+            "p50": 71.057,
+            "p95": 139.019,
+            "p99": 139.226,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 24
+            },
+            "ocrCalls": 96,
+            "parseP95": 138.954,
+            "workerPeakMiB": 2672.078125,
+            "rejected": 0,
+            "cpuCores": 28.187,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 14965.6,
+            "startupPeakMiB": 14965.6
+          }
+        ],
+        "hardware": {
+          "cpuModel": "AMD EPYC 7T83 64-Core Processor",
+          "cpuCapacity": 32,
+          "cpuAffinity": 32,
+          "memoryLimitBytes": 65283899392,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "fixtureSha": "22103abeaf03d99c2df2b9f197d03217d18a0710565374048d65b5f14450785e",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789357.9073603
+      }
+    },
+    {
+      "sourceReceiptSha256": "f8748fa6a3c318a89e7792cbd1729754a9e5712d31e9297ee4743c04b06db1a8",
+      "measurement": {
+        "schema": 2,
+        "id": "doc-4c16-long-r2",
+        "stage": "cpu-long-document",
+        "runs": [
+          {
+            "workers": 1,
+            "threads": 4,
+            "jobs": 1,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 24.387,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 2,
+            "pages": 48,
+            "wallSec": 189.755,
+            "pagesPerMinute": 15.178,
+            "p50": 94.599,
+            "p95": 95.147,
+            "p99": 95.147,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 2
+            },
+            "ocrCalls": 24,
+            "parseP95": 94.705,
+            "workerPeakMiB": 2835.96484375,
+            "rejected": 0,
+            "cpuCores": 3.396,
+            "throttledPeriods": 24,
+            "ramPeakMiB": 2663.2,
+            "startupPeakMiB": 2663.2
+          },
+          {
+            "workers": 4,
+            "threads": 1,
+            "jobs": 1,
+            "batch": 4,
+            "chunk": 4,
+            "readySec": 40.079,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 2,
+            "pages": 48,
+            "wallSec": 159.166,
+            "pagesPerMinute": 18.094,
+            "p50": 79.207,
+            "p95": 79.958,
+            "p99": 79.958,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 2
+            },
+            "ocrCalls": 24,
+            "parseP95": 79.77,
+            "workerPeakMiB": 2059.5234375,
+            "rejected": 0,
+            "cpuCores": 3.33,
+            "throttledPeriods": 13,
+            "ramPeakMiB": 6385.1,
+            "startupPeakMiB": 6385.1
+          },
+          {
+            "workers": 4,
+            "threads": 1,
+            "jobs": 2,
+            "batch": 4,
+            "chunk": 4,
+            "readySec": 40.087,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 2,
+            "pages": 48,
+            "wallSec": 152.362,
+            "pagesPerMinute": 18.902,
+            "p50": 146.534,
+            "p95": 152.36,
+            "p99": 152.36,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 2
+            },
+            "ocrCalls": 24,
+            "parseP95": 152.244,
+            "workerPeakMiB": 2086.61328125,
+            "rejected": 0,
+            "cpuCores": 3.874,
+            "throttledPeriods": 16,
+            "ramPeakMiB": 6066.7,
+            "startupPeakMiB": 6066.7
+          }
+        ],
+        "hardware": {
+          "cpuModel": "Intel(R) Xeon(R) Platinum",
+          "cpuCapacity": 4,
+          "cpuAffinity": 4,
+          "memoryLimitBytes": 17179869184,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "fixtureSha": "32bfc00bf293366c1dfed24ec25df81817eec8b5d3f0b347311729581f92bc69",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797790011.1992285
+      }
+    },
+    {
+      "sourceReceiptSha256": "5d361231cca488e55077b010d458e9084e27ec69fbdba93a96181f891392d0d5",
+      "measurement": {
+        "schema": 2,
+        "id": "doc-4c16-r1",
+        "stage": "cpu-baseline",
+        "runs": [
+          {
+            "workers": 1,
+            "threads": 4,
+            "jobs": 1,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 23.234,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 4,
+            "pages": 32,
+            "wallSec": 116.885,
+            "pagesPerMinute": 16.426,
+            "p50": 29.197,
+            "p95": 29.285,
+            "p99": 29.285,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 4
+            },
+            "ocrCalls": 16,
+            "parseP95": 29.132,
+            "workerPeakMiB": 2358.81640625,
+            "rejected": 0,
+            "cpuCores": 3.434,
+            "throttledPeriods": 71,
+            "ramPeakMiB": 2012.3,
+            "startupPeakMiB": 2012.3
+          },
+          {
+            "workers": 2,
+            "threads": 2,
+            "jobs": 2,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 24.032,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 4,
+            "pages": 32,
+            "wallSec": 107.706,
+            "pagesPerMinute": 17.826,
+            "p50": 52.4,
+            "p95": 55.697,
+            "p99": 55.697,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 4
+            },
+            "ocrCalls": 16,
+            "parseP95": 55.253,
+            "workerPeakMiB": 2448.9453125,
+            "rejected": 0,
+            "cpuCores": 3.731,
+            "throttledPeriods": 106,
+            "ramPeakMiB": 3604.2,
+            "startupPeakMiB": 3604.2
+          },
+          {
+            "workers": 4,
+            "threads": 1,
+            "jobs": 4,
+            "batch": 4,
+            "chunk": 4,
+            "readySec": 37.747,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 8,
+            "pages": 64,
+            "wallSec": 186.294,
+            "pagesPerMinute": 20.613,
+            "p50": 87.539,
+            "p95": 99.186,
+            "p99": 99.186,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 8
+            },
+            "ocrCalls": 32,
+            "parseP95": 98.488,
+            "workerPeakMiB": 2016.73828125,
+            "rejected": 0,
+            "cpuCores": 3.911,
+            "throttledPeriods": 424,
+            "ramPeakMiB": 5821.6,
+            "startupPeakMiB": 5821.6
+          }
+        ],
+        "hardware": {
+          "cpuModel": "Intel(R) Xeon(R) Platinum",
+          "cpuCapacity": 4,
+          "cpuAffinity": 4,
+          "memoryLimitBytes": 17179869184,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "fixtureSha": "22103abeaf03d99c2df2b9f197d03217d18a0710565374048d65b5f14450785e",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797788779.6113162
+      }
+    },
+    {
+      "sourceReceiptSha256": "5632804f850ce39474efa4a96c899b00b49adeffe591591575641ac655ba51a1",
+      "measurement": {
+        "schema": 2,
+        "id": "doc-8c24-long-r2",
+        "stage": "cpu-long-document",
+        "runs": [
+          {
+            "workers": 2,
+            "threads": 4,
+            "jobs": 2,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 22.449,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 3,
+            "pages": 72,
+            "wallSec": 136.82,
+            "pagesPerMinute": 31.574,
+            "p50": 89.526,
+            "p95": 90.798,
+            "p99": 90.798,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 3
+            },
+            "ocrCalls": 36,
+            "parseP95": 90.526,
+            "workerPeakMiB": 2806.203125,
+            "rejected": 0,
+            "cpuCores": 6.708,
+            "throttledPeriods": 20,
+            "ramPeakMiB": 4362.6,
+            "startupPeakMiB": 4362.6
+          },
+          {
+            "workers": 4,
+            "threads": 2,
+            "jobs": 2,
+            "batch": 4,
+            "chunk": 4,
+            "readySec": 24.031,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 4,
+            "pages": 96,
+            "wallSec": 156.977,
+            "pagesPerMinute": 36.693,
+            "p50": 77.034,
+            "p95": 79.941,
+            "p99": 79.941,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 4
+            },
+            "ocrCalls": 48,
+            "parseP95": 79.334,
+            "workerPeakMiB": 2124.69921875,
+            "rejected": 0,
+            "cpuCores": 7.414,
+            "throttledPeriods": 16,
+            "ramPeakMiB": 5889.1,
+            "startupPeakMiB": 5889.1
+          },
+          {
+            "workers": 8,
+            "threads": 1,
+            "jobs": 4,
+            "batch": 4,
+            "chunk": 4,
+            "readySec": 38.566,
+            "warmHash": "024300d3c2988dbf",
+            "ok": true,
+            "documents": 5,
+            "pages": 120,
+            "wallSec": 185.957,
+            "pagesPerMinute": 38.719,
+            "p50": 130.252,
+            "p95": 153.911,
+            "p99": 153.911,
+            "markersRange": [
+              24,
+              24
+            ],
+            "tablesRange": [
+              30,
+              30
+            ],
+            "charRange": [
+              12150,
+              12150
+            ],
+            "textHashes": {
+              "024300d3c2988dbf": 5
+            },
+            "ocrCalls": 60,
+            "parseP95": 153.44,
+            "workerPeakMiB": 2075.328125,
+            "rejected": 0,
+            "cpuCores": 7.4,
+            "throttledPeriods": 19,
+            "ramPeakMiB": 11441.3,
+            "startupPeakMiB": 11441.3
+          }
+        ],
+        "hardware": {
+          "cpuModel": "Intel(R) Xeon(R) Platinum",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 24383062016,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "fixtureSha": "32bfc00bf293366c1dfed24ec25df81817eec8b5d3f0b347311729581f92bc69",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797789847.025735
+      }
+    },
+    {
+      "sourceReceiptSha256": "95b9407c83e567f59fb543203fe95a4eb33b3a63f18167045dce63930d585c14",
+      "measurement": {
+        "schema": 2,
+        "id": "doc-8c24-r1",
+        "stage": "cpu-baseline",
+        "runs": [
+          {
+            "workers": 2,
+            "threads": 4,
+            "jobs": 2,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 26.51,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 6,
+            "pages": 48,
+            "wallSec": 101.058,
+            "pagesPerMinute": 28.499,
+            "p50": 33.39,
+            "p95": 34.138,
+            "p99": 34.138,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 6
+            },
+            "ocrCalls": 24,
+            "parseP95": 33.844,
+            "workerPeakMiB": 2599.37890625,
+            "rejected": 0,
+            "cpuCores": 6.734,
+            "throttledPeriods": 5,
+            "ramPeakMiB": 4077.7,
+            "startupPeakMiB": 4077.7
+          },
+          {
+            "workers": 4,
+            "threads": 2,
+            "jobs": 4,
+            "batch": 8,
+            "chunk": 12,
+            "readySec": 26.436,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 8,
+            "pages": 64,
+            "wallSec": 129.617,
+            "pagesPerMinute": 29.626,
+            "p50": 63.338,
+            "p95": 66.276,
+            "p99": 66.276,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 8
+            },
+            "ocrCalls": 32,
+            "parseP95": 66.194,
+            "workerPeakMiB": 2264.140625,
+            "rejected": 0,
+            "cpuCores": 7.421,
+            "throttledPeriods": 4,
+            "ramPeakMiB": 6648.7,
+            "startupPeakMiB": 6648.7
+          },
+          {
+            "workers": 8,
+            "threads": 1,
+            "jobs": 8,
+            "batch": 4,
+            "chunk": 4,
+            "readySec": 40.971,
+            "warmHash": "d2566cca9140b693",
+            "ok": true,
+            "documents": 16,
+            "pages": 128,
+            "wallSec": 229.099,
+            "pagesPerMinute": 33.523,
+            "p50": 105.119,
+            "p95": 126.403,
+            "p99": 126.403,
+            "markersRange": [
+              8,
+              8
+            ],
+            "tablesRange": [
+              10,
+              10
+            ],
+            "charRange": [
+              4050,
+              4050
+            ],
+            "textHashes": {
+              "d2566cca9140b693": 16
+            },
+            "ocrCalls": 64,
+            "parseP95": 125.793,
+            "workerPeakMiB": 2050.1640625,
+            "rejected": 0,
+            "cpuCores": 7.702,
+            "throttledPeriods": 10,
+            "ramPeakMiB": 10839.1,
+            "startupPeakMiB": 10839.1
+          }
+        ],
+        "hardware": {
+          "cpuModel": "Intel(R) Xeon(R) Platinum",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 24383066112,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "fixtureSha": "22103abeaf03d99c2df2b9f197d03217d18a0710565374048d65b5f14450785e",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797788827.954227
+      }
+    },
+    {
+      "sourceReceiptSha256": "a18743148862ff62e7b716d62ec978deb4f4174e13424e12d6da5d88536c296e",
+      "measurement": {
+        "schema": 1,
+        "id": "soak-a10-i-d-1",
+        "stage": "five-gpu-final-soak",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.90GHz",
+          "cpuCapacity": 6,
+          "cpuAffinity": 6,
+          "memoryLimitBytes": 25200861184,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 3,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 73.639,
+            "readySec": 73.639,
+            "warmHash": "3cb27df9ce1e524a",
+            "readyToMeasure": true,
+            "audioFixtureSeconds": [
+              36,
+              300,
+              1800
+            ],
+            "longAudioSeconds": 21600,
+            "progress": {
+              "tasks": 63,
+              "audioSec": 66420,
+              "wallSec": 1219.461,
+              "measuredStartEpoch": 1797791206.638,
+              "gpuPeakMiB": 11643,
+              "gpuOom": 0
+            },
+            "ok": true,
+            "tasks": 63,
+            "wallSec": 1219.543,
+            "audioSec": 66420,
+            "throughput": 54.463,
+            "p50": 9.861,
+            "p95": 66.602,
+            "p99": 759.894,
+            "textHashes": [
+              "2f59dfc9e80cbd9b",
+              "47a2aeb818d39228",
+              "ad05744df5ca17b1",
+              "b0b8aa99cf2d7764"
+            ],
+            "charRange": [
+              145,
+              98029
+            ],
+            "segmentsRange": [
+              7,
+              10215
+            ],
+            "speakersRange": [
+              2,
+              15
+            ],
+            "qualityByLength": {
+              "36": {
+                "tasks": 20,
+                "p95": 5.291,
+                "charRange": [
+                  145,
+                  145
+                ],
+                "hashes": [
+                  "47a2aeb818d39228"
+                ],
+                "speakersRange": [
+                  2,
+                  2
+                ]
+              },
+              "300": {
+                "tasks": 21,
+                "p95": 12.336,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              },
+              "1800": {
+                "tasks": 21,
+                "p95": 80.015,
+                "charRange": [
+                  8162,
+                  8162
+                ],
+                "hashes": [
+                  "b0b8aa99cf2d7764"
+                ],
+                "speakersRange": [
+                  13,
+                  15
+                ]
+              },
+              "21600": {
+                "tasks": 1,
+                "p95": 759.894,
+                "charRange": [
+                  98029,
+                  98029
+                ],
+                "hashes": [
+                  "2f59dfc9e80cbd9b"
+                ],
+                "speakersRange": [
+                  12,
+                  12
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 11643,
+            "gpuMean": 53.61,
+            "gpuP95": 97,
+            "cpuCores": 2.346,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 11713.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 11324,
+            "stageSec": {
+              "stage_decode": 14.42,
+              "stage_inference": 2392.783
+            },
+            "measuredStartEpoch": 1797791206.641,
+            "measuredEndEpoch": 1797792426.184
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797792428.926044
+      }
+    },
+    {
+      "sourceReceiptSha256": "c7bc1c2f22e9b733e21e785b6e64655d35a6f2ddee18f8233e4ad2794a1f46d4",
+      "measurement": {
+        "schema": 1,
+        "id": "soak-a10-i-d-2",
+        "stage": "five-gpu-final-soak",
+        "hardware": {
+          "name": "NVIDIA A10",
+          "vramMiB": 23028,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            6
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.90GHz",
+          "cpuCapacity": 6,
+          "cpuAffinity": 6,
+          "memoryLimitBytes": 25200857088,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 3,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 73.641,
+            "readySec": 73.641,
+            "warmHash": "3cb27df9ce1e524a",
+            "readyToMeasure": true,
+            "audioFixtureSeconds": [
+              36,
+              300,
+              1800
+            ],
+            "progress": {
+              "tasks": 92,
+              "audioSec": 66180,
+              "wallSec": 1219.064,
+              "measuredStartEpoch": 1797791042.862,
+              "gpuPeakMiB": 11627,
+              "gpuOom": 0
+            },
+            "ok": true,
+            "tasks": 92,
+            "wallSec": 1219.147,
+            "audioSec": 66180,
+            "throughput": 54.2839,
+            "p50": 9.612,
+            "p95": 65.891,
+            "p99": 80.334,
+            "textHashes": [
+              "47a2aeb818d39228",
+              "ad05744df5ca17b1",
+              "b0b8aa99cf2d7764"
+            ],
+            "charRange": [
+              145,
+              8162
+            ],
+            "segmentsRange": [
+              7,
+              887
+            ],
+            "speakersRange": [
+              2,
+              14
+            ],
+            "qualityByLength": {
+              "36": {
+                "tasks": 30,
+                "p95": 5.299,
+                "charRange": [
+                  145,
+                  145
+                ],
+                "hashes": [
+                  "47a2aeb818d39228"
+                ],
+                "speakersRange": [
+                  2,
+                  2
+                ]
+              },
+              "300": {
+                "tasks": 31,
+                "p95": 12.23,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              },
+              "1800": {
+                "tasks": 31,
+                "p95": 75.27,
+                "charRange": [
+                  8162,
+                  8162
+                ],
+                "hashes": [
+                  "b0b8aa99cf2d7764"
+                ],
+                "speakersRange": [
+                  13,
+                  14
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 11627,
+            "gpuMean": 53.76,
+            "gpuP95": 97,
+            "cpuCores": 2.302,
+            "throttledPeriods": 1,
+            "ramPeakMiB": 8800.4,
+            "gpuOom": 0,
+            "torchPeakMiB": 11404,
+            "stageSec": {
+              "stage_decode": 17.218,
+              "stage_inference": 2395.955
+            },
+            "measuredStartEpoch": 1797791042.865,
+            "measuredEndEpoch": 1797792262.012
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797792264.7051861
+      }
+    },
+    {
+      "sourceReceiptSha256": "410cae5219ce8ede1fc29a5aa0384eb37ae369ba5f37a5369ff7f23b046821a7",
+      "measurement": {
+        "schema": 1,
+        "id": "soak-l20-l-be-2",
+        "stage": "five-gpu-final-soak",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor",
+          "cpuCapacity": 6,
+          "cpuAffinity": 6,
+          "memoryLimitBytes": 25200857088,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 3,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 56.043,
+            "readySec": 56.043,
+            "warmHash": "3cb27df9ce1e524a",
+            "readyToMeasure": true,
+            "audioFixtureSeconds": [
+              36,
+              300,
+              1800
+            ],
+            "progress": {
+              "tasks": 146,
+              "audioSec": 104628,
+              "wallSec": 1224.66,
+              "measuredStartEpoch": 1797791032.388,
+              "gpuPeakMiB": 11765,
+              "gpuOom": 0
+            },
+            "ok": true,
+            "tasks": 146,
+            "wallSec": 1224.754,
+            "audioSec": 104628,
+            "throughput": 85.4278,
+            "p50": 6.066,
+            "p95": 42.839,
+            "p99": 50.789,
+            "textHashes": [
+              "47a2aeb818d39228",
+              "ad05744df5ca17b1",
+              "b0b8aa99cf2d7764"
+            ],
+            "charRange": [
+              145,
+              8162
+            ],
+            "segmentsRange": [
+              7,
+              879
+            ],
+            "speakersRange": [
+              2,
+              15
+            ],
+            "qualityByLength": {
+              "36": {
+                "tasks": 48,
+                "p95": 3.566,
+                "charRange": [
+                  145,
+                  145
+                ],
+                "hashes": [
+                  "47a2aeb818d39228"
+                ],
+                "speakersRange": [
+                  2,
+                  2
+                ]
+              },
+              "300": {
+                "tasks": 49,
+                "p95": 7.387,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              },
+              "1800": {
+                "tasks": 49,
+                "p95": 43.406,
+                "charRange": [
+                  8162,
+                  8162
+                ],
+                "hashes": [
+                  "b0b8aa99cf2d7764"
+                ],
+                "speakersRange": [
+                  13,
+                  15
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 11765,
+            "gpuMean": 52.03,
+            "gpuP95": 88,
+            "cpuCores": 2.427,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 8727.7,
+            "gpuOom": 0,
+            "torchPeakMiB": 11380,
+            "stageSec": {
+              "stage_decode": 22.299,
+              "stage_inference": 2389.102
+            },
+            "measuredStartEpoch": 1797791032.39,
+            "measuredEndEpoch": 1797792257.144
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797792259.8771071
+      }
+    },
+    {
+      "sourceReceiptSha256": "ffe380334954733dd185416e37cc9698b8620acbf83278a8054a8d66ca6578a9",
+      "measurement": {
+        "schema": 1,
+        "id": "soak-l20-l-d-1",
+        "stage": "five-gpu-final-soak",
+        "hardware": {
+          "name": "NVIDIA L20",
+          "vramMiB": 46068,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            8,
+            9
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor",
+          "cpuCapacity": 6,
+          "cpuAffinity": 6,
+          "memoryLimitBytes": 25200861184,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 3,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 55.234,
+            "readySec": 55.234,
+            "warmHash": "3cb27df9ce1e524a",
+            "readyToMeasure": true,
+            "audioFixtureSeconds": [
+              36,
+              300,
+              1800
+            ],
+            "longAudioSeconds": 21600,
+            "progress": {
+              "tasks": 116,
+              "audioSec": 104832,
+              "wallSec": 1221.789,
+              "measuredStartEpoch": 1797791021.965,
+              "gpuPeakMiB": 12471,
+              "gpuOom": 0
+            },
+            "ok": true,
+            "tasks": 116,
+            "wallSec": 1221.902,
+            "audioSec": 104832,
+            "throughput": 85.7941,
+            "p50": 6.307,
+            "p95": 43.225,
+            "p99": 51.245,
+            "textHashes": [
+              "2f59dfc9e80cbd9b",
+              "47a2aeb818d39228",
+              "ad05744df5ca17b1",
+              "b0b8aa99cf2d7764"
+            ],
+            "charRange": [
+              145,
+              98029
+            ],
+            "segmentsRange": [
+              7,
+              10270
+            ],
+            "speakersRange": [
+              2,
+              14
+            ],
+            "qualityByLength": {
+              "36": {
+                "tasks": 37,
+                "p95": 3.279,
+                "charRange": [
+                  145,
+                  145
+                ],
+                "hashes": [
+                  "47a2aeb818d39228"
+                ],
+                "speakersRange": [
+                  2,
+                  2
+                ]
+              },
+              "300": {
+                "tasks": 39,
+                "p95": 8.164,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              },
+              "1800": {
+                "tasks": 39,
+                "p95": 49.312,
+                "charRange": [
+                  8162,
+                  8162
+                ],
+                "hashes": [
+                  "b0b8aa99cf2d7764"
+                ],
+                "speakersRange": [
+                  12,
+                  14
+                ]
+              },
+              "21600": {
+                "tasks": 1,
+                "p95": 488.102,
+                "charRange": [
+                  98029,
+                  98029
+                ],
+                "hashes": [
+                  "2f59dfc9e80cbd9b"
+                ],
+                "speakersRange": [
+                  12,
+                  12
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12471,
+            "gpuMean": 50.84,
+            "gpuP95": 87,
+            "cpuCores": 2.457,
+            "throttledPeriods": 1,
+            "ramPeakMiB": 11948.5,
+            "gpuOom": 0,
+            "torchPeakMiB": 12154,
+            "stageSec": {
+              "stage_decode": 19.966,
+              "stage_inference": 2404.314
+            },
+            "measuredStartEpoch": 1797791021.968,
+            "measuredEndEpoch": 1797792243.87
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797792246.6373289
+      }
+    },
+    {
+      "sourceReceiptSha256": "73a82466b04c0e65637017cd4f617782b8e9f5fb1ee1a8c89e2dcf3611f56309",
+      "measurement": {
+        "schema": 1,
+        "id": "soak-t4-i-d-1",
+        "stage": "five-gpu-final-soak",
+        "hardware": {
+          "name": "Tesla T4",
+          "vramMiB": 15360,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            7,
+            5
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.50GHz",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656061952,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 186.54,
+            "readySec": 186.54,
+            "warmHash": "3cb27df9ce1e524a",
+            "readyToMeasure": true,
+            "audioFixtureSeconds": [
+              36,
+              300,
+              1800
+            ],
+            "longAudioSeconds": 21600,
+            "progress": {
+              "tasks": 21,
+              "audioSec": 14952,
+              "wallSec": 1445.146,
+              "measuredStartEpoch": 1797791337.487,
+              "gpuPeakMiB": 11537,
+              "gpuOom": 0
+            },
+            "ok": false,
+            "error": "TimeoutError",
+            "gpuPeakMiB": 11537
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": false,
+        "complete": true,
+        "reportedAt": 1797792851.3663077
+      }
+    },
+    {
+      "sourceReceiptSha256": "05624fbcf1d909b205164d175d3d35c9f84036d132363f7418be8f3b9f706caf",
+      "measurement": {
+        "schema": 1,
+        "id": "soak-t4-i-d-retry-2",
+        "stage": "t4-final-soak-retry-transport",
+        "hardware": {
+          "name": "Tesla T4",
+          "vramMiB": 15360,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            7,
+            5
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.50GHz",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656066048,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 2,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 2,
+            "loadSec": 185.739,
+            "readySec": 185.739,
+            "warmHash": "3cb27df9ce1e524a",
+            "readyToMeasure": true,
+            "audioFixtureSeconds": [
+              36,
+              300,
+              1800
+            ],
+            "longAudioSeconds": 21600,
+            "progress": {
+              "tasks": 24,
+              "audioSec": 37152,
+              "wallSec": 1547.335,
+              "measuredStartEpoch": 1797793491.283,
+              "gpuPeakMiB": 12263,
+              "gpuOom": 0,
+              "transportRetries": {
+                "counts": {
+                  "poll:TimeoutError": 2
+                },
+                "last": {
+                  "phase": "poll",
+                  "reason": "TimeoutError",
+                  "epoch": 1797794956.8252997
+                },
+                "maxRecoverySeconds": {
+                  "poll": 31.959
+                }
+              }
+            },
+            "ok": true,
+            "tasks": 24,
+            "wallSec": 1547.522,
+            "audioSec": 37152,
+            "throughput": 24.0074,
+            "p50": 19.811,
+            "p95": 199.171,
+            "p99": 1533.074,
+            "textHashes": [
+              "2f59dfc9e80cbd9b",
+              "47a2aeb818d39228",
+              "ad05744df5ca17b1",
+              "b0b8aa99cf2d7764"
+            ],
+            "charRange": [
+              145,
+              98029
+            ],
+            "segmentsRange": [
+              7,
+              10407
+            ],
+            "speakersRange": [
+              2,
+              14
+            ],
+            "qualityByLength": {
+              "36": {
+                "tasks": 7,
+                "p95": 13.209,
+                "charRange": [
+                  145,
+                  145
+                ],
+                "hashes": [
+                  "47a2aeb818d39228"
+                ],
+                "speakersRange": [
+                  2,
+                  2
+                ]
+              },
+              "300": {
+                "tasks": 9,
+                "p95": 21.619,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              },
+              "1800": {
+                "tasks": 7,
+                "p95": 199.171,
+                "charRange": [
+                  8162,
+                  8162
+                ],
+                "hashes": [
+                  "b0b8aa99cf2d7764"
+                ],
+                "speakersRange": [
+                  13,
+                  14
+                ]
+              },
+              "21600": {
+                "tasks": 1,
+                "p95": 1533.074,
+                "charRange": [
+                  98029,
+                  98029
+                ],
+                "hashes": [
+                  "2f59dfc9e80cbd9b"
+                ],
+                "speakersRange": [
+                  12,
+                  12
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 12263,
+            "gpuMean": 48.65,
+            "gpuP95": 96,
+            "cpuCores": 2.117,
+            "throttledPeriods": 0,
+            "ramPeakMiB": 11999.9,
+            "gpuOom": 0,
+            "torchPeakMiB": 12100,
+            "stageSec": {
+              "stage_decode": 14.298,
+              "stage_inference": 2739.878
+            },
+            "measuredStartEpoch": 1797793491.292,
+            "measuredEndEpoch": 1797795038.814,
+            "transportRetries": {
+              "counts": {
+                "poll:TimeoutError": 2
+              },
+              "last": {
+                "phase": "poll",
+                "reason": "TimeoutError",
+                "epoch": 1797794956.8252997
+              },
+              "maxRecoverySeconds": {
+                "poll": 31.959
+              }
+            }
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797795041.8197172
+      }
+    },
+    {
+      "sourceReceiptSha256": "eac16a6e0d62cfbceb691355bc18f1d7b505cc0e276ddfce6d7daf62c5ab03cd",
+      "measurement": {
+        "schema": 1,
+        "id": "soak-t4-i-d-single-control",
+        "stage": "t4-long-audio-single-instance-control",
+        "hardware": {
+          "name": "Tesla T4",
+          "vramMiB": 15360,
+          "driver": "580.95.05",
+          "torch": "2.8.0+cu128",
+          "cuda": "12.8",
+          "capability": [
+            7,
+            5
+          ],
+          "archs": [
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90",
+            "sm_100",
+            "sm_120"
+          ],
+          "cpuModel": "Intel(R) Xeon(R) Processor @ 2.50GHz",
+          "cpuCapacity": 8,
+          "cpuAffinity": 8,
+          "memoryLimitBytes": 33656070144,
+          "cgroupCpu": "v1",
+          "cgroupMemory": "v1"
+        },
+        "runs": [
+          {
+            "requested": 1,
+            "threads": 4,
+            "batch": 120,
+            "nanoBatch": 16,
+            "speakerBatch": 16,
+            "capacity": 1,
+            "loadSec": 113.694,
+            "readySec": 113.694,
+            "warmHash": "3cb27df9ce1e524a",
+            "readyToMeasure": true,
+            "audioFixtureSeconds": [
+              36,
+              300,
+              1800
+            ],
+            "longAudioSeconds": 21600,
+            "progress": {
+              "tasks": 4,
+              "audioSec": 23736,
+              "wallSec": 1258.854,
+              "measuredStartEpoch": 1797793304.045,
+              "gpuPeakMiB": 5863,
+              "gpuOom": 0,
+              "transportRetries": {
+                "counts": {
+                  "poll:TimeoutError": 2
+                },
+                "last": {
+                  "phase": "poll",
+                  "reason": "TimeoutError",
+                  "epoch": 1797794375.5482275
+                },
+                "maxRecoverySeconds": {
+                  "poll": 31.845
+                }
+              }
+            },
+            "ok": true,
+            "tasks": 4,
+            "wallSec": 1259.043,
+            "audioSec": 23736,
+            "throughput": 18.8524,
+            "p50": 15.255,
+            "p95": 1132.24,
+            "p99": 1132.24,
+            "textHashes": [
+              "2f59dfc9e80cbd9b",
+              "47a2aeb818d39228",
+              "ad05744df5ca17b1",
+              "b0b8aa99cf2d7764"
+            ],
+            "charRange": [
+              145,
+              98029
+            ],
+            "segmentsRange": [
+              7,
+              10242
+            ],
+            "speakersRange": [
+              2,
+              13
+            ],
+            "qualityByLength": {
+              "36": {
+                "tasks": 1,
+                "p95": 6.849,
+                "charRange": [
+                  145,
+                  145
+                ],
+                "hashes": [
+                  "47a2aeb818d39228"
+                ],
+                "speakersRange": [
+                  2,
+                  2
+                ]
+              },
+              "300": {
+                "tasks": 1,
+                "p95": 15.255,
+                "charRange": [
+                  1350,
+                  1350
+                ],
+                "hashes": [
+                  "ad05744df5ca17b1"
+                ],
+                "speakersRange": [
+                  3,
+                  3
+                ]
+              },
+              "1800": {
+                "tasks": 1,
+                "p95": 104.49,
+                "charRange": [
+                  8162,
+                  8162
+                ],
+                "hashes": [
+                  "b0b8aa99cf2d7764"
+                ],
+                "speakersRange": [
+                  13,
+                  13
+                ]
+              },
+              "21600": {
+                "tasks": 1,
+                "p95": 1132.24,
+                "charRange": [
+                  98029,
+                  98029
+                ],
+                "hashes": [
+                  "2f59dfc9e80cbd9b"
+                ],
+                "speakersRange": [
+                  12,
+                  12
+                ]
+              }
+            },
+            "rejected": 0,
+            "gpuPeakMiB": 5863,
+            "gpuMean": 37.33,
+            "gpuP95": 75,
+            "cpuCores": 1.415,
+            "throttledPeriods": 4,
+            "ramPeakMiB": 11406.8,
+            "gpuOom": 0,
+            "torchPeakMiB": 5708,
+            "stageSec": {
+              "stage_decode": 7.982,
+              "stage_inference": 1245.405
+            },
+            "measuredStartEpoch": 1797793304.053,
+            "measuredEndEpoch": 1797794563.096,
+            "transportRetries": {
+              "counts": {
+                "poll:TimeoutError": 2
+              },
+              "last": {
+                "phase": "poll",
+                "reason": "TimeoutError",
+                "epoch": 1797794375.5482275
+              },
+              "maxRecoverySeconds": {
+                "poll": 31.845
+              }
+            }
+          }
+        ],
+        "pcmHash": "df2bf0050b3e4372",
+        "ok": true,
+        "complete": true,
+        "reportedAt": 1797794566.0647473
+      }
+    }
+  ],
+  "ackPostReleaseMeasurements": [
+    {
+      "id": "doc-64c-ack-postrelease",
+      "sourceReceiptSha256": "cd8a046bf02ba2ddafbaaf239a0e79374ae759daadbf602455f2428ac7beadb7",
+      "settled": 4,
+      "overlapMs": 47278,
+      "pagesPerMinute": 116.99469867771617,
+      "peakMemoryMiB": null,
+      "samples": [
+        {
+          "pages": 24,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 24,
+          "tables": 30,
+          "textHash": "024300d3c2988dbf",
+          "acceptedOffsetMs": 0,
+          "resultOffsetMs": 48240,
+          "completedOffsetMs": 48435
+        },
+        {
+          "pages": 24,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 24,
+          "tables": 30,
+          "textHash": "024300d3c2988dbf",
+          "acceptedOffsetMs": 941,
+          "resultOffsetMs": 49199,
+          "completedOffsetMs": 49418
+        },
+        {
+          "pages": 24,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 24,
+          "tables": 30,
+          "textHash": "024300d3c2988dbf",
+          "acceptedOffsetMs": 1,
+          "resultOffsetMs": 49233,
+          "completedOffsetMs": 49417
+        },
+        {
+          "pages": 24,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 24,
+          "tables": 30,
+          "textHash": "024300d3c2988dbf",
+          "acceptedOffsetMs": 962,
+          "resultOffsetMs": 49197,
+          "completedOffsetMs": 49343
+        }
+      ]
+    },
+    {
+      "id": "doc-64c-ack-final-warm",
+      "sourceReceiptSha256": "23e0be96e64462ab954a394fa86df9c93c3080f0ec79c87e962fd9f5972fb4f4",
+      "settled": 4,
+      "overlapMs": 20160,
+      "pagesPerMinute": 86.86996651886707,
+      "peakMemoryMiB": 9861.8,
+      "samples": [
+        {
+          "pages": 8,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 8,
+          "tables": 10,
+          "textHash": "d2566cca9140b693",
+          "acceptedOffsetMs": 0,
+          "resultOffsetMs": 21106,
+          "completedOffsetMs": 21309
+        },
+        {
+          "pages": 8,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 8,
+          "tables": 10,
+          "textHash": "d2566cca9140b693",
+          "acceptedOffsetMs": 946,
+          "resultOffsetMs": 22043,
+          "completedOffsetMs": 22208
+        },
+        {
+          "pages": 8,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 8,
+          "tables": 10,
+          "textHash": "d2566cca9140b693",
+          "acceptedOffsetMs": 1,
+          "resultOffsetMs": 21116,
+          "completedOffsetMs": 21298
+        },
+        {
+          "pages": 8,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 8,
+          "tables": 10,
+          "textHash": "d2566cca9140b693",
+          "acceptedOffsetMs": 3,
+          "resultOffsetMs": 22102,
+          "completedOffsetMs": 22204
+        }
+      ]
+    },
+    {
+      "id": "doc-64c-ack-final-cold-repeat",
+      "sourceReceiptSha256": "8c08231f1dd8c7659cd09bed08d68da3e3922c60c8855c80aa5bebe8b4adc758",
+      "settled": 4,
+      "overlapMs": 20056,
+      "pagesPerMinute": 79.97001124578283,
+      "peakMemoryMiB": 9654.9,
+      "samples": [
+        {
+          "pages": 8,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 8,
+          "tables": 10,
+          "textHash": "d2566cca9140b693",
+          "acceptedOffsetMs": 2,
+          "resultOffsetMs": 23127,
+          "completedOffsetMs": 23221
+        },
+        {
+          "pages": 8,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 8,
+          "tables": 10,
+          "textHash": "d2566cca9140b693",
+          "acceptedOffsetMs": 879,
+          "resultOffsetMs": 20978,
+          "completedOffsetMs": 21156
+        },
+        {
+          "pages": 8,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 8,
+          "tables": 10,
+          "textHash": "d2566cca9140b693",
+          "acceptedOffsetMs": 0,
+          "resultOffsetMs": 23133,
+          "completedOffsetMs": 23389
+        },
+        {
+          "pages": 8,
+          "resources": 4,
+          "workers": 8,
+          "threads": 4,
+          "chunk": 12,
+          "markers": 8,
+          "tables": 10,
+          "textHash": "d2566cca9140b693",
+          "acceptedOffsetMs": 922,
+          "resultOffsetMs": 24009,
+          "completedOffsetMs": 24149
+        }
+      ]
+    }
+  ],
+  "recommendedProfiles": {
+    "documentCpu": [
+      {
+        "evidence": "measured",
+        "experimentId": "doc-4c16-long-r2",
+        "variant": 3,
+        "vcpus": 4,
+        "memoryGiB": 16.0,
+        "workers": 4,
+        "threads": 1,
+        "activeJobs": 2,
+        "layoutBatch": 4,
+        "chunkPages": 4,
+        "samplePages": 24,
+        "pagesPerMinute": 18.902,
+        "p95Seconds": 152.36
+      },
+      {
+        "evidence": "measured",
+        "experimentId": "doc-8c24-long-r2",
+        "variant": 2,
+        "vcpus": 8,
+        "memoryGiB": 22.71,
+        "workers": 4,
+        "threads": 2,
+        "activeJobs": 2,
+        "layoutBatch": 4,
+        "chunkPages": 4,
+        "samplePages": 24,
+        "pagesPerMinute": 36.693,
+        "p95Seconds": 79.941
+      },
+      {
+        "evidence": "measured",
+        "experimentId": "doc-16c32-long-r2",
+        "variant": 3,
+        "vcpus": 16,
+        "memoryGiB": 30.34,
+        "workers": 8,
+        "threads": 2,
+        "activeJobs": 4,
+        "layoutBatch": 4,
+        "chunkPages": 4,
+        "samplePages": 24,
+        "pagesPerMinute": 52.367,
+        "p95Seconds": 115.053
+      },
+      {
+        "evidence": "measured",
+        "experimentId": "doc-32c32-eci-long-r2",
+        "variant": 2,
+        "vcpus": 32,
+        "memoryGiB": 60.8,
+        "workers": 4,
+        "threads": 4,
+        "activeJobs": 4,
+        "layoutBatch": 8,
+        "chunkPages": 12,
+        "samplePages": 24,
+        "pagesPerMinute": 65.768,
+        "p95Seconds": 90.017
+      },
+      {
+        "evidence": "inferred",
+        "vcpus": 48,
+        "workers": 6,
+        "threads": 4,
+        "activeJobs": 4,
+        "layoutBatch": 8,
+        "chunkPages": 12,
+        "pagesPerMinute": null,
+        "p95Seconds": null
+      },
+      {
+        "evidence": "measured",
+        "experimentId": "doc-64c-ack-postrelease",
+        "variant": 1,
+        "vcpus": 64,
+        "memoryGiB": 32.0,
+        "workers": 8,
+        "threads": 4,
+        "activeJobs": 4,
+        "layoutBatch": 8,
+        "chunkPages": 12,
+        "samplePages": 24,
+        "pagesPerMinute": 116.995,
+        "p95Seconds": 49.232
+      }
+    ],
+    "asrGpu": [
+      {
+        "evidence": "measured",
+        "model": "T4",
+        "vramNominalGB": 16,
+        "vramMiB": 15360,
+        "hostVcpus": 8,
+        "hostMemoryGiB": 32,
+        "workers": 2,
+        "threads": 4,
+        "nanoBatch": 16,
+        "shortSampleSeconds": 300,
+        "shortAudioSecondsPerSecond": 32.7538,
+        "shortP95Seconds": 19.05,
+        "shortEvidence": {
+          "experimentId": "asr-t4-eci-batch-r2",
+          "variant": 3
+        },
+        "sustainedAudioSecondsPerSecondRange": [
+          24.0074,
+          24.0074
+        ],
+        "sustainedEvidence": [
+          "soak-t4-i-d-retry-2"
+        ]
+      },
+      {
+        "evidence": "measured",
+        "model": "A10",
+        "vramNominalGB": 24,
+        "vramMiB": 23028,
+        "hostVcpus": 6,
+        "hostMemoryGiB": 24,
+        "workers": 2,
+        "threads": 3,
+        "nanoBatch": 16,
+        "shortSampleSeconds": 300,
+        "shortAudioSecondsPerSecond": 65.0804,
+        "shortP95Seconds": 9.885,
+        "shortEvidence": {
+          "experimentId": "asr-a10-6c24-final-sweep",
+          "variant": 2
+        },
+        "sustainedAudioSecondsPerSecondRange": [
+          54.2839,
+          54.463
+        ],
+        "sustainedEvidence": [
+          "soak-a10-i-d-1",
+          "soak-a10-i-d-2"
+        ]
+      },
+      {
+        "evidence": "inferred",
+        "model": "G59",
+        "vramNominalGB": 32,
+        "hostVcpus": 6,
+        "hostMemoryGiB": 24,
+        "workers": 2,
+        "threads": 3,
+        "nanoBatch": 16,
+        "shortAudioSecondsPerSecond": null,
+        "sustainedAudioSecondsPerSecondRange": null
+      },
+      {
+        "evidence": "measured",
+        "model": "L20",
+        "vramNominalGB": 48,
+        "vramMiB": 46068,
+        "hostVcpus": 6,
+        "hostMemoryGiB": 24,
+        "workers": 2,
+        "threads": 3,
+        "nanoBatch": 16,
+        "shortSampleSeconds": 300,
+        "shortAudioSecondsPerSecond": 105.6273,
+        "shortP95Seconds": 6.34,
+        "shortEvidence": {
+          "experimentId": "asr-l20-6c24-final-sweep",
+          "variant": 1
+        },
+        "sustainedAudioSecondsPerSecondRange": [
+          85.4278,
+          85.7941
+        ],
+        "sustainedEvidence": [
+          "soak-l20-l-d-1",
+          "soak-l20-l-be-2"
+        ]
+      }
+    ]
+  }
+}

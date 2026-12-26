@@ -1,14 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { loadConfig } from '../../src/config/config.js';
+import { snapshotForSource } from '../../src/modules/kb/profile.js';
+import { config, env } from '../helpers.js';
 
 const examples = ['.env.example', '.env.compose.local.example', '.env.compose.cloud.example', '.env.host.example',
   'specs/backend-plan/examples/.env.compose.local.example', 'specs/backend-plan/examples/.env.compose.cloud.example'];
 const contract = {
   RAG_EMBEDDING_MODEL: 'qwen3.7-text-embedding-flash', RAG_EMBEDDING_DIMENSIONS: '1024', RAG_EMBEDDING_PROFILE: 'qwen3.7-text-embedding-flash-1024-fp16',
-  KB_NOTE_HYBRID_COLLECTION: 'huahuo_kb_note_hybrid_chunks',
-  KB_DOCUMENT_KEYWORD_COLLECTION: 'huahuo_kb_keyword_chunks',
+  KB_CONTENT_ASSET_HYBRID_COLLECTION: 'huahuo_kb_content_asset_hybrid_chunks',
 };
-const retired = new Set(['BILLING_POLICY_VERSION','TAG_EXTRACTOR_PROVIDER','MAX_UPLOAD_BYTES','STORAGE_QUOTA_BYTES',
+const retired = new Set(['KB_DOCUMENT_KEYWORD_COLLECTION','KB_INDEX_LAYOUT','BILLING_POLICY_VERSION','TAG_EXTRACTOR_PROVIDER','MAX_UPLOAD_BYTES','STORAGE_QUOTA_BYTES',
   'RAG_TOKENIZER_PATH','RAG_TOKENIZER_CONFIG_PATH','RAG_TOKENIZER_MAX_INPUT_TOKENS','RAG_INGESTION_ENABLED','RAG_MAX_SOURCE_BYTES','RAG_DOWNLOAD_TIMEOUT_MS','TASK_MAX_ATTEMPTS',
   'TOOL_TOKEN_SECRET','INTERNAL_API_BASE_URL','TOOLS_PUBLIC_BASE_URL','MILVUS_BM25_ANALYZER',
   'MILVUS_SEARCH_CONCURRENCY','RAG_DENSE_CANDIDATES','RAG_BM25_CANDIDATES','RAG_HYBRID_CANDIDATES','RAG_RRF_K',
@@ -28,5 +30,30 @@ describe('knowledge deployment configuration contract', () => {
     expect(Object.keys(env).some(key => key === 'MILVUS_COLLECTION' || key === 'RAG_INDEX_BUILD_ID'
       || key === 'RAG_EMBEDDING_SEND_DIMENSIONS' || retired.has(key)
       || /^(?:MANUAL_TEXT_|RAG_CHILD_|RAG_PARENT_|DOCUMENT_PARSER_|DOCUMENT_EXTRACTION_|TASK_RETRY_|WORKER_CONCURRENCY_)/.test(key))).toBe(false);
+  });
+
+  it('keeps the single current asset target and identity independent of execution tuning',()=>{
+    const settings=config();
+    const prior=snapshotForSource(settings,'content_asset','markdown');
+    expect(prior).toMatchObject({mode:'hybrid',accountScope:true,assetMetadata:true,indexLayout:'sparse-v1',target:{collection:settings.kb.contentAssetCollection}});
+    expect(prior.configHash).not.toBe(prior.pointIdentityHash);
+    const indexing={batchSize:3,concurrency:4,timeoutMs:12000,maxRetries:1};
+    Object.assign(settings.rag,{embeddingBatchSize:3,indexingConcurrency:4,embeddingTimeoutMs:12000,embeddingMaxRetries:1});
+    const tuned=snapshotForSource(settings,'content_asset','markdown');
+    expect(tuned.indexing).toEqual(indexing);
+    expect(tuned.configHash).toBe(prior.configHash);
+    expect(tuned.pointIdentityHash).toBe(prior.pointIdentityHash);
+    settings.rag.embeddingModel='different-model';
+    expect(snapshotForSource(settings,'content_asset','markdown').configHash).not.toBe(prior.configHash);
+  });
+  it('uses the configured physical asset collection name and accepts a token over TLS', () => {
+    const settings = loadConfig('worker', {
+      ...env, KB_CONTENT_ASSET_HYBRID_COLLECTION: 'existing_assets',
+      MILVUS_ADDRESS: 'milvus.example.test:19530', MILVUS_TOKEN: 'test-key',
+    });
+    expect(snapshotForSource(settings, 'content_asset', 'markdown').target.collection).toBe('existing_assets');
+    expect(settings.milvus).toMatchObject({ token: 'test-key', tls: true });
+    expect(() => loadConfig('worker', { ...env, MILVUS_TOKEN: 'test-key', MILVUS_TLS: 'false' }))
+      .toThrow('INVALID_CONFIG:MILVUS_TOKEN');
   });
 });

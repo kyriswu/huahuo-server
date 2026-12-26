@@ -118,3 +118,77 @@ StorageClass 由生产集群提供，使用 `Retain` 回收策略和 `WaitForFir
 新增 Pod 初始有独立的数据目录。业务 ClusterIP 和客户端 NetworkPolicy 暂时只指向 `huahuo-manticore-0`，确保扩容中的空节点不会接收业务查询。生产正式启用多节点数据时，使用 Manticore [复制集群](https://manual.manticoresearch.com/Creating_a_cluster/Setting_up_replication/Setting_up_replication) 或 [分片表](https://manual.manticoresearch.com/Creating_a_table/Creating_a_sharded_table/Creating_a_sharded_table)，安排集群建组、表归属和数据同步。如果开启复制，同步受控的复制用户及其存储认证数据，检查加入状态、数据一致性和节点替换后重新加入的行为。相同密码独立初始化出的认证记录可能不同。开放多个节点的业务流量前，需要将集群与数据同步状态纳入就绪探针，并按拓扑调整对外 Service 和客户端 NetworkPolicy。生产模板不会自动创建集群或业务表。
 
 生产 StatefulSet 使用 `OnDelete` 更新策略，ConfigMap 名称含内容哈希，运维可按节点安排版本升级、备份并核对集群状态。旧 ConfigMap 需保留至旧版本 Pod 全部替换完成。正式生产入口应从已审的 `main` 版本渲染生产清单，并校验生产 ACK 的独立上下文和凭据。生产规格、StorageClass、网络、备份和实际多节点一致性需要在生产接入时验证。
+
+### 外部世界三张实时表
+
+应用进程不执行建表。部署前用已授权的维护身份确认目标集群、Pod 和数据备份，在仓库根目录执行以下操作。建表脚本只对缺失的表生效。校验脚本逐表检查字段、原文仅存储、词流仅索引、分词配置和内存预算，遇到同名异构的表会失败。遇到差异先停止启用采集并核查实际表，保留现有数据。
+
+```bash
+set -euo pipefail
+world_sql() {
+  kubectl --context="${HUAHUO_MANTICORE_CONTEXT:?}" --namespace="${HUAHUO_MANTICORE_NAMESPACE:?}" \
+    exec -i huahuo-manticore-0 -c manticore -- bash /etc/huahuo-manticore/admin-sql.sh "$@"
+}
+world_sql < infra/manticore/external-world-v1.sql
+world_sql -e 'SHOW CREATE TABLE world_articles_v1; SHOW CREATE TABLE world_source_blocks_v1; SHOW CREATE TABLE world_search_chunks_v1;' \
+  | python3 -B deploy/k8s/manticore/verify-world-schema.py
+```
+
+请对照实际 API 和 Worker 使用的独立账户授予表级权限。以下 `asset_api` 和 `asset_worker` 是隔离测试中的账户名。API 只能读这三张表，写入只由 Worker 执行。在线角色没有建表或改表权限。维护凭据留在容器内，业务请求继续使用对应角色的 `MANTICORE_URL` 和 `MANTICORE_TOKEN`。
+
+```sql
+GRANT read ON 'world_articles_v1' TO 'asset_api';
+GRANT read ON 'world_source_blocks_v1' TO 'asset_api';
+GRANT read ON 'world_search_chunks_v1' TO 'asset_api';
+GRANT read ON 'world_articles_v1' TO 'asset_worker';
+GRANT read ON 'world_source_blocks_v1' TO 'asset_worker';
+GRANT read ON 'world_search_chunks_v1' TO 'asset_worker';
+GRANT write ON 'world_articles_v1' TO 'asset_worker';
+GRANT write ON 'world_source_blocks_v1' TO 'asset_worker';
+GRANT write ON 'world_search_chunks_v1' TO 'asset_worker';
+```
+
+原文段是唯一在线原文。Worker 的写权限覆盖整张表，采集任务只允许对原文段发起 INSERT。检索片清理限于同一篇作品已退役的构建，适配器不提供删除原文段的方法。上线前将原文段、目录、撤销记录和 PG 账本一起纳入异机备份与恢复演练。
+
+### 首次现场结果（2026-12-18）
+
+- Node01 数据盘已挂载至 `/var/lib/container`，194 GiB 总容量、约 95 GiB 可用。
+- 官方 32.1.3 的 ARM64 digest 已同步至 ACR，运行的 Pod Ready 为 1/1。PVC Bound，HTTP ClusterIP 192.168.31.40:9308。
+- 独立验收云助手执行 `t-bj076frqtvjr20w` 成功，临时客户端经集群 DNS 获得匿名 HTTP 401，测试表在 Pod 重建后仍返回原记录，随后删除临时表。
+- 成功发布回执记录 test SHA `8b6f8f749c55e3ddb96ad971e9b0bfd522f75d91`。重建后观测到 9m CPU、36Mi 内存（空闲快照；实际业务负载尚未接入）。
+- 官方镜像的 MySQL 客户端配置默认启用表格输出；现场以无默认配置的批量 SQL 客户端完成验收，发布脚本同步修复此行为。
+
+## 生产环境配置与扩容
+
+生产模板采用独立 ACK 和集群内凭据，示例规格在实际生产部署前根据负载、节点和磁盘确定。该模板可以离线渲染，当前没有生产部署任务、生产云凭据或自动扩容控制器。
+
+| 配置 | 位置与示例值 |
+| --- | --- |
+| 副本数 | `production/kustomization.yaml` 的 `replicas.count`，初始 1 |
+| CPU / 内存 | `production/statefulset.patch.yaml`，示例 requests 500m / 1Gi，limits 1 / 2Gi |
+| 节点池 | `huahuo.io/manticore-pool=production`，示例 ARM64 |
+| 存储 | `volumeClaimTemplates`，独立 StorageClass `huahuo-manticore-production`，示例每 Pod 20Gi |
+| 镜像与引擎 | `production/image.lock`、`production/manticore.conf` |
+| 拉取与管理员凭据 | 生产集群的 `huahuo-manticore-registry`、`huahuo-manticore-admin` Secret |
+
+这里的路径均相对于 `environments/`。离线预览使用对应环境的上游 digest，实际部署时使用生产仓库中相同 digest 的镜像。
+
+```bash
+python3 deploy/k8s/manticore/render.py production \
+  --image "$(cat deploy/k8s/manticore/environments/production/image.lock)" \
+  > /tmp/manticore-production.yaml
+```
+
+### 节点和磁盘
+
+生产环境准备带有 `huahuo.io/manticore-pool=production` 标签及同名 `NoSchedule` taint 的专用节点池。必须提供足够的节点，Pod 反亲和性要求每台主机最多运行一个 Manticore Pod。若采用会自动扩展的节点池，按实际 ACK 配置协调节点数量和副本数。
+
+StorageClass 由生产集群提供，使用 `Retain` 回收策略和 `WaitForFirstConsumer` 绑定。可以选择 ECS 独立数据盘或节点本地 PV。使用本地 PV 时，每台主机准备独立挂载目录及带该主机 nodeAffinity 的 PV，容量满足 claim 请求。Kubernetes 为各序号创建 `data-huahuo-manticore-0`、`data-huahuo-manticore-1` 等 PVC。缩容或删除 StatefulSet 时保留 PVC。若后期增加单卷容量，按所选 StorageClass 的扩容机制处理现有 PVC。
+
+### 多节点数据与访问
+
+扩容时调整生产 `replicas.count`，为每个副本准备一个符合条件的节点及独立磁盘。生产引擎通过 Downward API 获取 Pod IPv4 地址与序号，配置专用 peer 端口 9312、复制端口 9360–9370 和稳定的 `server_id`（1–127）。每个 Pod 的 DNS 为 `huahuo-manticore-<序号>.huahuo-manticore-headless.ns-applications.svc.cluster.local`。NetworkPolicy 允许 Manticore Pod 之间的 peer 通信，以及 CoreDNS 的 53 端口。正式接入时核对 CNI 对端口范围的支持及实际 DNS 标签。
+
+新增 Pod 初始有独立的数据目录。业务 ClusterIP 和客户端 NetworkPolicy 暂时只指向 `huahuo-manticore-0`，确保扩容中的空节点不会接收业务查询。生产正式启用多节点数据时，使用 Manticore [复制集群](https://manual.manticoresearch.com/Creating_a_cluster/Setting_up_replication/Setting_up_replication) 或 [分片表](https://manual.manticoresearch.com/Creating_a_table/Creating_a_sharded_table/Creating_a_sharded_table)，安排集群建组、表归属和数据同步。如果开启复制，同步受控的复制用户及其存储认证数据，检查加入状态、数据一致性和节点替换后重新加入的行为。相同密码独立初始化出的认证记录可能不同。开放多个节点的业务流量前，需要将集群与数据同步状态纳入就绪探针，并按拓扑调整对外 Service 和客户端 NetworkPolicy。生产模板不会自动创建集群或业务表。
+
+生产 StatefulSet 使用 `OnDelete` 更新策略，ConfigMap 名称含内容哈希，运维可按节点安排版本升级、备份并核对集群状态。旧 ConfigMap 需保留至旧版本 Pod 全部替换完成。正式生产入口应从已审的 `main` 版本渲染生产清单，并校验生产 ACK 的独立上下文和凭据。生产规格、StorageClass、网络、备份和实际多节点一致性需要在生产接入时验证。

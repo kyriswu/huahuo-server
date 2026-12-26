@@ -1,3 +1,89 @@
+## P11 领域精选
+
+仅 Admin 和 API 读取或编辑精选标记，复用已有 JSONB 字段，无迁移。本次尚未部署。[精选领域](acceptance/news-feed.md#精选领域)
+
+## P11 系统标签图片与字体颜色
+
+本次改动涉及 Admin 的表单和上传、API 的展示字段和读图。复用现有 0091 授权，无新增数据库迁移。[维护与验证](acceptance/system-tags.md#大小背景图)
+
+## P11 二级主题关注和两日资讯推荐
+
+领域页及其文章接口复用 API 和既有表权限。本次调整仅改变 API 的关注和推荐逻辑，复用现有 0090、0091 结构及授权，无新迁移。Admin 仍保护用户已关注的主题。隔离容器测试通过，未变更业务环境。[接口与验证](acceptance/news-feed.md)
+
+## P11 按二级主题采集
+
+隔离副本完成 PG 0080 到 0081 升级、Redis 和 Manticore 验证。无新增容器或环境变量。已回收本轮临时容器，未操作共享环境。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
+## 腾讯云实时 ASR 凭证配置（2026-12-23）
+
+沿用现有运行角色，只给 API 注入四项 `TENCENT_ASR_*` 配置，默认关闭，无新容器或迁移。临时测试 PostgreSQL/Redis 已清理；测试版本 `b582fd84` 已成功发布，仅 API 镜像更新，其他四个服务保持原镜像，五个 Deployment 均 1/1 就绪，公网健康通过。[验收记录](acceptance/tencent-realtime-speech.md)
+
+## 聊天回复沉淀
+
+临时 PostgreSQL 和 Redis 验收完成并已回收，无迁移或新增运行配置。共享测试环境尚未部署该功能。[验收证据](acceptance/chat-history-management.md#验收证据)
+
+## 外部世界公共检索 P6
+
+`WORLD_SEARCH_MTLS_ENABLED` 默认关闭。Compose 保留原有角色，只有 API 只读挂载 `/run/huahuo/world-mtls`，未将新端口映射到宿主机。独立 API 进程与临时依赖已验证，PG 和 Manticore 分别完成隔离恢复演练。未部署共享环境，未改动已有数据卷。[配置、验收和回滚](acceptance/external-world-p6.md)
+
+## 外部世界公共检索 P5
+
+只增加离线工具和测试，无新部署角色、业务环境变量或迁移。隔离 Manticore 实采库、10 万分块混合库和重复库均已回收。未调整服务开关或现有数据卷。[环境和回滚](acceptance/external-world-p5.md)
+
+## 外部世界公共检索 P4
+
+API 增加 `WORLD_SAG2_MAX_HOPS`，取值 0、1、2。总开关默认关闭，启用后默认最多补搜一次。现有 P3 环境若要保持单轮调用，显式设置为 0。无需新容器、迁移或重建索引，未部署。[隔离测试和回滚](acceptance/external-world-sag2.md)
+
+## 外部世界公共检索 P3
+
+仅 API 读取 `WORLD_SAG2_ENABLED`，默认关闭，依赖 `WORLD_SEARCH_ENABLED`。复用既有 Jev 配置。未新增容器或迁移，未部署。对照评测使用本机临时只读容器和既有测试语料。[模型调用条件与验收](acceptance/external-world-jev.md)
+
+## 外部世界公共检索 P0–P2
+
+API 进程新增可选只读检索。Compose 的 `WORLD_SEARCH_ENABLED` 默认关闭，使用 `WORLD_SEARCH_MANTICORE_URL` 和 `WORLD_SEARCH_MANTICORE_TOKEN`。现有采集、文件索引和 Worker 凭据不变。没有新增进程、表或迁移。只在本机临时容器验证，未部署。[接入条件](acceptance/external-world-retrieval.md)
+
+## 外部世界数据层
+
+2026-12-22 在隔离的 PostgreSQL、Redis 和 Manticore 容器中验证文件正文回读、资讯索引和跨块引用。test 保留文件原有的异步切片实现。资讯切片无需新增服务、配置或数据迁移。[测试记录](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
+
+0079 与 Manticore 三张 RT 表分开初始化。Scheduler 和 Worker 共享 `WORLD_ENABLED`、`WORLD_REMOTE_ENABLED`，两项默认关闭。远程模式在原维护 Worker 内独立消费 `world-collect`，不增加运行角色。已通过 Compose 静态校验，11 组本地配置检查和独立 PostgreSQL、Redis、Manticore 验证。未启动开发栈或更新部署。[配置与验收](acceptance/external-world.md)
+
+## 外部世界管理后台（2026-12-21）
+
+Admin 提供管理页面和接口。0071 随 Worker、Scheduler、API、Admin 更新。H5 保留原镜像。无新增环境变量、运行角色或外部服务。 [验收说明](acceptance/system-tags.md)
+
+## Jev 内部调用（2026-12-18）
+
+API 和 Worker 在各自现有进程中直接调用 TypeSafe，Jev 只需密钥、固定模型和超时配置。调度沿用现有 Worker 和 Scheduler，无新增运行角色或迁移。[验收记录](acceptance/jev.md)。
+
+## 直接上传纯图片（2026-12-14）
+
+沿用 API 和 Worker，未新增迁移、环境变量或容器。Worker 可接收旧版图片解读任务并跳过尚未执行的图片首次纲要。[隔离集成测试](progress.md)使用临时 PostgreSQL 和 Redis，结束后已清理测试资源。
+
+## 会员兑换（2026-12-11）
+
+本次变更影响 API 的会员路由。沿用现有数据库结构、计费模式和运行配置，无新迁移、后台任务或容器。测试使用临时 PostgreSQL 和 Redis，未修改测试集群。
+
+## 基础定位（2026-12-11，本地隔离验收）
+
+临时 PostgreSQL 从 0031 依次升级到 0034，重复执行无新增迁移。0034 发布 v2 题库，把生效状态移入分析表。测试发布候选将空草稿表的删除移到独立的受保护迁移 0035。API 受理整卷，Scheduler 投递，Worker 消费 ai 队列，Admin 配置模板。未操作开发库或部署环境。详见[联调说明](acceptance/basic-positioning.md)。
+
+## App 展示配置（2026-12-07，本地隔离验收）
+
+迁移 0021 创建 `app_configs`，0022 支持运营自定义键和值。空库执行后配置列表为空。对已有 0021 数据，0022 保留原客服项的公开键和版本，额外字段和其他历史记录留待运营确认保存后公开。API 角色可读，Admin 角色可读、新增、修改。标准隔离演练从 0020 升到 0022，重复执行零项。本机独立预览从 0021 原地升级到 0022，管理台与 API 同步切换。曾运行 0021 版本的环境也应在迁移期间暂停旧 Admin 写入，并将 API 和 Admin 一起更新。候选清单沿用测试 ACK 成功部署基准 `84f3067`。 [上次部署记录](https://github.com/kyriswu/huahuo-server/actions/runs/47804022454) · [数据库验收断言](../scripts/release/changes/20261207-app-configs/verify-db.sql)
+
+## v0.2.0 录音卡（2026-11-27）
+
+迁移 0006 建立绑定表，0010 增加蓝牙绑定码并允许型号为空。0011 增加原文件元信息和覆盖软删的单卡录音索引，升级 API 前须先执行迁移。API 按登录账号与 SN 处理绑定，Worker 读取纲要服务配置。隔离测试使用临时 PostgreSQL、Redis 和仓库初始化脚本。 [接口与验收记录](acceptance/recorder-v020.md)
+
+## 创作页链接导入（2026-11-27）
+
+API 受理和查询，Scheduler 投递，Worker 提取。JUSTONE_API_TOKEN 移至 Worker，HUAHUO_SHARE_HOST 由 API 与 Worker 共用。切换前停止旧 API、排空旧 Worker，并将数据库迁移至 0007。 [验收记录](acceptance/link-extraction.md)
+
+## 发布保护安装与原地复核（2026-11-17）
+
+只更新已确认测试机的Server发布执行器及小型策略文件，没有替换业务镜像、停止容器或更改ENV/入口配置。安装时成功业务版本为085de22，安装前后四容器ID与成功记录一致。真实同SHA调用返回OK，旧b729842调用在checkout被拒绝，两次均0业务重启，公开ready200。后续按services选择角色，成功记录逐角色保存镜像，不再要求未更新角色与全局SHA同镜像；未做真实单角色新业务发布演示，15组合替换范围来自替身。详见[验收](acceptance/release-order-and-services.md)。
+
 ## 入口调整候选（2026-11-16）
 
 应用Compose已移除代理及备用槽位，API恢复受限宿主端口，Admin保持独立。本轮未重启或删除原有业务容器，也没有切换本机入口；现有运行实例仍需在配套切换时退役，不能把候选Compose当作当前容器状态。所有本轮隔离Nginx/Agent/PG/Redis测试容器和网络均已清理，既有数据卷保留。见[验收](acceptance/ingress-auth.md)。
@@ -77,7 +163,7 @@ Compose 新增 API/Admin/Worker/Scheduler 专用指标映射 9464/9465/9466/9467
 
 用户随后明确要求不用隔离环境，启动当前项目。已核对原RDS基线与HEAD一致、新基线仅追加3张配置表，在事务内新增表/索引/授权并导入5项原非秘密业务配置，最后CAS更新基线校验；没有重跑整份0001、清库、修改原账号或重置凭据。用户、会话、工作区、笔记、资源及任务行数前后一致，物理外键仍为0。
 
-现有主Compose的api-server/admin/worker/scheduler已使用同一完整构建镜像更新，四者healthy/readiness200；未建立新数据库/隔离栈或改动已有卷。Admin在 http://127.0.0.1:3001/admin#configuration ，沿用原账号。HTML/JS 200，匿名配置接口401，API-server同路径404。CPU节点及PROCESSING_NODES_ENABLED保持关闭，未开停云机器或调用解析。运行证据：.local/runtime-config/start-existing/runtime-result.json、database-sync.jsonl；镜像完整构建日志image-build-full.log。首次窄范围打包发现缺少API依赖，已改为锁文件完整构建并通过四角色模块导入/启动验证。
+现有主Compose的api-server/admin/worker/scheduler已使用同一完整构建镜像更新，四者healthy/readiness200；未建立新数据库/隔离栈或改动已有卷。Admin在 http://127.0.0.1:3001/admin#configuration ，沿用原账号。HTML/JS 200，匿名配置接口401，API-server同路径404。当时CPU节点及解析调用保持关闭（当前代码已移除部署级调用开关），未开停云机器或调用解析。运行证据：.local/runtime-config/start-existing/runtime-result.json、database-sync.jsonl；镜像完整构建日志image-build-full.log。首次窄范围打包发现缺少API依赖，已改为锁文件完整构建并通过四角色模块导入/启动验证。
 
 
 ## 分类配置代码验收（2026-11-15）
