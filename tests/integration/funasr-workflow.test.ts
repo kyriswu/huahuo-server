@@ -191,7 +191,8 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
         { headers: { 'Content-Type': String(request.headers['content-type']) } }).formData();
       const upload = multipart.get('file') as File;
       expect(upload.type).toBe('audio/wav');
-      expect(Buffer.from(await upload.arrayBuffer())).toEqual(expectedAudio);
+      // Compare the whole upload without enumerating millions of byte properties in the response handler.
+      expect(Buffer.from(await upload.arrayBuffer()).equals(expectedAudio)).toBe(true);
       callbackUrl = String(multipart.get('callback_url'));
       expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/funasr\/callbacks\/[a-f0-9-]+$/u);
       if (early) {
