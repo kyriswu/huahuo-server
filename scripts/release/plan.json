@@ -1,35 +1,22 @@
 {
   "version": 1,
-  "id": "20261226-worker-download-pool",
-  "baseRevision": "9b795abea07a97b316c3dea95dd613314db1c816",
+  "id": "20261226-h5-cost-checks",
+  "baseRevision": "71c614b6291816acbe7be70cf3a5212c179b431d",
   "services": [
-    "worker"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整下载 HTTPS 代理的选择，沿用现有任务与文件格式。"
+      "reason": "成本核对仅用 H5 静态场景和原有浏览器存储，不写服务端数据。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {
-        "key": "WORKER_DOWNLOAD_HTTPS_PROXY",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      "deploy/k8s/config/worker.env.example"
-    ],
-    "verifyFile": "scripts/release/changes/20261226-worker-download-pool/verify-config.mjs"
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -44,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 公网 HTTPS 下载优先走带标签的下载池。现有任务可继续运行，未配置时使用原路径。",
-    "steps": "核对普通池和下载池，准备 Worker 可选配置，滚动更新 Worker 后验证优先出口、回退与恢复。",
-    "recovery": "移除可选配置后滚动更新 Worker，必要时将下载节点标签恢复为 enabled，复核普通池就绪。"
+    "impact": "仅 H5 的 /costs 新增 20 项核对、联动参考价和导出，兼容已有本机改价与备注。其余页面和服务沿用原有接口。",
+    "steps": "仅更新 H5，检查就绪、首页、成本清单和会员入口。验证三批核对、改价联动、恢复及 CSV 导出。",
+    "recovery": "验收异常时按上次成功 H5 回执恢复对应镜像，保留原浏览器数据，无数据库或配置回退。"
   },
   "smoke": "health"
 }

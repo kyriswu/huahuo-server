@@ -29,7 +29,7 @@ const presets=[
   ['vector','向量与检索',[['正文向量输入 Token',10000],['查询向量输入 Token',0],['重排输入 Token',0]],
     '按实际模型输入核算。普通文档只走关键词检索时不计向量费。',['C06','rerank']],
   ['database','数据库',[['当月活跃用户数','','integerPositive'],['计算资源（CU·小时）',720,'decimal'],['平均存储（GB）',0,'decimal']],
-    '按各服务当月归属花火的费用分摊，未知项留空。向量库另有规格试算，与已有账单择一。',['H03','manticore','pg','redis','cu','dbStorage']],
+    '按同一期间的归属金额分摊。默认含测试数据库月均和向量库账单快照。共用服务从 H04 分出后填入，避免再加整机费。',['H03','manticore','pg','redis','rdsAnnual','cu','dbStorage']],
 ]
 export const presetKeys=presets.map(p=>p[0])
 const options=(list,selected)=>list.map(([k,text])=>`<option value="${esc(k)}" ${String(k)===String(selected)?'selected':''}>${esc(text)}</option>`).join('')
@@ -51,7 +51,7 @@ function beforeFields(j) {
     case 6:return '<div class="asrbar">'+[0,50,90].map(n=>`<button data-hit="${n}">命中 ${n}%</button>`).join('')+'</div>'
     case 7:return `<label class="field">单条接口费（元）<select id="providerCost">${providerOptions()}</select></label>`
     case 8:return select('storagePrice','存储单价口径',[['H01','标准同城冗余参考价'],['ossNet','本期折后价'],['ossPack','旧包用满折算单价']],choices.storagePrice)+
-      select('transferPrice','出网单价口径',[['H02','自填出网费'],['ossDay','08–24 时'],['ossNight','00–08 时']],choices.transferPrice)
+      select('transferPrice','出网单价口径',[['H02','账单加权或手填'],['ossDay','08–24 时'],['ossNight','00–08 时']],choices.transferPrice)
     default:return ''
   }
 }

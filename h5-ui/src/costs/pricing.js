@@ -1,6 +1,7 @@
 // 所有可改的单价共用同一个目录。预算、供应商费率与实验原值分开存放。
 import data from './data.json' with { type: 'json' }
 import samples from './samples.json' with { type: 'json' }
+import { applyReferences, checks, cloudInputs } from './checks.js'
 
 export { data, samples }
 export const scenes = Object.fromEntries(samples.scenes.map(s => [s.key, s]))
@@ -47,7 +48,7 @@ const units = {
   G02:'次', G03:'条', G04:'次', G05:'笔', H02:'GB', H04:'实例小时', H05:'月', H06:'次',
 }
 for (const item of items) {
-  if (units[item.id]) add('其他功能预算', item.id, item.name, units[item.id])
+  if (units[item.id]) add(checks[item.id]?.auto ? '场景参考' : '其他功能预算', item.id, item.name, units[item.id])
 }
 
 export const llmKeys = ['hit','miss','out','hitPeak','missPeak','outPeak','A05','A06']
@@ -106,9 +107,12 @@ for (const [id,label,unit,value,source] of [
   ['other','其他用量','单位',null,'算力'],
 ]) add('云资源与其他',id,label,unit,value,'CNY',source)
 
-export const rates = Object.freeze(Object.fromEntries(rows.map(r => [r.id,r])))
-export const catalog = Object.freeze(rows)
-export const defaults = Object.freeze(Object.fromEntries(rows.map(r => [r.id,r.initial])))
+for (const [id,label,unit,value] of cloudInputs) add('云资源与其他',id,label,unit,value,'CNY',id==='rdsAnnual'?'数据':'基建')
+
+const basePrices = Object.fromEntries(rows.map(r => [r.id,r.initial]))
+export const defaults = Object.freeze(applyReferences(basePrices, {}))
+export const catalog = Object.freeze(rows.map(r=>Object.freeze({...r,initial:defaults[r.id]})))
+export const rates = Object.freeze(Object.fromEntries(catalog.map(r => [r.id,r])))
 export const primary = id => ({ A03:'ipOne', B05:'docPage', C03:'C02', F05:'B02' })[id] || id
 const scenarioRate = /^scene([0-5])_([01])$/
 export const clean = (id,v) => {
@@ -139,7 +143,7 @@ export function resolve(edits = {}) {
       p[id]=initial*(p[key]/defaults[key])
     }
   }
-  return p
+  return applyReferences(p, edits)
 }
 export function change(edits,id,v) {
   const next=clean(id,v)
