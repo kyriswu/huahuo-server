@@ -4,6 +4,15 @@ import { loadGpuSpotConfig } from '../../src/integrations/gpu-spot/config.js';
 import { env } from '../helpers.js';
 import {applyValues,validateValues} from '../../src/modules/runtime-settings/registry.js';
 describe('role configuration',()=>{
+ it('bounds the environment-wide graph consumer concurrency',()=>{
+  expect(loadConfig('worker',env).assetGraphConcurrency).toBe(2);
+  expect(loadConfig('worker',{...env,ASSET_GRAPH_CONCURRENCY:'8'}).assetGraphConcurrency).toBe(8);
+  expect(loadConfig('worker',{...env,ASSET_GRAPH_CONCURRENCY:'500'}).assetGraphConcurrency).toBe(500);
+  for(const value of ['0','501','1.5'])expect(()=>loadConfig('worker',{...env,ASSET_GRAPH_CONCURRENCY:value})).toThrow('INVALID_CONFIG:ASSET_GRAPH_CONCURRENCY');
+  expect(loadConfig('worker',env).assetGraphReviewProvider).toBe('jev');
+  expect(loadConfig('worker',{...env,ASSET_GRAPH_REVIEW_PROVIDER:'deepseek'}).assetGraphReviewProvider).toBe('deepseek');
+  expect(()=>loadConfig('worker',{...env,ASSET_GRAPH_REVIEW_PROVIDER:'auto'})).toThrow('INVALID_CONFIG:ASSET_GRAPH_REVIEW_PROVIDER');
+ });
  it('defaults standalone HTTP to no proxy trust and bounds explicit trust to two hops',()=>{
   expect(loadConfig('api-server',env).httpTrustProxyHops).toBe(0);
   expect(loadConfig('admin',{...env,HTTP_TRUST_PROXY_HOPS:'1'}).httpTrustProxyHops).toBe(1);
@@ -28,24 +37,33 @@ describe('role configuration',()=>{
   expect(oss).toMatchObject({accessKeyId:'shared-test-id',accessKeySecret:'shared-test-secret',bucket:'test-bucket'});
   expect(credentials).toEqual({accessKeyId:oss?.accessKeyId,accessKeySecret:oss?.accessKeySecret});
  });
+ it('requires a public OSS signing endpoint when the service uses an internal endpoint',()=>{
+  const values={...env,STORAGE_DRIVER:'aliyun-oss',STORAGE_ALIYUN_OSS_ENDPOINT:'https://oss-cn-beijing-internal.aliyuncs.com',
+   STORAGE_ALIYUN_OSS_BUCKET:'test-bucket',ALIYUN_RAM_ACCESS_KEY_ID:'fixture-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture-secret'};
+  expect(()=>loadConfig('api-server',values)).toThrow('INVALID_CONFIG:STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT');
+  expect(loadConfig('api-server',{...values,STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT:'https://oss-cn-beijing.aliyuncs.com'}).storageAliyunOss)
+   .toMatchObject({endpoint:values.STORAGE_ALIYUN_OSS_ENDPOINT,publicEndpoint:'https://oss-cn-beijing.aliyuncs.com'});
+  expect(()=>loadConfig('api-server',{...values,STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT:values.STORAGE_ALIYUN_OSS_ENDPOINT}))
+   .toThrow('INVALID_CONFIG:STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT');
+ });
  it.each(['ALIYUN_RAM_ACCESS_KEY_ID','ALIYUN_RAM_ACCESS_KEY_SECRET'])('requires %s for OSS without falling back to retired aliases',key=>{
-  for(const role of ['api-server','worker'] as const)expect(()=>loadConfig(role,{...env,STORAGE_DRIVER:'aliyun-oss',
+  for(const role of ['api-server','admin','worker'] as const)expect(()=>loadConfig(role,{...env,STORAGE_DRIVER:'aliyun-oss',
    STORAGE_ALIYUN_OSS_ENDPOINT:'https://oss-cn-beijing.aliyuncs.com',STORAGE_ALIYUN_OSS_BUCKET:'test-bucket',
    ALIYUN_RAM_ACCESS_KEY_ID:'shared-test-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'shared-test-secret',[key]:'',
    STORAGE_ALIYUN_OSS_ACCESS_KEY_ID:'unused-legacy-id',STORAGE_ALIYUN_OSS_ACCESS_KEY_SECRET:'unused-legacy-secret'})).toThrow(`INVALID_CONFIG:${key}`);
  });
  it('does not require RAM credentials for roles without an Aliyun client',()=>{
-  for(const role of ['admin','scheduler','migrate'] as const)expect(loadConfig(role,{...env,STORAGE_DRIVER:'aliyun-oss'}).storageAliyunOss).toBeUndefined();
+  for(const role of ['scheduler','migrate'] as const)expect(loadConfig(role,{...env,STORAGE_DRIVER:'aliyun-oss'}).storageAliyunOss).toBeUndefined();
   expect(loadConfig('api-server',env).storageAliyunOss).toBeUndefined();
  });
  it('validates the shared Milvus concurrency limit',()=>{
   expect(loadConfig('api-server',env).milvus.searchConcurrency).toBe(50);
   for(const value of [0,-1,1.5,51,NaN])expect(()=>validateValues({'rag.searchConcurrency':value},loadConfig('api-server',env))).toThrow('CONFIGURATION_INVALID');
  });
- it('sets a separate 200ms Note rerank budget without changing other rerank timeouts',()=>{
-  expect(loadConfig('api-server',env).rag).toMatchObject({noteRerankBudgetMs:200,rerankTimeoutMs:30000});
-  expect(applyValues(loadConfig('api-server',env),{'rag.noteRerankBudgetMs':350},1).rag.noteRerankBudgetMs).toBe(350);
-  for(const value of [0,-1,1.5,30001,NaN])expect(()=>validateValues({'rag.noteRerankBudgetMs':value},loadConfig('api-server',env))).toThrow('CONFIGURATION_INVALID');
+ it('sets a separate 200ms content asset rerank budget without changing other rerank timeouts',()=>{
+  expect(loadConfig('api-server',env).rag).toMatchObject({contentAssetRerankBudgetMs:200,rerankTimeoutMs:30000});
+  expect(applyValues(loadConfig('api-server',env),{'rag.contentAssetRerankBudgetMs':350},1).rag.contentAssetRerankBudgetMs).toBe(350);
+  for(const value of [0,-1,1.5,30001,NaN])expect(()=>validateValues({'rag.contentAssetRerankBudgetMs':value},loadConfig('api-server',env))).toThrow('CONFIGURATION_INVALID');
  });
  it('configures native Milvus recall budgets and the fixed Qwen native FP16 profile',()=>{
   const cfg=loadConfig('api-server',env);
@@ -61,23 +79,22 @@ describe('role configuration',()=>{
    expect(()=>loadConfig('api-server',{...env,...patch})).toThrow(/^INVALID_CONFIG:/);
   }
  });
- it('rejects production mock/bypass but allows disabled capabilities',()=>{
+ it('rejects production test providers but allows disabled capabilities',()=>{
   const production={...env,APP_ENV:'production',DATABASE_SSL_MODE:'verify-full',APP_PUBLIC_BASE_URL:'https://api.example.test',APP_JWT_PRIVATE_KEY:'cA==',APP_JWT_PUBLIC_KEY:'cA=='};
   expect(()=>loadConfig('api-server',production)).not.toThrow();
   expect(loadConfig('api-server',production)).not.toHaveProperty('agentToServerServiceKey');
   expect(()=>loadConfig('api-server',{...production,HUAHUO_STUDIO_AUTH_ENABLED:'true'})).toThrow('INVALID_CONFIG:HUAHUO_STUDIO_AUTH_ENABLED');
-  for(const patch of [{PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true'},{DEV_AUTH_BYPASS:'true',ALLOW_DEV_AUTH:'true'},{PAYMENT_PROVIDER:'mock'}]) expect(()=>loadConfig('api-server',{...production,...patch})).toThrow();
-  expect(()=>loadConfig('api-server',{...env,PROVIDER_MODE:'mock'})).toThrow();
-  expect(()=>loadConfig('api-server',{...env,PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true'})).not.toThrow();
+  for(const patch of [{RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true'},{RAG_RERANK_PROVIDER:'mock',ALLOW_MOCK_PROVIDERS:'true'}]) expect(()=>loadConfig('api-server',{...production,...patch})).toThrow();
+  expect(()=>loadConfig('api-server',{...env,RAG_PROVIDER_MODE:'mock'})).toThrow();
+  expect(()=>loadConfig('api-server',{...env,RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true'})).not.toThrow();
  });
  it('rejects conflicting TLS URL parameters, unverified modes and unreadable CA',()=>{
   for(const patch of [{DATABASE_URL:env.DATABASE_URL+'?sslmode=no-verify'},{DATABASE_SSL_MODE:'require'},{DATABASE_SSL_MODE:'verify-full',DATABASE_SSL_CA_FILE:'/missing/ca'},{DATABASE_SSL_CA_FILE:'x'}]) expect(()=>loadConfig('worker',{...env,...patch})).toThrow();
   expect(loadConfig('worker',{...env,DATABASE_SSL_MODE:'verify-full'}).ssl).toEqual({rejectUnauthorized:true});
  });
  it('migrate requires no Redis or provider identity secrets',()=>expect(loadConfig('migrate',{DATABASE_URL:env.DATABASE_URL}).redisCacheUrl).toBe(''));
- it('requires the shared Server and Agent audiences and validates rotation metadata',()=>{
+ it('requires the shared Server and Agent audiences and validates the current key identity',()=>{
   expect(loadConfig('api-server',env).jwt).toMatchObject({issuer:'huahuo-server',audience:['huahuo-server','huahuo-agent'],serverAudience:'huahuo-server',keyId:'server-current'});
   expect(()=>loadConfig('api-server',{...env,APP_JWT_AUDIENCE:'legacy-client'})).toThrow('INVALID_CONFIG:APP_JWT_AUDIENCE');
-  expect(()=>loadConfig('api-server',{...env,APP_JWT_PREVIOUS_KEY_ID:'old'})).toThrow('INVALID_CONFIG:APP_JWT_PREVIOUS_KEY');
  });
 });

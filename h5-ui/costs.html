@@ -1,0 +1,101 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>花火 · App 持续成本清单</title>
+<link rel="stylesheet" href="/src/costs/page.css"></head><body>
+<header><div class="shell bar"><div class="logo"><img src="/src/demo-logo.png" alt="">无限花火</div>
+<nav aria-label="成本核对">
+  <button data-tab="list" aria-selected="true">消耗清单</button>
+  <button data-tab="audit">20 项核对</button>
+  <button data-tab="price">单价与依据</button>
+  <button data-tab="actual">实测对照</button>
+  <button data-tab="agents">智能体</button>
+  <button data-tab="twin">数字孪生</button>
+  <button data-tab="calc">金额试算</button>
+</nav>
+<button class="outline push" id="export">导出清单 ↓</button></div></header>
+<main class="shell">
+<div class="hero">
+  <div><p class="eyebrow">会员方案研究　/　2026.12.26</p><h1>App 持续成本清单</h1>
+  <p class="muted">改价后金额自动重算。修改仅存本浏览器，无共享编辑历史，可导出留档。</p></div>
+  <div class="progress"><div class="flex"><span>已核对</span><b id="count"></b></div><div class="track"><div id="fill"></div></div></div>
+</div>
+<div class="priceTools">
+  <div><span id="saveState" aria-live="polite"></span> <button id="changedPrices"></button></div>
+  <div><button class="linkBtn" id="allPrices">编辑全部单价</button><button class="outline" id="resetAll">全部恢复默认</button></div>
+</div>
+<section id="list">
+  <div id="summaryCards" class="metrics"></div>
+  <div id="examples" class="examples"></div>
+<div class="opt"><input type="search" id="search" placeholder="查找功能、服务或消耗" aria-label="搜索消耗清单"><select id="mode" aria-label="触发方式"><option value="">全部触发方式</option><option>主动</option><option>按需</option><option>自动</option><option>共享</option></select><select id="status" aria-label="证据范围"><option value="">全部依据</option><option>代码</option><option>需求</option><option>条件</option></select><label><input type="checkbox" id="pending">仅待核对</label><span class="push muted" id="shown" aria-live="polite"></span></div>
+<div class="layout"><aside id="side"></aside><div id="rows" class="panel"></div></div>
+</section>
+<section id="audit" hidden></section>
+<section id="price" hidden>
+  <div class="sheet catalogTop">
+    <div class="flex sectionHead"><h2>单价与依据</h2><button class="outline" id="exportRates">导出单价 ↓</button></div>
+    <p>改单价或用量，金额自动更新。同一个单价在各处同步。空白表示待核算，免费请填 0。</p>
+    <div class="opt"><input type="search" aria-label="搜索单价" id="priceSearch" placeholder="搜转写、DeepSeek、抖音…">
+    <select id="priceGroup" aria-label="单价分组"></select>
+    <label><input type="checkbox" id="changedOnly">只看已修改</label><span class="muted push" id="rateCount"></span></div>
+    <div id="priceRows"></div>
+  </div>
+  <div id="evidence"></div>
+</section>
+<section id="actual" hidden>
+  <div class="sheet">
+    <div class="flex sectionHead"><h2>实测成本对照</h2><button class="outline" id="exportSamples">导出实测对照 ↓</button></div>
+    <div id="experiment"></div>
+    <div class="opt"><input type="search" id="sampleSearch" aria-label="搜索实测" placeholder="搜功能、模板或篇幅">
+    <select id="sampleGroup" aria-label="实测分组"></select><span class="muted push" id="sampleCount"></span></div>
+    <div id="sampleRows"></div>
+  </div>
+  <div class="sheet" id="observations"></div>
+</section>
+<section id="twin" hidden><div class="sheet"><h2>数字孪生 · 三项内部成本</h2><p>金额留空表示尚未核算。可在本机填入每项单价并导出清单。这里的记录不改变会员权限或扣分。</p>
+<div class="held" id="twinState" aria-live="polite"></div>
+<div id="twinInputs"></div>
+<p class="twinInfo">已有定位保存与授权语言风格读取。测试分支尚未找到五类本人信息的首次蒸馏、增量处理或创作时自动查取的完整路径。三项分别保留，已有的转写、文件解析和创作费用不重复计入。</p><div id="twinEvidence"></div></div></section>
+<section id="agents" hidden>
+<div class="sheet"><h2>从第一句话到交稿，一条内容花多少</h2>
+<p>内部预算按每条作品的完成方式选一项。下方模型估算用于对照，变化不影响暂定预算。默认无缓存、分批读取，未加额外检索和改稿。</p>
+<div class="fields"><label class="field">读取创作方法<select id="flowRead"><option value="group">每批最多 3 份</option><option value="serial">每次只读 1 份</option></select></label><label class="field">输入缓存命中率<select id="agentCache"><option value="0">0%</option><option value="25">25%</option><option value="50">50%</option><option value="75">75%</option><option value="90">90%</option></select></label></div>
+<div id="agentBudgets"></div>
+<div class="flowgrid" id="flowCards" aria-live="polite"></div>
+<p class="muted">数字是每条作品的空闲至高峰费用。一次成稿假设内部择优后交一稿，另预留 12,000 个思考 Token。分步会带上前文，按 48 个开头每个 100 Token、每轮另预留 1,000 个思考 Token 估算。实际任务可能更短或有更多修改。</p>
+<details class="flowextra"><summary>试算额外读取素材或风格的模型费</summary>
+<p>只加本次额外用量。指定材料可直接读，主助手也能按需查获准的资产。创作智能体只接收转交的材料，IP 人设和获客引流可以读已授权的语言偏好。当前未见每轮自动读完整数字孪生。</p>
+<div class="fields" id="extraFees">
+<label class="field">额外材料 Token<input id="moreSize" type="number" value="0" min="0" max="10000000" step="1" required></label>
+<label class="field">带入模型的次数<input id="moreReads" type="number" value="1" min="0" max="10000" step="1" required></label>
+<label class="field">额外计费输出 Token<input id="moreOut" type="number" value="0" min="0" max="10000000" step="1" required></label>
+<label class="field">向量查询加重排次数<input id="moreRag" type="number" value="0" min="0" max="10000" step="1" required></label></div>
+<div class="asrbar"><button id="addAssetCase">试试 5,000 Token 带入 10 次，检索 1 次</button><button id="clearAssetCase">清除额外用量</button></div>
+<p class="muted">每次检索按问题 100 Token、候选重排 1 万 Token，共 <span id="ragQuote"></span>。直接读取和普通文档关键词检索填 0 次。数字孪生单价另行预留。下方单轮表不加这笔试算。</p><div id="assetEvidence"></div></details><div class="guide" id="extraTotal"></div></div>
+<div class="sheet"><h2>8 个会员创作智能体 · 单轮对比</h2>
+<p>普通对话暂按 <b id="chatBudget"></b>。创作委派的估算已经包含主助手和摘要，不再加一次普通对话。点击名称可查看每一步。</p>
+<div class="fields"><label class="field">本轮处理方式<select id="agentMode"><option value="group">各自任务 · 分批读取</option><option value="fixture">同条件短任务</option><option value="serial">各自任务 · 逐份读取</option></select></label><label class="field">输入缓存命中率<select id="copyHit"></select></label></div>
+<div class="guide" id="agentNote"></div>
+<div class="ascroll"><table class="breakdown"><thead><tr><th>任务与假设</th><th>空闲 / 元</th><th>高峰 / 元</th><th>实测 / 元</th><th class="usage">模型请求</th><th class="usage">输入 Token</th><th class="usage">输出 Token</th></tr></thead><tbody id="agentRows" aria-live="polite"></tbody></table></div>
+<p class="muted">按会员权益的八项测算。深度定位有独立入口，本表仅计首次访谈，短任务对比只含其余七项。<button data-calc="6" class="outline">看完整定位费用</button></p></div>
+<div class="sheet"><h2>为什么一轮会调用多次模型</h2><p>主助手把问题交给一个智能体。智能体每次读完方法文件，都可能把前文带回模型。主助手接收子稿后用标记交付，再生成一次会话摘要。深度定位按独立会话的首次访谈计算。</p><p id="agentTariff"></p><p class="muted">用真实方法文件和提示词离线计数。资料选择、读取顺序、工具开销、回复长度和思考量均是假设。分步示例包含本次创作的历史。未计创作前的其他会话、重试或固定支出，不能当作线上平均值或上限。</p><div id="agentLinks"></div></div></section>
+<section id="calc" hidden>
+  <div class="sheet">
+    <h2>成本试算</h2>
+    <div class="tabs" id="tabs"></div>
+    <div class="calc"><div id="inputs"></div><div class="result" id="result" aria-live="polite"></div></div>
+    <div id="calcRates"></div>
+  </div>
+  <div id="calcNotes"></div>
+</section>
+<footer>修改只保存在当前浏览器。导出 CSV 可留存当前版本。此处不改变会员权限、积分或实际计费。</footer>
+</main>
+<dialog id="item" aria-labelledby="dtitle"></dialog>
+<dialog id="resetDialog" aria-labelledby="resetTitle">
+  <div class="body"><h2 id="resetTitle">恢复全部默认单价？</h2>
+  <p id="resetSummary"></p><p>只重置单价。核对状态、备注、试算用量和实测数据都会保留。</p></div>
+  <div class="actions"><button class="outline" id="cancelReset" autofocus>取消</button><button class="primary push" id="confirmReset">确认恢复默认</button></div>
+</dialog>
+<button class="outline" id="toTop" hidden>回顶部 ↑</button>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<script type="module" src="/src/costs/page.js"></script></body></html>

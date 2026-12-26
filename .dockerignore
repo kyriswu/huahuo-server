@@ -10,16 +10,36 @@
 !admin-ui/vite.config.ts
 !admin-ui/src/
 !admin-ui/src/**
+!h5-ui/
+!h5-ui/index.html
+!h5-ui/vite.config.ts
+!h5-ui/src/
+!h5-ui/src/**
+!web-ui/
+!web-ui/index.html
+!web-ui/vite.config.ts
+!web-ui/tsconfig.json
+!web-ui/src/
+!web-ui/src/**
 !migrations/
 !migrations/**
 !scripts/
 !scripts/healthcheck.mjs
 
 !scripts/rag-consistency.mjs
+!scripts/rebuild-world-index.mjs
+!scripts/verify-world-index.mjs
 !scripts/release/
 !scripts/release/**
 
 !resources/
 !resources/**
+
+!native/
+!native/audio-extractor/
+!native/audio-extractor/main.c
+!native/audio-extractor/media.c
+!native/audio-extractor/media.h
+!native/audio-extractor/NOTICE.md
 
 !scripts/clean-build.mjs

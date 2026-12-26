@@ -1,9 +1,9 @@
-# 独立内容导入
+# 独立内容导入退役
 
-独立导入内容仍由 `text_ingestion_jobs` 保存完整正文、原始来源 URI、处理状态和当前任务。它不是 Note，不进入笔记混合集合；解析完成后统一走资料关键词模式，索引元数据在 `kb_document_keyword_builds/chunks`，正文分段在 `huahuo_kb_keyword_chunks`。
+`/api/v1/text-ingestions` 与 `/api/v1/rag/ingestions` 已退役。文档统一由[共享文件解析](manticore-file-assets.md)处理，普通文本可通过资产创建接口保存并参与混合检索。历史导入记录及已执行的 SQL 迁移保留，现有运行代码不再读取或写入旧导入索引。
 
-现有 `/api/v1/text-ingestions` 的创建、列表、详情、编辑和重试均使用用户 JWT。MANUAL_INPUT 保留原文空格/换行/Unicode，只有该来源允许修改原文；FILE_UPLOAD 的 UTF-8 文本/Markdown/CSV 继续本地解析，PDF/Office 在开启文档提取时走同一 Xberg/ECS/Redis 运行库，原文保存后进入现有关键词索引；关闭时明确失败。配置和恢复约定见[文档提取手册](document-extraction.md)。WEB_CRAWL、IMAGE_OCR、MEDIA_ASR、BOOK_OCR 尚未接通的适配器继续返回 `TEXT_SOURCE_ADAPTER_UNAVAILABLE`，不凭文件名伪造正文。
+## 测试集合退役
 
-当前处理状态为 pending / parsing / chunking / success / failed，没有 Embedding 阶段。关键词链路不读取模型 tokenizer、不调用 Embedding 或 Rerank。来源输入上限沿用现有正文限制，超限失败，不截断。
+完成本期发布、确认旧任务已结束且旧 API 返回 404 后，从当前测试 Worker 执行 `node scripts/release/changes/20261222-retire-independent-imports/retire-test-document-keywords.mjs` 做只读盘点。盘点会验证测试环境、当前 Milvus 连接、集合 ID、保留集合身份和 Manticore 图谱读回。
 
-编辑后固定新正文 hash 与原目标，旧修订立即不能召回。Worker 写完并校验租约后发布，新旧索引不双读，旧点通过对应构建的精确目标和点 ID 清理。解析正文和对象存储资产仍由业务管理，四张索引表均不重复保存正文。查询使用 `sourceType=text`，或由业务选择资料关键词入口；细节见 [知识库手册](milvus.md)。
+对照已授权的旧集合 ID 后，使用同一脚本的 `--apply --expected-id <盘点确认的集合ID> --connection-id <盘点确认的连接标识>` 完成退役。脚本再次检查身份、别名、任务和资产引用，取消旧派生构建的发布，删除旧集合，验证保留集合及旧构建的清理状态。当前测试目标之外的历史记录保留。此脚本限定测试环境。

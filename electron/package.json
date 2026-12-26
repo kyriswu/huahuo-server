@@ -1,0 +1,26 @@
+{
+  "name": "@huahuo/desktop",
+  "version": "0.1.0",
+  "description": "花火工作台 macOS 与 Windows 客户端",
+  "author": "Huahuo",
+  "private": true,
+  "main": "dist/main.js",
+  "packageManager": "pnpm@10.15.1",
+  "engines": { "node": ">=26.11.0 <27" },
+  "volta": { "node": "26.11.0", "pnpm": "10.15.1" },
+  "scripts": {
+    "dev": "pnpm build && node scripts/dev.mjs",
+    "dev:client": "pnpm build && electron .",
+    "build": "tsc -p tsconfig.json",
+    "test": "pnpm build && node --test tests/*.test.cjs",
+    "pack": "pnpm build && electron-builder --config electron-builder.cjs --dir --publish never",
+    "dist:mac": "pnpm build && electron-builder --config electron-builder.cjs --mac dmg --publish never",
+    "dist:win": "pnpm build && electron-builder --config electron-builder.cjs --win nsis --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "typescript": "5.9.2"
+  }
+}

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import type pg from 'pg';
 import { describe,expect,it } from 'vitest';
 import { IdentityService,type LoginInput } from '../../src/modules/identity/service.js';
@@ -14,29 +15,34 @@ function fixture(existing=false){
  const refreshes=new Map<string,{session_id:string;consumed_at:Date|null;valid:boolean}>();
  let otpHash='',session:SessionFixture|undefined;
  const result=(rows:unknown[]=[])=>({rows,rowCount:rows.length});
- const client={
-  async query(sql:string,values:unknown[]=[]){
+ const client=Object.assign(new EventEmitter(),{
+  async query(input:string|{text:string;values:unknown[]},values:unknown[]=[]){
+   const sql=(typeof input==='string'?input:input.text).trimStart();
+   if(typeof input!=='string')values=input.values;
    calls.push({sql,values});
    if(/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory)/.test(sql))return result();
    if(sql.startsWith('INSERT INTO auth_rate_limits'))return result([{hits:1}]);
    if(sql.startsWith('SELECT id FROM otp_requests'))return result();
    if(sql.startsWith('INSERT INTO otp_requests')){otpHash=String(values[2]);return result();}
-   if(sql.startsWith('SELECT code_hash'))return result([{code_hash:otpHash,attempts:0,valid:true,consumed_at:null,delivery_status:'sent',provider_mode:'live'}]);
+   if(sql.startsWith('SELECT code_hash'))return result([{code_hash:otpHash,attempts:0,valid:true,consumed_at:null,delivery_status:'sent',provider_mode:'mock'}]);
    if(sql.startsWith('UPDATE otp_requests'))return result();
    if(sql.startsWith('SELECT id,user_id FROM user_identities'))return result(state.existing?[{id:state.identityId,user_id:state.userId}]:[]);
    if(sql.startsWith('INSERT INTO users')){state.userId=String(values[0]);return result();}
    if(sql.startsWith('INSERT INTO user_identities')){state.existing=true;state.identityId=String(values[0]);return result();}
    if(sql.startsWith('UPDATE user_identities'))return result();
    if(sql.startsWith('SELECT id FROM users'))return result(state.status==='active'&&!state.deleted?[{id:state.userId}]:[]);
+   // This fixture signs in one installation. Multi-device replacement uses real sessions in the integration suite.
+   if(sql.startsWith('SELECT 1 FROM user_sessions')&&sql.includes('s.replaced_by_login'))return result();
    if(sql.startsWith('SELECT id FROM workspaces'))return result([{id:'11111111-1111-4111-8111-111111111111'}]);
    if(sql.startsWith('INSERT INTO user_sessions')){session={id:String(values[0]),user_id:String(values[1]),accessJti:String(values[4]),accessHash:String(values[5]),revoked:false};state.sessionExpiresAt=values[7] as Date;return result();}
    if(sql.startsWith('INSERT INTO refresh_tokens')){refreshes.set(String(values[0]),{session_id:String(values[1]),consumed_at:null,valid:true});return result();}
    if(sql.startsWith('INSERT INTO user_agreement_acceptances')||sql.startsWith('INSERT INTO user_audit_events'))return result();
+   if(sql.startsWith('WITH templates AS MATERIALIZED')&&sql.includes('FROM default_content_assets'))return result();
    if(sql.startsWith('SELECT u.id,u.display_name'))return result([{id:state.userId,display_name:'测试用户',time_zone:'UTC',phoneMasked:'138****0001'}]);
    if(sql.startsWith('SELECT id,updated_at FROM workspaces'))return result([{id:'11111111-1111-4111-8111-111111111111',updated_at:new Date()}]);
    if(sql.startsWith('SELECT p.id,p.name'))return result();
    if(sql.startsWith('SELECT s.id FROM user_sessions'))return result(session&&state.status==='active'&&!state.deleted&&!session.revoked?[{id:session.id}]:[]);
-   if(sql.startsWith('UPDATE user_sessions s SET last_seen_at'))return result(session&&state.status==='active'&&!state.deleted&&!session.revoked&&session.accessJti===values[0]&&session.accessHash===values[2]?[session]:[]);
+   if(sql.startsWith('WITH admitted AS MATERIALIZED'))return result(session&&state.status==='active'&&!state.deleted&&!session.revoked&&session.accessJti===values[0]&&session.user_id===values[1]&&session.accessHash===values[2]?[session]:[]);
    if(sql.startsWith('SELECT session_id,consumed_at')){const item=refreshes.get(String(values[0]));return result(item?[item]:[]);}
    if(sql.startsWith('SELECT s.id,s.user_id'))return result(session&&state.status==='active'&&!state.deleted?[{...session,expires_at:state.sessionExpiresAt,valid:true,revoked_at:session.revoked?new Date():null}]:[]);
    if(sql.startsWith('UPDATE refresh_tokens')){const item=refreshes.get(String(values[0]));if(item)item.consumed_at=new Date();return result();}
@@ -44,7 +50,7 @@ function fixture(existing=false){
    if(sql.startsWith('UPDATE user_sessions SET revoked_at')){if(session)session.revoked=true;return result();}
    throw new Error(`Unexpected identity fixture query: ${sql}`);
   },release(){},
- };
+ });
  const pool={query:client.query,async connect(){return client;}} as unknown as pg.Pool;
  const service=new IdentityService(pool,cfg,{sms:transport.sms});
  async function signIn(clientType:LoginInput['clientType']='app'){

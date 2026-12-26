@@ -1,0 +1,60 @@
+.system-tags .surface { overflow: hidden; }
+.system-tags .surface-heading { border-bottom: 1px solid var(--divider); }
+.system-tags .surface-heading .ant-input-affix-wrapper { width: min(330px, 68%); }
+.system-tags .ant-table-cell, .tag-import .ant-table-cell { overflow-wrap: anywhere; }
+.system-tags code { color: var(--text-secondary); font-size: 12px; }
+.tag-child { padding-left: 4px; }
+.tag-n { padding: 2px 7px; margin-left: 8px; font-weight: 500; color: var(--text-secondary); background: var(--neutral-soft); border-radius: 9px; }
+.tag-form, .tag-import { padding: 12px 0; }
+.tag-form .ant-form-item { margin-bottom: 14px; }
+.tag-fields { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 16px; }
+.tag-form .ant-input-number { width: 100%; }
+.tag-import { display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.tag-import p { margin: 0; color: var(--text-secondary); }
+.tag-drop { display: grid; justify-items: center; text-align: center; gap: 9px; border: 1px dashed var(--control-line); background: var(--canvas); padding: 18px; border-radius: 10px; }
+.tag-drop small, .tag-skip { color: var(--text-secondary); overflow-wrap: anywhere; }
+.tag-implicit { max-height: 84px; overflow: auto; overflow-wrap: anywhere; }
+.tag-error { color: var(--danger); }
+.tag-add { color: var(--success-ink); }
+.tag-code { display: block; margin: 4px 0 0 24px; font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; }
+@media (width < 768px) {
+  .operations-page.system-tags .page-heading { flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+  .system-tags .page-heading > :first-child { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+  .system-tags .page-description { margin: 0; }
+  .system-tags .ant-table-cell { padding-inline: 10px !important; }
+  .system-tags .ant-table-row[data-row-key] td:first-child { overflow-wrap: anywhere; }
+}
+.tag-actions { display: flex; align-items: center; gap: 4px; }
+.tag-actions .ant-btn { padding-inline: 5px; }
+.tag-path { font-weight: 600; margin: 8px 0 14px; overflow-wrap: anywhere; }
+.system-tags .page-heading { justify-content: space-between; }
+.system-tags .ant-alert, .tag-form, .tag-import { overflow-wrap: anywhere; }
+.tag-thumbnail { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; vertical-align: middle; margin-right: 6px; }
+.tag-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px,1fr)); gap: 16px; }
+.tag-image-picker strong { font-weight: 500; }
+.tag-image-picker small:not(.tag-error), .tag-image-hint { color: var(--text-secondary); }
+.tag-image-picker strong + small { margin-left: 8px; display: inline-block; }
+.tag-image-preview {
+  display: grid; place-items: center; width: 100%; height: 104px; margin: 8px 0 4px; overflow: hidden;
+  border: 1px dashed var(--control-line); border-radius: 10px; background: var(--canvas); color: var(--text-secondary);
+  padding: 0; font: inherit; cursor: pointer;
+}
+.tag-image-preview:hover { border-color: currentColor; }
+.tag-image-preview img { width: 100%; height: 102px; object-fit: contain; }
+.tag-image-actions { display: flex; flex-wrap: wrap; }
+.tag-image-actions .ant-btn { padding-inline: 4px; }
+.tag-image-hint { display: block; margin-top: 6px; }
+
+.tag-image-preview[data-kind="icon"] img { object-fit: contain; padding: 8px; }
+.tag-color-dot { display: inline-block; width: 12px; height: 12px; border: 1px solid var(--control-line); border-radius: 50%; margin-right: 6px; }
+
+.tag-palette { display: flex; flex-wrap: wrap; gap: 10px; padding: 4px 3px 12px; }
+.tag-palette button {
+  width: 30px; height: 30px; border: 1px solid rgb(0 0 0 / 12%); border-radius: 50%;
+  padding: 0; cursor: pointer; outline-offset: 2px;
+}
+.tag-palette button[aria-pressed="true"] { outline: 2px solid currentColor; }
+.tag-palette button:focus-visible { outline: 3px solid #1677ff; }
+.tag-palette button:disabled { cursor: wait; }
+.tag-form input[type="color"] { width: 36px; height: 32px; cursor: pointer; border: 1px solid var(--control-line); border-radius: 6px; }
+.tag-featured { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; color: #92400e; background: #fef3c7; }

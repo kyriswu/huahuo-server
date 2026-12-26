@@ -1,22 +1,24 @@
 import { idempotent } from '../../lib/idempotency.js';
 import type pg from 'pg';
-import { attachResource } from '../storage/references.js';
+import { replaceResourceRefs } from '../storage/references.js';
+import type { ResourceClaims } from '../storage/resource-claims.js';
 import { randomUUID } from 'node:crypto';
-import { transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
+import { activeSessionSql, transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
 import { status, validateTimeZone } from '../identity/service.js';
+import { recorderMembershipSource } from '../membership-redemption/service.js';
 export interface WorkspaceRow { id:string;user_id:string;display_name:string;state:string;is_default:boolean;revision:number;bootstrap_receipt_id:string; }
 interface ProfileRow { id:string;name:string;industry:string;account_goal:string;target_audience:string|null;common_expressions:string[];version:number; }
 export interface PositioningInput { name:string;industry:string;accountGoal:string;targetAudience?:string;commonExpressions:string[]; }
 export interface DraftInput { mode:''|'business'|'no_business';stepIndex:number;answers:Record<string,string|string[]>;deferred:boolean;expectedVersion:number; }
 export const workspaceEtag=(row:WorkspaceRow)=>`"workspace-${row.id}-${row.revision}"`;
 export const workspaceDto=(row:WorkspaceRow)=>({workspaceId:row.id,displayName:row.display_name,state:row.state,isDefault:row.is_default,etag:workspaceEtag(row)});
-function profileDto(p:ProfileRow,isDefault:boolean){return {creativePositioningId:p.id,contentLineId:p.id,name:p.name,industry:p.industry,accountGoal:p.account_goal,targetAudience:p.target_audience,commonExpressions:p.common_expressions,status:'active',version:p.version,isDefault,isPlaceholder:false};}
+function profileDto(p:ProfileRow,isDefault:boolean){return {creativePositioningId:p.id,name:p.name,industry:p.industry,accountGoal:p.account_goal,targetAudience:p.target_audience,commonExpressions:p.common_expressions,status:'active',version:p.version,isDefault};}
 async function workspace(tx:pg.PoolClient,scope:Scope,id:string) {
  const r=await tx.query<WorkspaceRow>('SELECT * FROM workspaces WHERE id=$1 AND user_id=$2',[id,scope.userId]);
  if(!r.rows[0])throw new DomainError(404,'WORKSPACE_NOT_FOUND');return r.rows[0];
 }
 export class WorkspaceService {
- constructor(private pool:pg.Pool,private secret:string){}
+ constructor(private pool:pg.Pool,private secret:string,private readonly resourceClaims?:ResourceClaims){}
  private read<T>(scope:Scope,fn:(tx:pg.PoolClient)=>Promise<T>){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return fn(tx);});}
  private write<T>(scope:Scope,operation:string,key:string,input:unknown,fn:(tx:pg.PoolClient)=>Promise<T>){
   return transaction(this.pool,async tx=>{
@@ -28,17 +30,22 @@ export class WorkspaceService {
   });
  }
  getStatus(scope:Scope){return this.read(scope,tx=>status(tx,scope));}
- getProfile(scope:Scope){return this.read(scope,async tx=>{
-  const r=await tx.query<{displayName:string;updatedAt:Date;avatarResourceId:string|null}>("SELECT display_name AS \"displayName\",updated_at AS \"updatedAt\",avatar_resource_id AS \"avatarResourceId\" FROM users WHERE id=$1 AND status='active'",[scope.userId]);
-  if(!r.rows[0])throw new DomainError(401,'UNAUTHORIZED');
-  return {profile:{...r.rows[0]!,updatedAt:r.rows[0]!.updatedAt.toISOString()}};
- });}
+ async getProfile(scope:Scope){
+  const {rows:[profile]}=await this.pool.query<{displayName:string;updatedAt:Date;avatarResourceId:string|null;shouldShowRecorderRedemptionPrompt:boolean}>(`
+   SELECT display_name AS "displayName", updated_at AS "updatedAt", avatar_resource_id AS "avatarResourceId",
+     EXISTS (SELECT 1 FROM recorder_bindings WHERE user_id=u.id AND unbound_at IS NULL)
+     AND NOT EXISTS (SELECT 1 FROM membership_grants WHERE user_id=u.id AND source_kind=$3)
+       AS "shouldShowRecorderRedemptionPrompt"
+   FROM (${activeSessionSql}) session JOIN users u ON u.id=$2`,[scope.sessionId,scope.userId,recorderMembershipSource]);
+  if(!profile)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
+  return {profile:{...profile,updatedAt:profile.updatedAt.toISOString()}};
+ }
  updateProfile(scope:Scope,input:{displayName:string;avatarResourceId?:string|null},key:string){
 
   return this.write(scope,'profile.update',key,input,async tx=>{
    if(input.avatarResourceId!==undefined){
-    if(input.avatarResourceId){try{await attachResource(tx,scope.userId,input.avatarResourceId,'avatar',scope.userId);}catch(e){if(e instanceof DomainError&&e.statusCode===404)throw new DomainError(409,'AVATAR_RESOURCE_NOT_VERIFIED');throw e;}}
-    await tx.query("DELETE FROM resource_refs WHERE user_id=$1 AND ref_kind='avatar' AND ref_id_external=$1 AND resource_id IS DISTINCT FROM $2::uuid",[scope.userId,input.avatarResourceId]);
+    if(input.avatarResourceId){try{await this.resourceClaims?.ensure(tx,scope,undefined,[input.avatarResourceId]);}catch(e){if(e instanceof DomainError&&e.statusCode===404)throw new DomainError(409,'AVATAR_RESOURCE_NOT_VERIFIED');throw e;}}
+    await replaceResourceRefs(tx,scope.userId,'avatar',scope.userId,input.avatarResourceId?[input.avatarResourceId]:[]);
     await tx.query('UPDATE users SET avatar_resource_id=$2 WHERE id=$1',[scope.userId,input.avatarResourceId]);
    }
    const r=await tx.query<{displayName:string;updatedAt:Date;avatarResourceId:string|null}>('UPDATE users SET display_name=$1,updated_at=now() WHERE id=$2 RETURNING display_name AS "displayName",updated_at AS "updatedAt",avatar_resource_id AS "avatarResourceId"',[input.displayName.trim(),scope.userId]);
@@ -50,7 +57,8 @@ export class WorkspaceService {
  });}
  list(scope:Scope){return this.read(scope,async tx=>({items:(await tx.query<WorkspaceRow>('SELECT * FROM workspaces WHERE user_id=$1 ORDER BY created_at,id',[scope.userId])).rows.map(workspaceDto)}));}
  detail(scope:Scope,id:string){return this.read(scope,async tx=>{
-  const w=await workspace(tx,scope,id);return {...workspaceDto(w),bootstrapReceiptId:w.bootstrap_receipt_id,bootstrapContentCursor:'0',contentCursor:'0'};
+  const w=await workspace(tx,scope,id);const current=(await tx.query<{next_cursor:string}>('SELECT next_cursor FROM account_content_state WHERE user_id=$1',[scope.userId])).rows[0];
+  return {...workspaceDto(w),bootstrapReceiptId:w.bootstrap_receipt_id,bootstrapContentCursor:'0',contentCursor:String(current?.next_cursor??0)};
  });}
  create(scope:Scope,input:{displayName:string;setAsDefault:boolean},key:string){return this.write(scope,'workspace.create',key,input,async tx=>{
   if(input.setAsDefault)await tx.query('UPDATE workspaces SET is_default=false,revision=revision+1,updated_at=now() WHERE user_id=$1 AND is_default',[scope.userId]);
@@ -77,7 +85,7 @@ export class WorkspaceService {
   const r=await tx.query<{id:string}>('SELECT id FROM workspaces WHERE user_id=$1 AND is_default',[scope.userId]);
   if(!r.rows[0])throw new DomainError(409,'WORKSPACE_NOT_READY');
   const p=await tx.query<ProfileRow>('SELECT * FROM workspace_profiles WHERE workspace_id=$1',[r.rows[0].id]);
-  return {workspaceId:r.rows[0].id,overview:'',selfDescription:'',positioning:'',conclusions:[],creativePositioning:p.rows[0]?profileDto(p.rows[0],true):null};
+  return {workspaceId:r.rows[0].id,creativePositioning:p.rows[0]?profileDto(p.rows[0],true):null};
  });}
  positionings(scope:Scope){return this.read(scope,async tx=>{
   const r=await tx.query<ProfileRow & {is_default:boolean}>('SELECT p.*,w.is_default FROM workspace_profiles p JOIN workspaces w ON w.id=p.workspace_id WHERE w.user_id=$1 AND w.state=\'ready\' ORDER BY w.created_at',[scope.userId]);

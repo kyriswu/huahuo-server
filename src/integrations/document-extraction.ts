@@ -1,12 +1,15 @@
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { EnabledDocumentExtractionConfig } from '../config/document-extraction.js';
 import { assertCompleteExtractionConfig } from '../config/document-extraction.js';
 import type { ParserContext } from '../lib/document-parser-machine/index.js';
+import { ServiceHttpClient, ServiceHttpError, readJsonResponse } from './http-client.js';
 import { ParserExecutionError,ParserExecutionDeferred } from '../lib/document-parser-machine/index.js';
-import MarkdownIt from 'markdown-it';
+import {inputImages, type InputImage} from '../lib/markdown-images.js';
 
 export interface FileContext { source_resource_id: string; parse_run_id: string }
-export interface ExtractionFile { bytes: Uint8Array; fileName: string; mimeType: string;source_resource_id?:string;parse_run_id?:string; }
+export interface ExtractionFile { url: string; fileName: string; mimeType: string;source_resource_id?:string;parse_run_id?:string; }
 export interface UploadedResource extends FileContext {
   resource_id: string; uuid: string; bucket: string; object_key: string; sha256: string; bytes: number;
   mime_type: string; etag: string; [key: string]: unknown;
@@ -22,33 +25,84 @@ export interface ExtractionResponse {
   results: Array<Record<string,unknown>&{content:string;input_index:number}>; errors: unknown[];
 }
 export class DocumentExtractionError extends ParserExecutionError {
-  constructor(code: string, outcome: 'settled' | 'unknown', readonly retryable = false,readonly statusCode?:number,readonly terminalState?:string) { super(code, outcome); this.name = 'DocumentExtractionError'; }
+  constructor(code: string, outcome: 'settled' | 'unknown', readonly retryable = false,readonly statusCode?:number,readonly terminalState?:string, options?:ErrorOptions) { super(code, outcome, options); this.name = 'DocumentExtractionError'; }
 }
 export const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-const markdown=new MarkdownIt({html:true});
-function imageReferences(content:string):string[]{
-  const ids:string[]=[];
-  const visit=(tokens:ReturnType<typeof markdown.parse>)=>{for(const token of tokens){
-    if(token.type==='html_block'||token.type==='html_inline')for(const m of token.content.matchAll(/<KBIMAGE\b[^>]*\buuid=(?:"([^"]+)"|'([^']+)')/g))ids.push(m[1]??m[2]!);
-    if(token.children)visit(token.children);
-  }};
-  visit(markdown.parse(content,{}));return ids;
+const structuredDocumentFailures = new Map<string, readonly [string, boolean]>([
+  ['DOCUMENT_EXTRACTION_INPUT_INVALID', ['input', false]],
+  ['DOCUMENT_EXTRACTION_LIMIT_EXCEEDED', ['limit', false]],
+  ['DOCUMENT_EXTRACTION_CONVERSION_FAILED', ['conversion', true]],
+  ['DOCUMENT_EXTRACTION_STORAGE_FAILED', ['storage', true]],
+  ['DOCUMENT_EXTRACTION_RESOURCE_INTEGRITY_FAILED', ['storage', false]],
+  ['DOCUMENT_EXTRACTION_WORKER_EXITED', ['worker', true]],
+  ['DOCUMENT_EXTRACTION_WORKER_TIMEOUT', ['worker', true]],
+  ['DOCUMENT_EXTRACTION_IO_FAILED', ['conversion', true]],
+]);
+
+/** Stable diagnostics from the parser wire contract. Unknown provider errors
+ * retain the retry budget; arbitrary provider text never becomes a task code. */
+export function documentFileFailure(response: ExtractionResponse): DocumentExtractionError {
+  const { error, message, code, stage, retryable } = object(response.errors[0]);
+  if (code !== undefined) {
+    // Only the agreed code/stage/retry triple can end a retry budget. Older
+    // providers have no code and keep their existing classification.
+    const known = typeof code === 'string' ? structuredDocumentFailures.get(code) : undefined;
+    if (known && typeof code === 'string' && stage === known[0] && retryable === known[1])
+      return new DocumentExtractionError(code, 'settled', known[1]);
+    return new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED', 'settled', true);
+  }
+  switch (error) {
+    case 'WorkerProcessExited': return new DocumentExtractionError('DOCUMENT_EXTRACTION_WORKER_EXITED', 'settled', true);
+    case 'TimeoutError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_WORKER_TIMEOUT', 'settled', true);
+    case 'OSError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_IO_FAILED', 'settled', true);
+    case 'RuntimeError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_PROVIDER_FAILED', 'settled', true);
+    case 'ValueError':
+      if (message === 'page_range is supported only for PDF inputs' || message === "page_range exceeds the input's page count")
+        return new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
+  }
+  return new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED', 'settled', true);
 }
+
+function resultImages(content: string): InputImage[] {
+  try { return inputImages(content); } catch { return protocol(); }
+}
+function literalImageExamples(content: string, images: readonly InputImage[]): string {
+  const parts: string[] = [];
+  let offset = 0;
+  for (const { nodeStart, nodeEnd } of images) {
+    if (nodeStart < offset) protocol();
+    const literal = content.slice(nodeStart, nodeEnd)
+      .replace(/[&!<>[\]\\`*_]/gu, char => `&#${char.charCodeAt(0)};`);
+    parts.push(content.slice(offset, nodeStart), literal);
+    offset = nodeEnd;
+  }
+  parts.push(content.slice(offset));
+  return parts.join('');
+}
+
 function protocol():never { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_INVALID', 'settled'); }
-export function validateExtractionResponse(value: unknown, contexts: readonly (FileContext|null)[]): ExtractionResponse {
+export function validateExtractionResponse(value: unknown, contexts: readonly (FileContext|null)[], nativeOriginal=false): ExtractionResponse {
   const body = object(value), summary = object(body.summary);
-  if (!Array.isArray(body.errors) || !Array.isArray(body.results) || summary.inputs !== contexts.length) protocol();
-  if (summary.results !== body.results.length || summary.errors!==body.errors.length) protocol();
+  const { errors, results } = body;
+  if (!Array.isArray(errors) || !Array.isArray(results) || summary.inputs !== contexts.length) protocol();
+  if (summary.results !== results.length || summary.errors!==errors.length) protocol();
   const covered=new Set<number>();
-  for(const rawError of body.errors){const error=object(rawError);if(typeof error.index!=='number'||!Number.isInteger(error.index)||error.index<0||error.index>=contexts.length)protocol();covered.add(error.index);}
-  body.results.forEach((raw: unknown) => {
+  for (const rawError of errors) {
+    const error = object(rawError);
+    if (error.input_index !== undefined && error.index !== undefined && error.input_index !== error.index) protocol();
+    const index = error.input_index === undefined ? error.index : error.input_index;
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= contexts.length || covered.has(index)) protocol();
+    covered.add(index);
+  }
+  let rewritten: ExtractionResponse | undefined;
+  results.forEach((raw: unknown, position: number) => {
     const doc = object(raw),i=doc.input_index;
     if(typeof i!=='number'||!Number.isInteger(i)||i<0||i>=contexts.length||covered.has(i)||typeof doc.content!=='string')protocol();
     covered.add(i);const context=contexts[i]!;
     if(context===null)return; // Independent image OCR keeps its existing response semantics.
     if (doc.source_resource_id !== context.source_resource_id || doc.parse_run_id !== context.parse_run_id
-      || doc.content_format !== 'kb-markdown-v1' || typeof doc.content !== 'string' || !doc.content.trim() || !Array.isArray(doc.images)) protocol();
+      || doc.content_format !== 'kb-markdown-v1' || typeof doc.content !== 'string' || (!nativeOriginal && !doc.content.trim()) || !Array.isArray(doc.images)) protocol();
     const kb = object(doc.kb), receipts = kb.uploaded_resources;
     if (!Array.isArray(receipts)) protocol();
     const ids = new Map<string, UploadedResource>();
@@ -70,8 +124,17 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
       if (!receipt || image.uuid !== image.resource_id || image.sha256 !== receipt.sha256 || image.bytes !== receipt.bytes || image.mime_type !== receipt.mime_type) protocol();
       if (['data', 'base64', 'data_base64', 'bytes_array', 'path', 'file_path', 'local_path', 'container_path'].some(key => key in image)) protocol();
     }
-    // Preserve Markdown/merged-table HTML and KB tags exactly; only verify image references.
-    for (const id of imageReferences(doc.content)) if (!ids.has(id)) protocol();
+    const images = resultImages(doc.content);
+    const examples = images.filter(image => image.kind !== 'kbimage');
+    for (const image of images) {
+      if (image.kind === 'kbimage' && !ids.has(image.url.slice('asset://'.length))) protocol();
+    }
+    if (examples.length) {
+      // A native PDF can contain printed Markdown image syntax alongside exported images.
+      if (!nativeOriginal || doc.mime_type !== 'application/pdf') protocol();
+      rewritten ??= { ...(value as ExtractionResponse), results: [...results] };
+      rewritten.results[position] = { ...doc, input_index: i, content: literalImageExamples(doc.content, examples) };
+    }
     if (Array.isArray(kb.blocks)) for (const rawBlock of kb.blocks) {
       const block = object(rawBlock);
       if (block.source_resource_id !== context.source_resource_id || block.parse_run_id !== context.parse_run_id) protocol();
@@ -79,62 +142,130 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
     }
   });
   if(covered.size!==contexts.length)protocol();
-  return value as ExtractionResponse;
+  return rewritten ?? value as ExtractionResponse;
+}
+
+// Docling accepts the original as a multipart file streamed from pinned storage.
+export interface NativeDocumentOptions { ocrEnabled?: boolean; nativeFastPath?: boolean; }
+export interface DocumentSubmission { jobId: string; submitBy: number }
+
+function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,
+  headers:Headers,exportImages:boolean,options?:NativeDocumentOptions) {
+  const boundary='huahuo-'+randomUUID();
+  headers.set('Content-Type','multipart/form-data; boundary='+boundary);
+  const fields: Record<string,string> = {
+    file_contexts:JSON.stringify(contexts),config:JSON.stringify({
+      ocr_enabled:options?.ocrEnabled ?? file.mimeType.toLowerCase().startsWith('image/'),export_images:exportImages,
+      ...(options?.nativeFastPath ? {native_fast_path:true} : {}),
+    }),
+  };
+  if (callbackUrl) fields.callback_url=callbackUrl;
+  const name=file.fileName.replace(/[^a-z0-9._-]/giu,'_');
+  const mime=/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iu.test(file.mimeType)?file.mimeType:'application/octet-stream';
+  async function* encode() {
+    for (const [key,value] of Object.entries(fields))
+      yield Buffer.from('--'+boundary+'\r\nContent-Disposition: form-data; name="'+key+'"\r\n\r\n'+value+'\r\n');
+    yield Buffer.from('--'+boundary+'\r\nContent-Disposition: form-data; name="files"; filename="'+name+'"\r\nContent-Type: '+mime+'\r\n\r\n');
+    yield* stream;
+    yield Buffer.from('\r\n--'+boundary+'--\r\n');
+  }
+  return Readable.from(encode(),{objectMode:false});
 }
 
 export class DocumentExtractionClient {
-  constructor(readonly config: EnabledDocumentExtractionConfig, private readonly fetchImpl: typeof fetch = fetch,private readonly maxInputBytes=200*1024*1024) {
+  private readonly http:ServiceHttpClient;
+  constructor(readonly config: EnabledDocumentExtractionConfig, fetchImpl: typeof fetch = fetch) {
+    this.http=new ServiceHttpClient({fetchImpl,dependency:'document_parser'});
     if(config.parameters!==null)assertCompleteExtractionConfig(config.parameters);
-    if(!Number.isSafeInteger(maxInputBytes)||maxInputBytes<1||maxInputBytes>2*1024*1024*1024)throw new Error('INVALID_CONFIG:DOCUMENT_EXTRACTION_INPUT_LIMIT');
   }
   private url(baseUrl: string, path: string): URL { return new URL(baseUrl.replace(/\/$/, '') + path); }
-  private async request(url: URL, init: RequestInit, signal: AbortSignal, submitting: boolean, allowPending = false): Promise<{status:number;body:unknown}> {
-    let response: Response;
-    try { response = await this.fetchImpl(url, { ...init, signal, redirect: 'error' }); }
-    catch { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN', 'unknown', true); }
-    if (response.status !== 200 && !((submitting && this.config.mode==='async' || allowPending) && response.status === 202)) {
-      await response.body?.cancel();
-      const settled = submitting && response.status >= 400 && response.status < 500 && response.status !== 408;
-      throw new DocumentExtractionError('DOCUMENT_EXTRACTION_HTTP_FAILED', settled ? 'settled' : 'unknown', response.status >= 500 || response.status === 429,response.status);
-    }
-    const reader = response.body?.getReader(); let size = 0; const parts: Uint8Array[] = [];
-    if (!reader) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_EMPTY_RESPONSE', submitting ? 'unknown' : 'unknown');
+  private async request(url: URL, init: RequestInit, signal: AbortSignal, submitting: boolean, additionalStatuses: readonly number[] = []): Promise<{status:number;body:unknown}> {
+    let headersReceived=false;
     try {
-      while (true) {
-        const chunk = await reader.read(); if (chunk.done) break;
-        size += chunk.value.byteLength;
-        if (size > this.config.maxResponseBytes) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_TOO_LARGE', 'unknown');
-        parts.push(chunk.value);
+      if(this.config.expectedPodUid){
+        const headers=new Headers(init.headers);
+        headers.set('X-Docling-Pod-UID',this.config.expectedPodUid);
+        init={...init,headers};
       }
-      return {status:response.status,body:JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown};
-    } catch (error) {
-      if (error instanceof DocumentExtractionError) throw error;
-      throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE', 'unknown');
-    } finally { void reader.cancel().catch(() => undefined); }
+      const operation=init.method==='DELETE'?'cancel':url.pathname.endsWith('/ack')?'ack':init.method==='PUT'||url.pathname.endsWith('/extract-async')?'submit':url.pathname.endsWith('/extract')?'extract':url.pathname.endsWith('/result')?'job_result':'job_status';
+      return await this.http.request(url,{...init,signal},{timeoutMs:this.config.timeoutMs,operation},async response=>{
+        headersReceived=true;
+        if(this.config.expectedPodUid&&submitting&&response.status===412)
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_NODE_CHANGED','settled',true,412);
+        if (response.status !== 200 && !(submitting && this.config.mode==='async' && response.status === 202)
+          && !additionalStatuses.includes(response.status)) {
+          const settled = submitting && response.status >= 400 && response.status < 500 && response.status !== 408;
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_HTTP_FAILED', settled ? 'settled' : 'unknown', response.status >= 500 || response.status === 429,response.status);
+        }
+        try { return {status:response.status,body:await readJsonResponse(response,this.config.maxResponseBytes)}; }
+        catch(error) {
+          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_TOO_LARGE')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_TOO_LARGE','unknown',false,undefined,undefined,{cause:error});
+          if(error instanceof ServiceHttpError&&error.code==='HTTP_RESPONSE_EMPTY')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_EMPTY_RESPONSE','unknown',false,undefined,undefined,{cause:error});
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE','unknown',false,undefined,undefined,{cause:error});
+        }
+      });
+    } catch(error) {
+      if(error instanceof DocumentExtractionError)throw error;
+      throw new DocumentExtractionError(headersReceived?'DOCUMENT_EXTRACTION_RESPONSE_UNREADABLE':'DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN','unknown',!headersReceived,undefined,undefined,{cause:error});
+    }
   }
-  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { beforeSubmit: () => Promise<void>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
+
+  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; exportImages?:true; nativeOptions?:NativeDocumentOptions; beforeSubmit: () => Promise<void|DocumentSubmission>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;deadlineAt?:number;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
     if (!files.length || files.length > 16) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
-    let total = 0;
     const contexts:Array<FileContext|null>=[];
     for (const file of files) {
       const independent=file.mimeType.startsWith('image/')&&file.source_resource_id===undefined&&file.parse_run_id===undefined;
-      if ((!independent&&(!validUuid(file.source_resource_id)||!validUuid(file.parse_run_id))) || !file.fileName || file.fileName.length > 255 || /[\0\r\n/\\]/.test(file.fileName) || (!resumeJobId&&!file.bytes.byteLength)) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
-      total += file.bytes.byteLength;
+      if ((!independent&&(!validUuid(file.source_resource_id)||!validUuid(file.parse_run_id))) || !file.fileName || file.fileName.length > 255 || /[\0\r\n/\\]/.test(file.fileName)) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
+      if (!resumeJobId && !hooks.openOriginal) {
+        let source: URL;
+        try { source = new URL(file.url); } catch { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled'); }
+        if (!['https:', 'http:'].includes(source.protocol) || source.username || source.password || source.hash || file.url.length > 4096)
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
+      }
       contexts.push(independent?null:{source_resource_id:file.source_resource_id!.toLowerCase(),parse_run_id:file.parse_run_id!.toLowerCase()});
     }
-    if (total > this.maxInputBytes) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_TOO_LARGE', 'settled');
-    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(this.config.timeoutMs)]);
+    const timeoutMs = hooks.deadlineAt === undefined ? this.config.timeoutMs
+      : Math.max(1, Math.min(this.config.timeoutMs, hooks.deadlineAt - Date.now()));
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]);
     let jobId = resumeJobId;
     if (!jobId) {
-      const form = new FormData();
-      for (const file of files) form.append('files', new Blob([new Uint8Array(file.bytes)], { type: file.mimeType }), file.fileName);
-      if(this.config.parameters!==null)form.append('config', JSON.stringify(this.config.parameters));
-      form.append('file_contexts', JSON.stringify(contexts));
-      if(hooks.callbackUrl)form.append('callback_url',hooks.callbackUrl);
-      try{await hooks.beforeSubmit();}catch(error){if(error instanceof DocumentExtractionError)throw error;throw new DocumentExtractionError('DOCUMENT_EXTRACTION_PRE_SUBMISSION_FAILED','settled',true);}
-      const response = await this.request(this.url(context.baseUrl, this.config.mode === 'sync' ? '/extract' : '/extract-async'), { method: 'POST', headers: context.headers, body: form }, signal, true);
-      if (this.config.mode === 'sync') return validateExtractionResponse(response.body, contexts);
-      const id = object(response.body).job_id;
+      const payload = {
+        inputs: files.map(file => ({ kind: 'uri', uri: file.url, mime_type: file.mimeType })),
+        file_contexts: contexts,
+        ...(this.config.parameters === null ? {} : { config: this.config.parameters }),
+        ...(hooks.callbackUrl ? { callback_url: hooks.callbackUrl } : {}),
+      };
+      const headers = new Headers(context.headers);
+      headers.set('Content-Type', 'application/json');
+      let stream:Readable|undefined,encoded:Readable|undefined;
+      let response:{status:number;body:unknown}, submission:DocumentSubmission|void;
+      try {
+        const init:RequestInit & {duplex?:'half'}={method:'POST',headers};
+        if (hooks.openOriginal) {
+          if (files.length!==1) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID','settled');
+          try { stream=await hooks.openOriginal(); }
+          catch (error) { throw new DocumentExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',true,undefined,undefined,{cause:error}); }
+          encoded=nativeFileBody(stream,files[0]!,contexts,hooks.callbackUrl,headers,hooks.exportImages === true,hooks.nativeOptions);
+          init.body=Readable.toWeb(encoded) as unknown as ReadableStream<Uint8Array>;
+          init.duplex='half';
+        } else init.body=JSON.stringify(payload);
+        try { submission=await hooks.beforeSubmit(); }
+        catch(error){if(error instanceof DocumentExtractionError)throw error;throw new DocumentExtractionError('DOCUMENT_EXTRACTION_PRE_SUBMISSION_FAILED','settled',true,undefined,undefined,{cause:error});}
+        if(submission){
+          init.method='PUT';
+          response=await this.request(this.submissionUrl(context,submission),init,
+            AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,submission.submitBy-Date.now()))]),true,[410]);
+        }else response=await this.request(this.url(context.baseUrl,this.config.mode==='sync'?'/extract':'/extract-async'),init,signal,true);
+      } finally { encoded?.destroy();stream?.destroy(); }
+      if (this.config.mode === 'sync') return validateExtractionResponse(response.body,contexts,Boolean(hooks.openOriginal || hooks.exportImages));
+      const body = object(response.body), id = body.job_id;
+      if(submission){
+        if(id!==submission.jobId)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH','unknown');
+        if(response.status===410&&body.state==='submission_expired')
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_TIMEOUT','settled',true);
+        if(response.status!==202||body.state==='submitting')
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_UNKNOWN','unknown',true);
+      }
       if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_UNKNOWN', 'unknown');
       jobId = id; await hooks.submitted(id);
       if(hooks.singleStep)throw new ParserExecutionDeferred('external');
@@ -148,8 +279,7 @@ export class DocumentExtractionClient {
         cancelling=true;
         if(cancellation==='send'&&first)try{await this.cancel(jobId,context);}catch(error){if(!(error instanceof DocumentExtractionError&&error.statusCode===409))throw error;}
       }
-      const job = object((await this.request(this.url(context.baseUrl, `/jobs/${jobId}`), { method: 'GET', headers: context.headers }, signal, false)).body);
-      if (job.job_id !== jobId) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH', 'unknown');
+      const job = await this.jobStatus(jobId,context,signal);
       if(cancelling&&['completed','failed','cancelled'].includes(String(job.state))){
         await this.ack(jobId,context);
         throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled',false,undefined,String(job.state));
@@ -161,7 +291,7 @@ export class DocumentExtractionClient {
       if (job.state === 'completed') {
         if(job.result_state==='consumed')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESULT_CONSUMED','settled',false,410);
         let received:{status:number;body:unknown};
-        try{received=await this.request(this.url(context.baseUrl,`/jobs/${jobId}/result`),{method:'GET',headers:context.headers},signal,false,true);}
+        try{received=await this.request(this.url(context.baseUrl,`/jobs/${jobId}/result`),{method:'GET',headers:context.headers},signal,false,[202]);}
         catch(error){
           if(error instanceof DocumentExtractionError&&error.statusCode===410)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESULT_CONSUMED','settled',false,410);
           throw error;
@@ -170,20 +300,36 @@ export class DocumentExtractionClient {
         if(terminal.job_id!==jobId)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH','unknown');
         if(received.status===200){
           if(terminal.state!=='completed')throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_STATE_UNKNOWN','unknown');
-          const result=validateExtractionResponse(terminal.result,contexts);
+          const result=validateExtractionResponse(terminal.result,contexts,Boolean(hooks.openOriginal || hooks.exportImages));
           await hooks.received?.(jobId,result);return result;
         }
         if(!['queued','pending','running'].includes(String(terminal.state)))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_STATE_UNKNOWN','unknown');
       } else if (!['queued', 'pending', 'running'].includes(String(job.state))) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_STATE_UNKNOWN', 'unknown');
       if(hooks.singleStep)throw new ParserExecutionDeferred('external');
       try { await sleep(this.config.pollMs, undefined, { signal }); }
-      catch { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN', 'unknown', true); }
+      catch (error) { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN', 'unknown', true,undefined,undefined,{cause:error}); }
     }
   }
-  async resources(parseRunId:string,sourceResourceId:string|undefined,context:ParserContext):Promise<unknown>{
-    if(!validUuid(parseRunId)||(sourceResourceId!==undefined&&!validUuid(sourceResourceId)))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CONTEXT_INVALID','settled');
-    const url=this.url(context.baseUrl,`/parse-runs/${parseRunId}/resources`);if(sourceResourceId)url.searchParams.set('source_resource_id',sourceResourceId);
-    return (await this.request(url,{method:'GET',headers:context.headers},AbortSignal.any([context.signal,AbortSignal.timeout(10000)]),false)).body;
+  private submissionUrl(context:ParserContext,submission:DocumentSubmission){
+    if(!validUuid(submission.jobId)||!Number.isSafeInteger(submission.submitBy))
+      throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_INVALID','unknown');
+    return this.url(context.baseUrl,`/jobs/${submission.jobId}?submit_before=${submission.submitBy}`);
+  }
+  async submissionStatus(submission:DocumentSubmission,context:ParserContext):Promise<'accepted'|'pending'|'expired'>{
+    const {status,body}=await this.request(this.submissionUrl(context,submission),{method:'GET',headers:context.headers},
+      AbortSignal.any([context.signal,AbortSignal.timeout(5000)]),false,[202,404,410]);
+    const job=object(body);
+    if(job.job_id!==submission.jobId)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH','unknown');
+    if(status===200&&['queued','pending','running','completed','failed','cancelled'].includes(String(job.state)))return 'accepted';
+    if(status===410&&job.state==='submission_expired')return 'expired';
+    if(status===202&&job.state==='submitting'||status===404&&job.state==='missing')return 'pending';
+    throw new DocumentExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_UNKNOWN','unknown',true);
+  }
+  async jobStatus(jobId:string,context:ParserContext,signal=context.signal) {
+    if(!/^[a-zA-Z0-9_-]{1,128}$/.test(jobId))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_INVALID','unknown');
+    const job = object((await this.request(this.url(context.baseUrl,`/jobs/${jobId}`),{method:'GET',headers:context.headers},signal,false)).body);
+    if(job.job_id!==jobId)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH','unknown');
+    return job;
   }
   async cancel(jobId:string,context:ParserContext):Promise<unknown>{
     if(!/^[a-zA-Z0-9_-]{1,128}$/.test(jobId))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_INVALID','unknown');

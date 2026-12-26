@@ -1,0 +1,102 @@
+import { digest } from '../../lib/crypto.js';
+import { analyzeDocumentStructure } from '../../lib/document-processing/structure.js';
+import { CHUNK_RULE_VERSION, advanceCodePoints, rewindCodePoints, splitSourceSpans, characterCount } from '../../lib/document-processing/source-spans.js';
+import { type SectionRange } from '../../lib/document-processing/types.js';
+import { contentAssetWordCount } from '../content-assets/content-asset-word-count.js';
+import { DomainError } from '../identity/store.js';
+
+export const fileChunkMaxChars = 2_000;
+const fileChunkRules = {version:CHUNK_RULE_VERSION,maxChars:fileChunkMaxChars,overlapChars:50} as const;
+const summaryExcerptChars = 180;
+
+export interface FileChunk {
+  ordinal: number;
+  start: number;
+  end: number;
+  coreStart: number;
+  coreEnd: number;
+  content: string;
+  contentHash: string;
+}
+
+export interface FileContentPlan {
+  chunks: FileChunk[];
+  summary: string;
+  charCount: number;
+  sourceLength: number;
+  wordCount: number;
+  contentHash: string;
+}
+
+function shorten(text: string, max: number) {
+  const end = advanceCodePoints(text, 0, text.length, max);
+  return text.slice(0, end) + (end < text.length ? '…' : '');
+}
+
+/** Extract evidence from the entire range, including its middle and end. */
+function excerpt(text: string, max = summaryExcerptChars) {
+  const plain = text.replace(/^ {0,3}#{1,6}\s+.*$/gmu, '').replace(/\s+/gu, ' ').trim();
+  const sentences = plain.match(/[^。！？.!?；;]+[。！？.!?；;]*/gu)?.map(s => s.trim()).filter(Boolean) ?? [];
+  if (sentences.length < 3) {
+    if (characterCount(plain) <= max) return plain;
+    const first = shorten(plain, Math.floor(max / 2));
+    const tail = plain.slice(rewindCodePoints(plain, plain.length, 0, Math.floor(max / 2)));
+    return first + tail;
+  }
+  const selected = [sentences[0]!, sentences[Math.floor(sentences.length / 2)]!, sentences.at(-1)!];
+  return [...new Set(selected)].map(value => shorten(value, Math.floor(max / selected.length))).join(' ');
+}
+
+interface OverviewEntry { start: number; end: number; title: string; excerpt: string }
+
+function overviewEntries(text: string, ranges: SectionRange[], chunks: FileChunk[]): OverviewEntry[] {
+  const entries: OverviewEntry[] = [];
+  if (!ranges.some(range => range.headingPath.length)) {
+    // Plain-text documents get consecutive coverage groups of up to three retrieval slices.
+    for (let at = 0; at < chunks.length; at += 3) {
+      const first = chunks[at]!, last = chunks[Math.min(at + 2, chunks.length - 1)]!;
+      entries.push({ start: first.coreStart, end: last.coreEnd, title: '正文 ' + (entries.length + 1),
+        excerpt: excerpt(text.slice(first.coreStart, last.coreEnd)) });
+    }
+  } else {
+    for (const range of ranges) {
+      // Keep each author-supplied heading with its actual non-overlapping span.
+      const title = range.headingPath.join(' / ') || '开头';
+      entries.push({ start: range.sourceStart, end: range.sourceEnd, title: shorten(title, 160),
+        excerpt: excerpt(text.slice(range.sourceStart, range.sourceEnd)) });
+    }
+  }
+  return entries;
+}
+
+export async function planFileContent(text: string, signal?:AbortSignal): Promise<FileContentPlan> {
+  if (!text.trim() || text.includes('\0')) throw new DomainError(422, 'DOCUMENT_EXTRACTION_EMPTY_TEXT');
+  const structure = await analyzeDocumentStructure(text);
+  const chunks: FileChunk[] = [];
+  for (const range of structure.ranges) {
+    for (const span of await splitSourceSpans(text,range.sourceStart,range.sourceEnd,fileChunkRules,signal)) {
+      const content = text.slice(span.start,span.end);
+      chunks.push({...span,ordinal:chunks.length,content,contentHash:digest(content)});
+    }
+  }
+  if (!chunks.length || chunks[0]!.coreStart !== 0 || chunks.at(-1)!.coreEnd !== text.length)
+    throw new Error('FILE_DOCUMENT_PLAN_INCOMPLETE');
+  const entries = overviewEntries(text, structure.ranges, chunks);
+  const leaders = [...new Set([0, Math.floor(entries.length / 2), entries.length - 1])]
+    .map(index => entries[index]).filter((entry):entry is OverviewEntry=>Boolean(entry));
+  const summary = [
+    '原文位置为 UTF-16，范围左闭右开。',
+    '',
+    '## 整体概览',
+    ...leaders.map(entry => '– ' + (entry.excerpt || entry.title)),
+    '',
+    '## 章节与原文范围',
+    ...entries.map(entry => '### ' + entry.title + ' [' + entry.start + ', ' + entry.end + ')\n' + entry.excerpt),
+  ].join('\n\n');
+  return { chunks, summary, sourceLength: text.length, charCount: characterCount(text),
+    wordCount: contentAssetWordCount(text), contentHash: digest(text) };
+}
+
+export function fileChunkId(documentId: string, chunk: Pick<FileChunk, 'ordinal' | 'contentHash'>) {
+  return digest(JSON.stringify([documentId, chunk.ordinal, chunk.contentHash]));
+}

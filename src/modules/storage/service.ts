@@ -1,52 +1,275 @@
+import { isAssetSourceKind, type AssetSourceKind } from '../../contracts/asset-source-kind.js';
+import { assertRecordingKey } from '../recorder-sync/source.js';
+import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type pg from 'pg';
-import type { Readable } from 'node:stream';
 import { storageJob } from './jobs.js';
-import { createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
-import { transaction, assertScope, DomainError, type Scope } from '../identity/store.js';
+import { transaction, assertScope, DomainError, type Scope, type TransactionBudget } from '../identity/store.js';
+import { drainWork } from '../../lib/work-gate.js';
 import type { AppConfig } from '../../config/config.js';
-import { storageFor, type StoredObject, type StoragePort } from './port.js';
-const uuid=(v:string)=>/^[0-9a-f-]{36}$/i.test(v);
-const sha=(v?:string)=>!v||/^[a-f0-9]{64}$/.test(v);
-const dto=(r:Record<string,unknown>)=>({resourceId:String(r.resource_id),sourceScene:String(r.source_scene),fileName:String(r.file_name),mimeType:String(r.mime_type),sizeBytes:Number(r.size_bytes),durationSeconds:Number(r.duration_seconds),sha256:String(r.sha256)});
-export interface UploadInput {sourceScene:string;fileName:string;mimeType:string;sizeBytes:bigint;durationSeconds:number;sha256?:string;workspaceId?:string;distillToDigitalTwin?:boolean;}
+import { storageFor, type ObjectMetadata, type StoragePort } from './port.js';
+import { RedisTemporaryUploads, type TemporaryUpload, type TemporaryUploadStore } from './temporary-uploads.js';
+import { findUploadedObject, validateUploadedObject, withUploadLock } from './upload-session.js';
+import { isClientLogUpload } from '../client-logs/archive.js';
+import { defaultAssetFileUrl } from '../default-content-assets/files.js';
+
+const uuid=(value:string)=>/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/iu.test(value);
+const dto=(r:Record<string,unknown>)=>({resourceId:String(r.resource_id),fileName:String(r.file_name),mimeType:String(r.mime_type),sizeBytes:Number(r.size_bytes),sha256:typeof r.sha256==='string'?r.sha256:null});
+const temporaryDto=(r:TemporaryUpload)=>({resourceId:r.id,fileName:r.fileName,mimeType:r.mimeType,sizeBytes:r.sizeBytes,sha256:null});
+export interface UploadInput {fileName:string;mimeType:string;sizeBytes:bigint;workspaceId?:string;deviceId?:string;recordingKey?:string;sourceKind?:AssetSourceKind;}
+
+function uploadCheckError(upload: TemporaryUpload, error: unknown): never {
+  if (error instanceof DomainError) throw error;
+  const code = (error as {code?: string})?.code;
+  if (code === 'UPLOAD_PARTS_INVALID') throw new DomainError(409, code, false, {cause: error});
+  // After Complete was sent, a missing part can mean OSS has consumed it.
+  // Keep the original receipt until the outcome can be verified with HEAD.
+  if (!upload.completionStartedAt) {
+    if (code === 'UPLOAD_PART_MISSING') throw new DomainError(409, code, false, {cause: error, retryable: true});
+    if (code === 'STORAGE_UPLOAD_NOT_FOUND') throw new DomainError(410, 'UPLOAD_TOKEN_EXPIRED', false, {cause: error});
+  }
+  throw new DomainError(503, 'UPLOAD_CONFIRMATION_UNAVAILABLE', false, {cause: error});
+}
+
+/** Uploads are temporary Redis receipts. Only a later business transaction claims a resource. */
 export class StorageService {
  readonly storage:StoragePort;
- constructor(readonly pool:pg.Pool,readonly config:AppConfig,storage?:StoragePort){this.storage=storage??storageFor(config);}
- private validate(i:UploadInput){if(!/^[a-z][a-z0-9_:-]{1,63}$/.test(i.sourceScene)||!i.fileName||i.fileName.length>120||/[\\/\0]/.test(i.fileName)||i.fileName.endsWith('.part')||!/^[\w.+-]+\/[\w.+-]+$/.test(i.mimeType)||i.sizeBytes<=0n||i.sizeBytes>BigInt(this.config.maxUploadBytes)||i.durationSeconds<0||!sha(i.sha256)||i.distillToDigitalTwin===true)throw new DomainError(400,i.distillToDigitalTwin?'DISTILL_NOT_SUPPORTED':'UPLOAD_METADATA_INVALID');}
- private cap(uploadId:string,expires:number){const raw=`${uploadId}.${expires}`;return `${raw}.${createHmac('sha256',this.config.appTokenSecret!).update(raw).digest('base64url')}`;}
- private verifyCap(id:string,value:string){const p=value.split('.');if(p.length!==3||p[0]!==id)return false;const exp=Number(p[1]);if(!Number.isSafeInteger(exp)||exp<Date.now())return false;const expected=createHmac('sha256',this.config.appTokenSecret!).update(`${p[0]}.${p[1]}`).digest();const got=Buffer.from(p[2]!, 'base64url');return got.length===expected.length&&timingSafeEqual(got,expected);}
- async createUpload(scope:Scope,input:UploadInput,key:string){this.validate(input);const normalized={...input,sizeBytes:input.sizeBytes.toString()};return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.config.appTokenSecret!,scope.userId,'media.upload-token',key,normalized,async()=>{
-  const wid=input.workspaceId??(await tx.query<{id:string}>('SELECT id FROM workspaces WHERE user_id=$1 AND is_default AND state=\'ready\'',[scope.userId])).rows[0]?.id;if(!wid||!uuid(wid))throw new DomainError(409,'WORKSPACE_NOT_READY');
-  const workspace=await tx.query("SELECT id FROM workspaces WHERE id=$1 AND user_id=$2 AND state='ready' FOR SHARE",[wid,scope.userId]);if(!workspace.rowCount)throw new DomainError(404,'WORKSPACE_NOT_FOUND');const user=await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' FOR UPDATE",[scope.userId]);if(!user.rowCount)throw new DomainError(401,'UNAUTHORIZED');
-  const used=await tx.query<{n:string}>("SELECT coalesce(sum(requested_bytes),0)::text n FROM storage_reservations WHERE user_id=$1 AND status IN ('reserved','confirmed')",[scope.userId]);if(BigInt(used.rows[0]!.n)+input.sizeBytes>BigInt(this.config.storageQuotaBytes))throw new DomainError(409,'STORAGE_QUOTA_EXCEEDED');
-  const uploadId=randomUUID(),resourceId=randomUUID(),reservationId=randomUUID(),expires=new Date(Date.now()+3600_000);
-  await tx.query("INSERT INTO storage_reservations(reservation_id,user_id,resource_key,requested_bytes,status,expires_at) VALUES($1,$2,$3,$4,'reserved',$5)",[reservationId,scope.userId,`resource:${resourceId}`,input.sizeBytes,expires]);
-  await tx.query(`INSERT INTO upload_sessions(upload_id,user_id,workspace_id,resource_id,reservation_id,source_scene,file_name,mime_type,expected_bytes,expected_sha256,duration_seconds,status,storage_driver,storage_bucket,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'initiated',$12,$13,$14)`,[uploadId,scope.userId,wid,resourceId,reservationId,input.sourceScene,input.fileName,input.mimeType,input.sizeBytes,input.sha256??null,input.durationSeconds,this.config.storageDriver,this.config.storageS3?.bucket??null,expires]);
-  const cap=this.cap(uploadId,expires.getTime());return {uploadId,resourceId,uploadUrl:`${this.config.appPublicBaseUrl}/api/v1/media/uploads/${uploadId}/object`,method:'PUT',headers:{'Content-Type':input.mimeType,'X-Upload-Capability':cap},expiresAt:expires.toISOString()};
- });});}
- authorizeUpload(id:string,cap:string){if(!uuid(id)||!this.verifyCap(id,cap))throw new DomainError(401,'UPLOAD_CAPABILITY_INVALID');}
- async recover(scope:Scope,id:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);const s=(await tx.query('SELECT * FROM upload_sessions WHERE upload_id=$1 AND user_id=$2',[id,scope.userId])).rows[0];if(!s)throw new DomainError(404,'UPLOAD_NOT_FOUND');return {uploadId:id,resourceId:s.resource_id,status:s.status,expiresAt:s.expires_at.toISOString(),receivedBytes:Number(s.received_bytes),errorCode:s.error_code};});}
- async put(uploadId:string,capability:string,input:NodeJS.ReadableStream){if(!uuid(uploadId)||!this.verifyCap(uploadId,capability))throw new DomainError(401,'UPLOAD_CAPABILITY_INVALID');const r=await this.pool.query('SELECT * FROM upload_sessions WHERE upload_id=$1',[uploadId]);const s=r.rows[0];if(!s)throw new DomainError(404,'UPLOAD_NOT_FOUND');if(new Date(s.expires_at).getTime()<Date.now()){await this.pool.query("UPDATE upload_sessions SET status='expired',error_code='UPLOAD_EXPIRED' WHERE upload_id=$1 AND status<>'completed'",[uploadId]);throw new DomainError(410,'UPLOAD_TOKEN_EXPIRED');}if(s.status==='completed')return {bytes:Number(s.received_bytes),sha256:String(s.received_sha256)};if(s.status==='uploaded')return {bytes:Number(s.received_bytes),sha256:String(s.received_sha256)};
-  const claimed=await this.pool.query("UPDATE upload_sessions SET status='uploading',updated_at=now() WHERE upload_id=$1 AND status='initiated' AND expires_at>now()+interval '2 minutes' RETURNING upload_id",[uploadId]);if(!claimed.rowCount)throw new DomainError(409,'UPLOAD_ALREADY_STARTED');try{const stored=await this.storage.put(s.resource_id,input as Readable,s.mime_type,Number(s.expected_bytes));if(s.expected_sha256&&stored.sha256!==s.expected_sha256)throw new DomainError(400,'UPLOAD_HASH_MISMATCH');if(BigInt(stored.bytes)!==BigInt(s.expected_bytes))throw new DomainError(400,'UPLOAD_SIZE_MISMATCH');await this.pool.query("UPDATE upload_sessions SET status='uploaded',received_bytes=$2,received_sha256=$3,verified_duration=$4,object_version=$5,updated_at=now() WHERE upload_id=$1 AND status='uploading'",[uploadId,stored.bytes,stored.sha256,stored.durationSeconds,stored.version]);return stored;}catch(e){await this.pool.query("UPDATE upload_sessions SET status='failed',error_code=$2,updated_at=now() WHERE upload_id=$1 AND status<>'completed'",[uploadId,e instanceof DomainError?e.code:'UPLOAD_STORAGE_FAILED']);await this.pool.query("UPDATE storage_reservations SET status='released',updated_at=now() WHERE resource_key=$1 AND status='reserved'",[`resource:${s.resource_id}`]);if(e instanceof DomainError)throw e;const code=e instanceof Error?e.message:'';throw new DomainError(code.startsWith('UPLOAD_')?400:503,code.startsWith('UPLOAD_')?code:'UPLOAD_STORAGE_FAILED',false,{cause:e});}}
- async complete(scope:Scope,uploadId:string,key:string,workspaceId?:string){if(!uuid(uploadId))throw new DomainError(400,'UPLOAD_ID_INVALID');const pre=await transaction(this.pool,async tx=>{await assertScope(tx,scope);return (await tx.query("SELECT s.* FROM upload_sessions s JOIN workspaces w ON w.id=s.workspace_id AND w.user_id=s.user_id AND w.state='ready' WHERE s.upload_id=$1 AND s.user_id=$2",[uploadId,scope.userId])).rows[0];});if(!pre)throw new DomainError(404,'UPLOAD_NOT_FOUND');let verified:StoredObject|undefined;if(['uploaded','uploading'].includes(pre.status)){try{verified=await this.storage.stat(pre.resource_id,pre.mime_type);}catch{throw new DomainError(409,'UPLOAD_NOT_READY');}}return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.config.appTokenSecret!,scope.userId,'media.upload-complete',key,{uploadId,workspaceId:workspaceId??null},async()=>{const r=await tx.query('SELECT * FROM upload_sessions WHERE upload_id=$1 AND user_id=$2 FOR UPDATE',[uploadId,scope.userId]);const s=r.rows[0];if(!s)throw new DomainError(404,'UPLOAD_NOT_FOUND');const workspace=await tx.query("SELECT 1 FROM workspaces WHERE id=$1 AND user_id=$2 AND state='ready' FOR SHARE",[s.workspace_id,scope.userId]);if(!workspace.rowCount)throw new DomainError(404,'WORKSPACE_NOT_FOUND');if(workspaceId&&workspaceId!==s.workspace_id)throw new DomainError(409,'UPLOAD_WORKSPACE_CONFLICT');if(s.status==='completed'){const q=await tx.query('SELECT * FROM resources WHERE resource_id=$1 AND upload_id=$2 AND user_id=$3 AND workspace_id=$4',[s.resource_id,uploadId,scope.userId,s.workspace_id]);if(!q.rows[0])throw new DomainError(409,'UPLOAD_RESOURCE_NOT_FOUND');return {uploadId,status:'completed',resource:dto(q.rows[0])};}if(!['uploaded','uploading'].includes(s.status))throw new DomainError(409,'UPLOAD_NOT_READY');if(new Date(s.expires_at).getTime()<Date.now())throw new DomainError(410,'UPLOAD_TOKEN_EXPIRED');
-  const st=verified;if(!st)throw new DomainError(409,'UPLOAD_NOT_READY');if(BigInt(st.bytes)!==BigInt(s.expected_bytes)||st.sha256!==(s.expected_sha256??st.sha256))throw new DomainError(400,'UPLOAD_VERIFICATION_FAILED');if(s.verified_duration&&Math.abs(Number(s.verified_duration)-st.durationSeconds)>1)throw new DomainError(400,'UPLOAD_DURATION_MISMATCH');
-  const reservation=await tx.query("SELECT reservation_id FROM storage_reservations WHERE reservation_id=$1 AND user_id=$2 AND resource_key=$3 AND requested_bytes=$4 AND status='reserved' FOR UPDATE",[s.reservation_id,scope.userId,`resource:${s.resource_id}`,s.expected_bytes]);if(!reservation.rowCount)throw new DomainError(409,'STORAGE_RESERVATION_NOT_ACTIVE');
-  await tx.query(`INSERT INTO resources(resource_id,user_id,workspace_id,upload_id,source_scene,file_name,mime_type,size_bytes,duration_seconds,sha256,object_key,object_version,storage_driver,storage_bucket,status,processing_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$1,$11,$12,$13,'ready','inspection_pending')`,[s.resource_id,s.user_id,s.workspace_id,s.upload_id,s.source_scene,s.file_name,s.mime_type,st.bytes,st.durationSeconds,st.sha256,st.version,s.storage_driver,s.storage_bucket]);
-  await tx.query("UPDATE upload_sessions SET status='completed',received_bytes=$2,received_sha256=$3,verified_duration=$4,object_version=$5,updated_at=now() WHERE upload_id=$1",[uploadId,st.bytes,st.sha256,st.durationSeconds,st.version]);await tx.query("UPDATE storage_reservations SET status='confirmed',confirmed_bytes=$2,updated_at=now() WHERE reservation_id=$1 AND status='reserved'",[s.reservation_id,st.bytes]);
-  await storageJob(tx,s.user_id,s.workspace_id,'inspect',s.resource_id);const q=await tx.query('SELECT * FROM resources WHERE resource_id=$1',[s.resource_id]);return {uploadId,status:'completed',resource:dto(q.rows[0])};});});}
- async playbacks(scope:Scope,ids:string[],workspaceId?:string){
+ readonly uploads:TemporaryUploadStore;
+ private readonly ownsUploads:boolean;
+ constructor(readonly pool:pg.Pool,readonly config:AppConfig,storage?:StoragePort,uploads?:TemporaryUploadStore){
+  this.storage=storage??storageFor(config);
+  this.uploads=uploads??new RedisTemporaryUploads(config);
+  this.ownsUploads=!uploads;
+ }
+ async close(){if(this.ownsUploads)await this.uploads.close();}
+ private validate(input:UploadInput){
+  if(!input.fileName||input.fileName.length>120||/[\\/\0]/.test(input.fileName)||
+   !/^[-\w!#$&^.+]+\/[-\w!#$&^.+]+$/u.test(input.mimeType)||input.mimeType.length>128||
+   input.sizeBytes<=0n||input.sizeBytes>BigInt(Math.min(this.config.maxUploadBytes,this.config.uploadHardMaxBytes)))
+   throw new DomainError(400,'UPLOAD_METADATA_INVALID');
+ }
+ private direct(){
+  const storage=this.storage;
+  if(this.config.storageDriver!=='aliyun-oss'||!this.config.storageAliyunOss||!storage.beginUpload||!storage.signUploadPart||
+   !storage.inspectUploadPart||!storage.completeUpload||!storage.abortUpload||!storage.head)
+   throw new DomainError(503,'DIRECT_UPLOAD_NOT_CONFIGURED');
+  return {
+   begin:storage.beginUpload.bind(storage),sign:storage.signUploadPart.bind(storage),
+   inspect:storage.inspectUploadPart.bind(storage),complete:storage.completeUpload.bind(storage),
+  };
+ }
+ private async authorize(client:pg.PoolClient,scope:Scope,workspaceId?:string){
+  await assertScope(client,scope);
+  if(workspaceId&&!(await client.query("SELECT 1 FROM workspaces WHERE id=$1 AND user_id=$2 AND state='ready'",[workspaceId,scope.userId])).rowCount)
+   throw new DomainError(404,'WORKSPACE_NOT_FOUND');
+ }
+ /** Call after authorizing the current session and any workspace. */
+ private async owned(client:pg.PoolClient,scope:Scope,id:string,requireBinding=true){
+  const upload=await this.uploads.get(id);
+  if(!upload||upload.userId!==scope.userId)throw new DomainError(404,'UPLOAD_NOT_FOUND');
+
+  if(requireBinding && upload.bindingId)await requireActiveRecorderBinding(client,scope.userId,upload.bindingId);
+  if(upload.storageDriver!==this.config.storageDriver||upload.storageBucket!==this.config.storageAliyunOss?.bucket)
+   throw new DomainError(503,'DIRECT_UPLOAD_NOT_CONFIGURED');
+  return upload;
+ }
+ private active(upload:TemporaryUpload){
+  if(upload.expiresAt<=Date.now())throw new DomainError(410,'UPLOAD_TOKEN_EXPIRED');
+  if(upload.status==='cancelled')throw new DomainError(409,'UPLOAD_CANCELLED');
+ }
+ private reusedResource(resource:Record<string,unknown>){
+  if(resource.storage_driver!==this.config.storageDriver||resource.storage_bucket!==this.config.storageAliyunOss?.bucket)
+   throw new DomainError(409,'RESOURCE_STORAGE_MISMATCH');
+  if(resource.status!=='ready')throw new DomainError(409,'RESOURCE_NOT_READY');
+  return {uploadId:String(resource.resource_id),resourceId:String(resource.resource_id),uploadRequired:false,uploadUrl:null,method:null,headers:{},expiresAt:null,retentionExpiresAt:null,resource:dto(resource)};
+ }
+ async createUpload(scope:Scope,input:UploadInput,key:string){
+  if(!key)throw new DomainError(400,'IDEMPOTENCY_KEY_REQUIRED');
+  this.validate(input);
+  const {deviceId, recordingKey, sourceKind} = input;
+  if (sourceKind !== undefined && !isAssetSourceKind(sourceKind)) throw new DomainError(400,'CONTENT_ASSET_SOURCE_INVALID');
+  if ((sourceKind === 'recorder_card' && !deviceId) || (deviceId && sourceKind !== undefined && sourceKind !== 'recorder_card')) {
+   throw new DomainError(400,'RECORDING_UPLOAD_INVALID');
+  }
+  if (deviceId !== undefined || recordingKey !== undefined) {
+   if (!input.fileName.trim() || !deviceId || !recordingKey || !input.mimeType.toLowerCase().startsWith('audio/')) {
+    throw new DomainError(400,'RECORDING_UPLOAD_INVALID');
+   }
+   assertRecordingKey(recordingKey);
+  }
+  const direct=this.direct();
+  // Temporary files have no account-space charge or reservation. A later
+  // business claim checks permanent capacity and records usage in its transaction.
+  const admitted=await transaction(this.pool,async tx=>{
+   await this.authorize(tx,scope,input.workspaceId);
+   const binding = deviceId === undefined ? undefined : await requireActiveRecorderByDevice(tx, scope.userId, deviceId);
+   if(!(await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR SHARE",[scope.userId])).rowCount)
+    throw new DomainError(401,'UNAUTHORIZED');
+   return this.uploads.admit({bindingId:binding?.bindingId,recordingKey,sourceKind:binding?undefined:sourceKind,userId:scope.userId,fileName:input.fileName,mimeType:input.mimeType.toLowerCase(),sizeBytes:Number(input.sizeBytes),storageDriver:'aliyun-oss',storageBucket:this.config.storageAliyunOss!.bucket},key);
+  });
+  return withUploadLock(this.pool,admitted.id,async client=>{
+   await this.authorize(client,scope,input.workspaceId);
+   // A business claim may have committed and removed the receipt after admission.
+   const registered=(await client.query('SELECT * FROM storage_upload_claims WHERE resource_id=$1 AND user_id=$2',[admitted.id,scope.userId])).rows[0];
+   if(registered)return this.reusedResource(registered);
+   const upload=await this.owned(client,scope,admitted.id);
+   this.active(upload);
+   if(upload.status==='completed')return {uploadId:upload.id,resourceId:upload.id,uploadRequired:false,uploadUrl:null,method:null,headers:{},expiresAt:null,retentionExpiresAt:new Date(upload.expiresAt).toISOString(),resource:temporaryDto(upload)};
+   if(!upload.remoteUploadId){
+    try{
+     upload.remoteUploadId=await direct.begin(upload.id,upload.mimeType,upload.id);
+     await this.uploads.save(upload);
+    }catch(error){throw new DomainError(503,'UPLOAD_INITIALIZATION_UNAVAILABLE',false,{cause:error});}
+    await this.authorize(client,scope,input.workspaceId);
+    if(upload.bindingId)await requireActiveRecorderBinding(client,scope.userId,upload.bindingId);
+    this.active(upload);
+   }
+   const seconds=Math.max(1,Math.min(3600,Math.floor((upload.expiresAt-Date.now())/1000)));
+   const signed=await direct.sign(upload.id,upload.remoteUploadId,upload.mimeType,upload.sizeBytes,seconds);
+   return {uploadId:upload.id,resourceId:upload.id,uploadRequired:true,uploadUrl:signed.url,method:'PUT' as const,headers:signed.headers,
+    expiresAt:new Date(Date.now()+seconds*1000).toISOString(),retentionExpiresAt:new Date(upload.expiresAt).toISOString()};
+  });
+ }
+ async recover(scope:Scope,id:string){
+  if(!uuid(id))throw new DomainError(400,'UPLOAD_ID_INVALID');
+  return withUploadLock(this.pool,id,async client=>{
+   await this.authorize(client,scope);
+   const resource=(await client.query("SELECT r.* FROM storage_upload_claims r WHERE r.resource_id=$1 AND r.user_id=$2",[id,scope.userId])).rows[0];
+   if(resource)return {uploadId:id,resourceId:resource.resource_id,status:'claimed',expiresAt:null,receivedBytes:Number(resource.size_bytes),errorCode:null};
+   const upload=await this.owned(client,scope,id);
+   let receivedBytes=upload.object?.bytes??0;
+   if(upload.status==='initiated'&&upload.expiresAt>Date.now()&&upload.remoteUploadId){
+    try{
+     const object=upload.completionStartedAt?await findUploadedObject(this.storage,id):undefined;
+     if(object){
+      validateUploadedObject(upload,object);
+      receivedBytes=object.bytes;
+     }else{
+      const part=await this.direct().inspect(id,upload.remoteUploadId);
+      if(part.bytes!==upload.sizeBytes)throw new DomainError(400,'UPLOAD_SIZE_MISMATCH');
+      receivedBytes=part.bytes;
+     }
+    }catch(error){
+     if(upload.completionStartedAt||(error as {code?:string})?.code!=='UPLOAD_PART_MISSING')uploadCheckError(upload,error);
+    }
+    await this.authorize(client,scope);
+    if(upload.bindingId)await requireActiveRecorderBinding(client,scope.userId,upload.bindingId);
+   }
+   return {uploadId:id,resourceId:id,status:upload.expiresAt<=Date.now()?'expired':upload.status,expiresAt:new Date(upload.expiresAt).toISOString(),receivedBytes,errorCode:null};
+  });
+ }
+ async complete(scope:Scope,id:string,key:string,workspaceId?:string){
+  if(!key)throw new DomainError(400,'IDEMPOTENCY_KEY_REQUIRED');
+  const direct=this.direct();
+  if(!uuid(id))throw new DomainError(400,'UPLOAD_ID_INVALID');
+  return withUploadLock(this.pool,id,async client=>{
+   await this.authorize(client,scope,workspaceId);
+   const resource=(await client.query("SELECT r.* FROM storage_upload_claims r WHERE r.resource_id=$1 AND r.user_id=$2",[id,scope.userId])).rows[0];
+   if(resource){
+    if(resource.status!=='ready')throw new DomainError(409,'RESOURCE_NOT_READY');
+    return {uploadId:id,status:'completed' as const,resource:dto(resource)};
+   }
+   const upload=await this.owned(client,scope,id);this.active(upload);
+   if(upload.status==='completed')return {uploadId:id,status:'completed' as const,resource:temporaryDto(upload)};
+   if(!upload.remoteUploadId)throw new DomainError(409,'UPLOAD_PART_MISSING',false,{retryable:true});
+   let object:ObjectMetadata|undefined;
+   try{
+    // A previous Complete may have succeeded while its response was lost.
+    if(upload.completionStartedAt)object=await findUploadedObject(this.storage,id);
+    if(!object){
+     const part=await direct.inspect(id,upload.remoteUploadId);
+     if(part.bytes!==upload.sizeBytes)throw new DomainError(400,'UPLOAD_SIZE_MISMATCH');
+     upload.completionStartedAt=Date.now();await this.uploads.save(upload);
+     try{await direct.complete(id,upload.remoteUploadId,part.etag);}
+     catch(error){
+      object=await findUploadedObject(this.storage,id);
+      if(!object)throw error;
+     }
+     object??=await findUploadedObject(this.storage,id);
+    }
+    if(!object)throw new DomainError(503,'UPLOAD_CONFIRMATION_UNAVAILABLE');
+    validateUploadedObject(upload,object);
+    await this.authorize(client,scope,workspaceId);
+    if(upload.bindingId)await requireActiveRecorderBinding(client,scope.userId,upload.bindingId);
+    this.active(upload);
+    upload.object=object;upload.completedAt=Date.now();upload.status='completed';await this.uploads.save(upload);
+   }catch(error){
+    uploadCheckError(upload,error);
+   }
+   return {uploadId:id,status:'completed' as const,resource:temporaryDto(upload)};
+  });
+ }
+ async cancel(scope:Scope,id:string,key:string){
+  if(!key)throw new DomainError(400,'IDEMPOTENCY_KEY_REQUIRED');
+  if(!uuid(id))throw new DomainError(400,'UPLOAD_ID_INVALID');
+  return withUploadLock(this.pool,id,async client=>{
+   await this.authorize(client,scope);
+   if((await client.query('SELECT 1 FROM storage_upload_claims WHERE resource_id=$1 AND user_id=$2',[id,scope.userId])).rowCount)throw new DomainError(409,'UPLOAD_ALREADY_CLAIMED');
+   const upload=await this.owned(client,scope,id,false);
+   upload.status='cancelled';await this.uploads.save(upload);
+   return {uploadId:id,status:'cancel_pending' as const};
+  });
+ }
+ async playbacks(scope:Scope,ids:string[],workspaceId?:string,view?:'thumbnail',budget?:TransactionBudget){
+  return this.readPlaybacks(scope,ids,workspaceId,view,false,budget);
+ }
+ private async readPlaybacks(scope:Scope,ids:string[],workspaceId:string|undefined,view:'thumbnail'|undefined,claimedOnly:boolean,budget?:TransactionBudget){
   const unique=[...new Set(ids)];
   if(unique.some(id=>!uuid(id))||unique.length>1000)throw new DomainError(400,'RESOURCE_IDS_INVALID');
   if(!unique.length)return [];
-  const rows=await transaction(this.pool,async tx=>{
-   await assertScope(tx,scope);
-   return (await tx.query<{resource_id:string;mime_type:string;file_name:string}>(`SELECT r.resource_id,r.mime_type,r.file_name FROM resources r
-    JOIN workspaces w ON w.id=r.workspace_id AND w.user_id=r.user_id AND w.state='ready'
-    WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready' AND ($3::uuid IS NULL OR r.workspace_id=$3)`,[unique,scope.userId,workspaceId??null])).rows;
-  });
+  const direct=this.config.storageDriver==='aliyun-oss' && this.config.storageAliyunOss && this.storage.signUrl;
+  const signUrl=direct ? this.storage.signUrl!.bind(this.storage) : undefined, bucket=direct ? this.config.storageAliyunOss!.bucket : null;
+  const {rows,permanent}=await transaction(this.pool,async tx=>{
+   if(claimedOnly){
+    // Only permanent resources of an active owner are eligible for background jobs.
+    const account=await tx.query("SELECT 1 FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL",[scope.userId]);
+    if(!account.rowCount)throw new DomainError(403,'RESOURCE_OWNER_UNAVAILABLE');
+   }else await this.authorize(tx,scope,workspaceId);
+   const rows=(await tx.query<{resource_id:string;mime_type:string;file_name:string;size_bytes:string|number;object_key:string;object_version:string;default_asset_file_id:string|null}>(`SELECT r.resource_id,r.mime_type,r.file_name,r.size_bytes,r.object_key,r.object_version,r.default_asset_file_id FROM resources r
+    WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready'
+      AND (r.storage_driver='postgres' OR (r.storage_driver='aliyun-oss' AND r.storage_bucket=$3))
+      AND r.meta->>'purpose' IS DISTINCT FROM 'voiceprint'`,[unique,scope.userId,bucket])).rows;
+   // A deleting/deleted resource must never become readable through an old Redis receipt.
+   const permanent=claimedOnly?unique:(await tx.query<{resource_id:string}>('SELECT resource_id FROM storage_upload_claims WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
+   return {rows,permanent};
+  },budget);
+  budget?.signal.throwIfAborted();
+  if (!direct) {
+   // PG-backed default originals work even on an installation without OSS.
+   const defaults = new Set(rows.filter(row=>row.default_asset_file_id).map(row=>row.resource_id));
+   if (unique.some(id=>!defaults.has(id))) throw new DomainError(503,'DIRECT_READ_NOT_CONFIGURED');
+  }
+  const registered=new Set(permanent);
+  const reads=unique.filter(id=>!registered.has(id)).map(id=>this.uploads.get(id));
+  const uploads=await (budget?drainWork(reads):Promise.all(reads));
+  budget?.signal.throwIfAborted();
+  const pending=uploads
+   .filter((upload):upload is TemporaryUpload=>Boolean(upload&&upload.userId===scope.userId&&upload.status==='completed'&&upload.object&&upload.expiresAt>Date.now()
+    &&!isClientLogUpload(upload)&&upload.storageDriver==='aliyun-oss'&&upload.storageBucket===bucket));
+  // A scoped receipt can preview its temporary object only during the issuing binding.
+  // Permanent account-owned resources remain playable after the card is unbound.
+  const bindingIds=[...new Set(pending.flatMap(upload=>upload.bindingId?[upload.bindingId]:[]))];
+  const activeBindings=new Set<string>();
+  if(bindingIds.length){
+   const bindings=await transaction(this.pool,async tx=>{
+    await this.authorize(tx,scope,workspaceId);
+    return tx.query<{binding_id:string}>(`SELECT binding_id FROM recorder_bindings
+     WHERE user_id=$1 AND binding_id=ANY($2::uuid[]) AND unbound_at IS NULL`,[scope.userId,bindingIds]);
+   },budget);
+   for(const row of bindings.rows)activeBindings.add(row.binding_id);
+  }
+  for(const upload of pending.filter(item=>!item.bindingId || activeBindings.has(item.bindingId)))rows.push({resource_id:upload.id,mime_type:upload.mimeType,file_name:upload.fileName,size_bytes:upload.object!.bytes,object_key:upload.id,object_version:upload.object!.version,default_asset_file_id:null});
   const exp=Date.now()+15*60_000;
-  return rows.map(row=>({resourceId:row.resource_id,url:`${this.config.appPublicBaseUrl}/api/v1/media/resources/${row.resource_id}/object?playbackToken=${encodeURIComponent(this.cap(row.resource_id,exp))}`,mimeType:row.mime_type,fileName:row.file_name,expiresAt:new Date(exp).toISOString()}));
+  budget?.signal.throwIfAborted();
+  const signed=rows.map(async row=>{
+   const sizeBytes=Number(row.size_bytes);
+   // Outside OSS IMG's format and size limits, the client can still scale the signed original.
+   const thumbnail=view==='thumbnail' && sizeBytes<=20*1024*1024 && /^image\/(?:jpeg|png|bmp|gif|webp|tiff|heic|avif)$/iu.test(row.mime_type);
+   const url=row.default_asset_file_id ? defaultAssetFileUrl(this.config,row.resource_id,exp) : await signUrl!(row.object_key,900,{contentDisposition:`inline; filename="${row.file_name.replace(/[^A-Za-z0-9._-]/gu,'_')}"`,
+    contentEncoding:'identity',version:row.object_version,...(thumbnail && {thumbnail:true})});
+   return {resourceId:row.resource_id,url,mimeType:row.mime_type,fileName:row.file_name,sizeBytes,expiresAt:new Date(exp).toISOString()};
+  });
+  return budget?drainWork(signed):Promise.all(signed);
  }
  async playback(scope:Scope,id:string){
   if(!uuid(id))throw new DomainError(404,'RESOURCE_NOT_FOUND');
@@ -54,6 +277,28 @@ export class StorageService {
   if(!result)throw new DomainError(404,'RESOURCE_NOT_FOUND');
   return result;
  }
- async download(id:string,token:string,range?:string){if(!uuid(id)||!this.verifyCap(id,token))throw new DomainError(401,'PLAYBACK_TOKEN_INVALID');const r=await this.pool.query("SELECT * FROM resources WHERE resource_id=$1 AND status='ready'",[id]);if(!r.rows[0])throw new DomainError(404,'RESOURCE_NOT_FOUND');const x=r.rows[0],size=Number(x.size_bytes);let start=0,end=size-1;if(range){const m=/^bytes=(\d*)-(\d*)$/.exec(range);if(!m||(!m[1]&&!m[2]))throw Object.assign(new DomainError(416,'RANGE_INVALID'),{size});if(m[1])start=Number(m[1]);if(m[2])end=Number(m[2]);else if(m[1])end=size-1;if(!m[1]){const suffix=Number(m[2]);if(!suffix)throw Object.assign(new DomainError(416,'RANGE_INVALID'),{size});start=Math.max(0,size-suffix);end=size-1;}if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||start>=size||start>end){throw Object.assign(new DomainError(416,'RANGE_INVALID'),{size});}end=Math.min(end,size-1);}return {stream:await this.storage.read(x.object_key,{start,end},x.object_version),mime:x.mime_type,size,start,end,fileName:x.file_name};}
- async remove(scope:Scope,workspaceId:string,id:string,key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.config.appTokenSecret!,scope.userId,'media.delete',key,{workspaceId,id},async()=>{const r=await tx.query("SELECT * FROM resources WHERE resource_id=$1 AND user_id=$2 AND workspace_id=$3 FOR UPDATE",[id,scope.userId,workspaceId]);if(!r.rows[0])throw new DomainError(404,'RESOURCE_NOT_FOUND');if(['deleting','deleted'].includes(r.rows[0].status))return {resourceId:id,workspaceId,status:r.rows[0].status==='deleted'?'deleted':'delete_pending'};if((await tx.query('SELECT 1 FROM resource_refs WHERE resource_id=$1 LIMIT 1',[id])).rowCount)throw new DomainError(409,'RESOURCE_REFERENCED');await tx.query("UPDATE resources SET status='deleting' WHERE resource_id=$1",[id]);await storageJob(tx,scope.userId,workspaceId,'delete',id);return {resourceId:id,workspaceId,status:'delete_pending'};});});}
+ async playbackForTask(scope:Scope,id:string){
+  if(!uuid(id))throw new DomainError(404,'RESOURCE_NOT_FOUND');
+  const [result]=await this.playbacksForTask(scope,[id]);
+  if(!result)throw new DomainError(404,'RESOURCE_NOT_FOUND');
+  return result;
+ }
+ async playbacksForTask(scope:Scope,ids:string[]){
+  return this.readPlaybacks(scope,ids,undefined,undefined,true);
+ }
+ async remove(scope:Scope,workspaceId:string,id:string,key:string){return transaction(this.pool,async tx=>{await this.authorize(tx,scope,workspaceId);return idempotent(tx,this.config.appTokenSecret!,scope.userId,'media.delete',key,{workspaceId,id},async()=>{
+  const {rows:[resource]}=await tx.query("SELECT * FROM resources WHERE resource_id=$1 AND user_id=$2 FOR UPDATE",[id,scope.userId]);
+  if(!resource)throw new DomainError(404,'RESOURCE_NOT_FOUND');
+  if(resource.status==='deleting'){
+   const {rows:[task]}=await tx.query(`SELECT t.state,t.retryable FROM storage_jobs j JOIN tasks t ON t.id=j.task_id
+    WHERE j.resource_id=$1 AND j.operation='delete' AND t.user_id=$2`,[id,scope.userId]);
+   if(!task||['failed','cancelled','succeeded'].includes(task.state))
+    throw new DomainError(task?.state==='failed'&&task.retryable?503:409,'RESOURCE_DELETE_FAILED');
+   return {resourceId:id,workspaceId,status:'delete_pending'};
+  }
+  if(BigInt(resource.reference_count)>0n||(await tx.query('SELECT 1 FROM resource_refs WHERE resource_id=$1 LIMIT 1',[id])).rowCount)throw new DomainError(409,'RESOURCE_REFERENCED');
+  await tx.query("UPDATE resources SET status='deleting' WHERE resource_id=$1",[id]);
+  await storageJob(tx,scope.userId,workspaceId,'delete',id);
+  return {resourceId:id,workspaceId,status:'delete_pending'};
+ });});}
 }

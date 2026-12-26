@@ -1,6 +1,6 @@
 # 阿里云短信服务与命令行工具
 
-服务使用官方 `@alicloud/dysmsapi20170525@4.6.0` SDK，通过 HTTPS 调用中国站 `dysmsapi.aliyuncs.com`。通用发送和回执查询位于 `src/integrations/aliyun-sms.ts`；登录验证码适配器位于 `src/integrations/sms.ts`，`POST /api/v1/auth/sms-code` 在开发、测试和正式环境一律使用真实阿里云适配器。业务层不执行阿里云 CLI，也不依赖宿主用户级 Skill 或 `~/.aliyun/config.json`。
+阿里云通用发送和回执查询位于 `src/integrations/aliyun-sms.ts`，使用官方 `@alicloud/dysmsapi20170525@4.6.0` SDK。登录验证码渠道由 `src/integrations/sms.ts` 选择。正式环境使用阿里云，开发和测试环境配置 Auth 项目发送地址后，经统一 elon 渠道发送验证码。
 
 官方依据：[API 接入说明](https://help.aliyun.com/zh/sms/getting-started/use-sms-api)、[SendSms](https://help.aliyun.com/zh/sms/developer-reference/api-dysmsapi-2017-05-25-sendsms)、[QuerySendDetails](https://help.aliyun.com/zh/sms/developer-reference/api-dysmsapi-2017-05-25-querysenddetails)。
 
@@ -17,9 +17,21 @@ SMS_ALIYUN_CONNECT_TIMEOUT_MS=3000
 SMS_ALIYUN_READ_TIMEOUT_MS=3000
 ```
 
-API 启动必须提供 RAM 凭据、已审核签名和验证码模板，缺项立即失败。不存在短信模拟、禁用模式或验证码回显开关；验证码只发送到手机，不通过接口返回。
+使用阿里云时，API 启动需要 RAM 凭据、已审核签名和验证码模板。验证码通过所选渠道投递，接口响应只返回票据。
 
-Compose 只向 API 注入短信参数；Admin/Scheduler/Migrate 不新增短信凭据要求。登录验证码由服务端随机生成，使用配置的单一变量名写入模板；模板若包含其他变量，应使用通用工具显式提供，不能直接用于当前登录适配器。
+Compose 只向 API 注入短信参数；Admin/Scheduler/Migrate 不新增短信凭据要求。登录验证码默认由服务端随机生成，使用配置的单一变量名写入模板；模板若包含其他变量，应使用通用工具显式提供，不能直接用于当前登录适配器。
+
+### 飞书测试验证码
+
+同事可从 `test` 拉取代码，沿用本机依赖，在私密 `.env` 配置团队提供的 Auth 项目发送地址 ，再启动 API。已有本机 Compose 依赖时，可运行 `docker compose --env-file .env up -d --no-deps --build api-server`。之后通过 App 调试包或本机 API 申请验证码，从飞书群取码。
+
+在 `APP_ENV=development` 或 `APP_ENV=test` 的 API 私密环境配置中填写 `HUAHUO_MESSAGE_URL`。Compose 从 `.env` 读取，本机直接运行从所选的 `.env.host` 读取。填写 Auth 的 `huahuo-server` 项目、`elon` 渠道发送地址。机器人签名由 Auth 处理，Server 不再持有机器人地址和签名密钥。开发和测试环境固定使用 mock 票据。发送地址缺失时，申请验证码返回 SMS_PROVIDER_FAILED。只有正式环境使用阿里云短信。
+
+`APP_ENV=test` 的 API 为所有合法手机号生成固定验证码 `888888`，继续通过 Auth 投递至飞书。无需新增配置。仅限隔离的内部测试环境，知道手机号和固定码的人可以登录对应的测试账号。登录必须持有该手机号已投递、未过期且未使用的票据。升级前的票据仍按签发时的验证码验证。开发和生产环境继续生成随机码。
+
+飞书群收到环境、脱敏手机号、六位验证码和有效期。所有符合现有手机号格式的号码均可用于测试。飞书票据只能在启用飞书的 API 实例登录或重放，正式环境仅接受真实短信票据。测试环境使用独立于正式环境的身份库和 JWT 密钥。
+
+通知传输由 `src/integrations/auth-messages.ts` 的 `AuthMessages` 统一提交 `{text}`，携带验证码请求 ID 作为 `Idempotency-Key`，验证 Auth 的 `deliveryId`。超时或投递不明不自动重发，避免同一验证码重复发送。API 私密配置从旧两个飞书变量迁移到 `HUAHUO_MESSAGE_URL`；旧变量已停止读取。
 
 ## 登录验证码
 
@@ -31,7 +43,7 @@ X-Idempotency-Key: <本次请求的稳定唯一键>
 {"phone":"<接收手机号>","purpose":"sign_in"}
 ```
 
-成功响应仍为既有 envelope，包含 `smsRequestId`、`cooldownSeconds:60`、`providerMode:live`；真实模式不返回 `testCode`。后续 `/api/v1/auth/login` 使用该票据、手机收到的验证码、`clientType:app` 和稳定 `clientId`。
+成功响应包含 `smsRequestId`、`cooldownSeconds` 和 `providerMode`。阿里云为 `live`，飞书为 `mock`。后续 `/api/v1/auth/login` 使用该票据、收到的验证码、`clientType:app` 和稳定 `clientId`。
 
 沿用真实 PostgreSQL 的每手机号 60 秒冷却、每天 10 次、每 IP 每小时 20 次和请求键幂等，不另开绕过限流的公开发短信接口。手机号存储与验证码哈希规则不变。
 

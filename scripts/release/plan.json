@@ -1,121 +1,35 @@
 {
   "version": 1,
-  "id": "20261117-sms-live-only",
-  "baseRevision": "b729842c687251e7bb5620d8ac506a50f7412353",
+  "id": "20261226-retire-suggestions-schedules",
+  "baseRevision": "254bbb1a4b1831a4a0c204ce4b6a173251d60998",
   "services": [
-    "api-server",
-    "admin",
     "worker",
-    "scheduler"
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261117-sms-live-only/verify-db.sql",
+    "migrations": [
+      "0092_clear_retired_schedule_seed.sql",
+      "0093_retire_content_asset_tag_suggestions.sql",
+      "0094_retire_task_schedule_windows.sql",
+      "0095_retire_task_schedules.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261226-retire-suggestions-schedules/verify-db.sql",
+    "preflightSql": "scripts/release/changes/20261226-retire-suggestions-schedules/preflight-db.sql",
+    "preflightThrough": "0092_clear_retired_schedule_seed.sql",
+    "compatibilityEvidence": {
+      "retiredCallers": "cd8af9be retired asset tag suggestions and f6c8b417 retired schedule polling. The only subsequent SQL reference to the window table is scoped to the historical 0052 maintenance upgrade."
+    },
     "dataChange": {
-      "mode": "none",
-      "reason": "No SQL or data changes. All environments use Aliyun SMS. Existing provider_mode remains for history; simulated receipts and OTPs are rejected without rewriting historical rows."
+      "mode": "inline",
+      "reason": "Remove the single known inactive schedule seed after checking windows, configuration and outstanding work. Each DROP locks and verifies its target is empty."
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "SMS_PROVIDER",
-        "operation": "remove",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler",
-          "migrate"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "SHOW_TEST_OTP",
-        "operation": "remove",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler",
-          "migrate"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "SMS_ALIYUN_SIGN_NAME",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "SMS_ALIYUN_TEMPLATE_CODE",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "SMS_ALIYUN_REGION_ID",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "SMS_ALIYUN_CODE_PARAM",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "SMS_ALIYUN_CONNECT_TIMEOUT_MS",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "SMS_ALIYUN_READ_TIMEOUT_MS",
-        "operation": "change",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      "compose.yaml",
-      ".env.example",
-      ".env.compose.local.example",
-      ".env.compose.cloud.example",
-      ".env.host.example",
-      "specs/backend-plan/examples/.env.compose.local.example",
-      "specs/backend-plan/examples/.env.compose.cloud.example",
-      "src/config/config.ts",
-      "src/config/sms.ts",
-      "src/integrations/sms.ts",
-      "src/modules/identity/service.ts",
-      "src/modules/identity/schemas.ts",
-      "src/tools/sms.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261117-sms-live-only/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -127,6 +41,12 @@
     "api": true,
     "tasks": true,
     "configuration": true
+  },
+  "rollout": {
+    "mode": "automatic",
+    "impact": "已退役的自动标签建议和旧定时计划退出最终表结构。迁移按四个数据库角色验收。",
+    "steps": "按编号执行迁移并核对三张表均已移除。按现有流程滚动四个角色并检查健康。",
+    "recovery": "如果预检失败，调查新记录和任务。只从账本的下一版本恢复。需要恢复历史功能时先用相应备份和新的迁移恢复旧结构。"
   },
   "smoke": "health"
 }

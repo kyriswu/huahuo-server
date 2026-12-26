@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import type { EnabledDocumentParserMachineConfig } from '../../config/document-parser-machine.js';
 import type { GpuAllocationCheckpoint } from '../../integrations/gpu-spot/types.js';
@@ -34,9 +34,21 @@ local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local function result(code, data) return cjson.encode({code=code, data=data}) end
 local function notify() redis.call('PUBLISH', string.sub(meta, 1, -6) .. 'events', 'changed') end
+local function settleAbsent()
+  local previous = redis.call('GET', receipt)
+  if previous then
+    local completed = cjson.decode(previous)
+    if completed.fingerprint ~= fingerprint then return result('CONFLICT') end
+    if completed.stage ~= 'cancelled' then return result('OK') end
+  end
+  -- Fence a delayed admission even when this request never reached Redis.
+  redis.call('SET', receipt, cjson.encode({fingerprint=fingerprint, stage='settled'}), 'PX', receiptTtl)
+  return result('OK')
+end
 local exists = redis.call('EXISTS', meta) == 1
 if not exists then
   if redis.call('HLEN', jobs) > 0 or redis.call('ZCARD', waiting) > 0 or redis.call('ZCARD', active) > 0 then return result('STATE_MISSING') end
+  if op == 'resolve' then return settleAbsent() end
   if op ~= 'register' and op ~= 'recover-admission' then return result('UNMANAGED') end
   redis.call('HSET', meta, 'signature', signature, 'phase', 'ready', 'lastActivity', now, 'sequence', 0)
 elseif op == 'unlock' then
@@ -90,6 +102,14 @@ elseif op == 'status' then
     economicallyStopped=redis.call('HGET', meta, 'economicallyStopped') == '1',
     eciTarget=redis.call('HGET', meta, 'eciTarget') and cjson.decode(redis.call('HGET', meta, 'eciTarget')) or nil,
     lastActivityMs=tonumber(redis.call('HGET', meta, 'lastActivity')), redisTimeMs=now, reason=redis.call('HGET', meta, 'reason') or nil})
+elseif op == 'tracked' then
+  for index = 7, #KEYS do
+    local key = KEYS[index]
+    if redis.call('HEXISTS', jobs, string.sub(key, -64)) == 0 and redis.call('EXISTS', key) == 0 then
+      return result('UNTRACKED')
+    end
+  end
+  return result('OK')
 elseif op == 'register' or op == 'recover-admission' then
   touch()
   local previous = redis.call('GET', receipt)
@@ -114,7 +134,7 @@ elseif op == 'register' or op == 'recover-admission' then
     end
     return result('DUPLICATE', job.stage)
   end
-  if uncertain > 0 or phase == 'blocked' then return result('UNCERTAIN') end
+  if phase == 'blocked' then return result('UNCERTAIN') end
   if redis.call('ZCARD', waiting) >= maxPending then return result('QUEUE_FULL') end
   job = {owner=owner, fingerprint=fingerprint, stage='queued', expires=now+lease}
   redis.call('HSET', jobs, id, cjson.encode(job))
@@ -124,7 +144,8 @@ elseif op == 'register' or op == 'recover-admission' then
 elseif op == 'claim' then
   local job = jobFor(id)
   if not job or job.owner ~= owner or job.stage ~= 'queued' then return result('LEASE_LOST') end
-  if uncertain > 0 or phase == 'blocked' then return result('UNCERTAIN') end
+  if phase == 'blocked' then return result('UNCERTAIN') end
+  -- Unknown work stays in the active set and uses exactly one slot.
   if (phase ~= 'ready' and phase ~= 'starting' and phase ~= 'unknown-start') or redis.call('ZCARD', active) >= capacity
     or redis.call('ZRANGE', waiting, 0, 0)[1] ~= id then return result('WAIT') end
   job.stage = 'active'; job.expires = now+lease
@@ -146,10 +167,10 @@ elseif op == 'renew' then
   return result('OK')
 elseif op == 'finish' or op == 'resolve' then
   local job = jobFor(id)
-  if not job or job.fingerprint ~= fingerprint then return result('LEASE_LOST') end
   if op == 'resolve' then
-    if job.stage ~= 'unknown' and job.stage ~= 'active' and job.stage ~= 'external' and job.stage ~= 'admitting' and job.stage ~= 'queued' then return result('NOT_UNCERTAIN') end
-  elseif job.owner ~= owner then return result('LEASE_LOST') end
+    if not job then return settleAbsent() end
+    if job.fingerprint ~= fingerprint then return result('CONFLICT') end
+  elseif not job or job.fingerprint ~= fingerprint or job.owner ~= owner then return result('LEASE_LOST') end
   if value == 'external' or value == 'admitting' then
     if value == 'external' and job.stage ~= 'active' then return result('STATE_INCONSISTENT') end
     if job.stage ~= 'queued' then job.stage=value end
@@ -202,7 +223,7 @@ export class ParserMachineRedis {
   readonly keyPrefix: string;
   readonly eventsChannel: string;
   private readonly signature: string;
-  constructor(private readonly redis: Pick<Redis, 'eval'>, private readonly config: EnabledDocumentParserMachineConfig, prefix: string) {
+  constructor(private readonly redis: Pick<Redis, 'eval'>, private readonly config: EnabledDocumentParserMachineConfig, private readonly prefix: string) {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(prefix)) throw new ParserMachineError('DOCUMENT_PARSER_PREFIX_INVALID');
     if(config.coordinationId&&!/^[a-f0-9-]{36}$/.test(config.coordinationId))throw new ParserMachineError('DOCUMENT_PARSER_PREFIX_INVALID');
     this.keyPrefix = config.coordinationId ? `${prefix}:processing-node:{${config.coordinationId}}` : `${prefix}:document-parser:{single}`;
@@ -214,11 +235,14 @@ export class ParserMachineRedis {
       ...(config.mode === 'ecs' && config.eciFallback ? { eciFallback: config.eciFallback } : {}),
     })).digest('hex');
   }
-  private async run(op: string, input: Partial<{ id: string; owner: string; fingerprint: string; token: string; value: string }> = {}): Promise<Reply> {
+  private async run(op: string, input: Partial<{ id: string; owner: string; fingerprint: string; token: string; value: string }> = {},
+    trackedIds: readonly string[] = []): Promise<Reply> {
     const id = input.id ?? '_';
     let raw: unknown;
     try {
-      raw = await this.redis.eval(script, 6, ...['state', 'jobs', 'waiting', 'active', 'control', `receipt:${id}`].map(k => `${this.keyPrefix}:${k}`),
+      const keys=['state','jobs','waiting','active','control',`receipt:${id}`,...trackedIds.map(requestId=>`receipt:${requestId}`)]
+        .map(key=>`${this.keyPrefix}:${key}`);
+      raw = await this.redis.eval(script, keys.length, ...keys,
         op, this.signature, id, input.owner ?? '', input.fingerprint ?? '', this.config.leaseMs, this.config.idleMs,
         this.config.concurrency, this.config.maxPending, this.config.receiptTtlMs, input.token ?? '', input.value ?? '');
     } catch { throw new ParserMachineError('DOCUMENT_PARSER_REDIS_UNAVAILABLE'); }
@@ -238,8 +262,49 @@ export class ParserMachineRedis {
     throw new ParserMachineError(`DOCUMENT_PARSER_${r.code}`);
   }
   async requestOutcome(id:string):Promise<string|undefined>{const r=await this.run('outcome',{id});return typeof r.data==='string'?r.data:undefined;}
+  async tracksRequests(ids:readonly string[]):Promise<boolean>{
+    return ids.length===0 || (await this.run('tracked',{},ids)).code==='OK';
+  }
   async configureLocked(token:string,previousMode:'ecs'|'always-on'):Promise<void>{
     const r=await this.run('configure-locked',{token,value:previousMode});if(r.code!=='OK')throw new ParserMachineError(`DOCUMENT_PARSER_${r.code}`);
+  }
+  /** Reconcile a deployment-managed ACK capacity change after its assignments have drained. */
+  async reconfigureIdleCapacity(): Promise<void> {
+    if (this.config.mode !== 'always-on' || !this.config.coordinationId)
+      throw new ParserMachineError('DOCUMENT_PARSER_CONFIG_MISMATCH');
+    try {
+      await this.status();
+      return;
+    } catch (error) {
+      if (!(error instanceof ParserMachineError) || error.code !== 'DOCUMENT_PARSER_CONFIG_MISMATCH') throw error;
+    }
+
+    // Only a previous, valid capacity with identical routing and coordination
+    // settings can match the persisted signature.
+    for (let concurrency = 1; concurrency <= 16; concurrency++) {
+      if (concurrency === this.config.concurrency) continue;
+      const previous = new ParserMachineRedis(this.redis, { ...this.config, concurrency }, this.prefix);
+      let state: MachineState | undefined;
+      try {
+        state = await previous.status();
+      } catch (error) {
+        if (error instanceof ParserMachineError && error.code === 'DOCUMENT_PARSER_CONFIG_MISMATCH') continue;
+        throw error;
+      }
+      if (!state) return;
+      if (state.phase !== 'ready' || state.active || state.queued || state.uncertain || state.eciTarget)
+        throw new ParserMachineError('DOCUMENT_PARSER_BUSY');
+
+      const token = randomUUID();
+      if (!await previous.lock(token, 'configure')) throw new ParserMachineError('DOCUMENT_PARSER_BUSY');
+      try {
+        await this.configureLocked(token, 'always-on');
+      } finally {
+        await previous.unlock(token);
+      }
+      return;
+    }
+    throw new ParserMachineError('DOCUMENT_PARSER_CONFIG_MISMATCH');
   }
   async claim(id: string, owner: string): Promise<boolean> {
     const r = await this.run('claim', { id, owner });

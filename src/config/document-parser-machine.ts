@@ -1,5 +1,7 @@
+import { COMPUTE_READINESS_POLL_MS } from '../lib/compute-readiness.js';
 import { isIP } from 'node:net';
 import type { DocumentParserEciConfig } from './document-parser-eci.js';
+import { documentAckOrigin } from './document-ack.js';
 
 interface ParserConfigBase {
   /** Deployment permission for cloud power operations, independent of private API access. */
@@ -48,6 +50,7 @@ export interface ParserMachineOptions {
   leaseMs?: number;
   receiptTtlMs?: number;
   coordinationId?: string;
+  ackService?: boolean;
 }
 
 /** Pure validation of typed DB configuration. Credentials are supplied by the owning process. */
@@ -67,7 +70,8 @@ export function createDocumentParserConfig(input: ParserMachineOptions): Enabled
     const url = new URL(baseUrl);
     if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) fail('BASE_URL');
     if (mode === 'ecs' && (url.hostname !== privateIp || url.pathname !== '/')) fail('BASE_URL');
-    if (mode === 'always-on' && url.protocol === 'http:' && !(isIP(url.hostname) === 4 && /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.)/.test(url.hostname))) fail('BASE_URL');
+    if (input.ackService) documentAckOrigin(baseUrl);
+    else if (mode === 'always-on' && url.protocol === 'http:' && !(isIP(url.hostname) === 4 && /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.)/.test(url.hostname))) fail('BASE_URL');
   } catch { fail('BASE_URL'); }
   const healthPath = input.healthPath?.trim() ?? (mode === 'ecs' ? '/health' : '');
   if ((healthPath || mode === 'ecs') && (!/^\/[a-zA-Z0-9/_-]{0,127}$/.test(healthPath) || healthPath.startsWith('//'))) fail('HEALTH_PATH');
@@ -81,7 +85,7 @@ export function createDocumentParserConfig(input: ParserMachineOptions): Enabled
     idleMs: integer('idleMs', 60000, 1000, 3600000),
     startupTimeoutMs: integer('startupTimeoutMs', 600000, 10000, 3600000),
     queueTimeoutMs: integer('queueTimeoutMs', 3600000, 10000, 86400000),
-    leaseMs, pollMs: Math.min(1000, Math.floor(leaseMs / 6)),
+    leaseMs, pollMs: Math.min(COMPUTE_READINESS_POLL_MS, Math.floor(leaseMs / 6)),
     receiptTtlMs: integer('receiptTtlMs', 86400000, 60000, 604800000),
   };
   if (mode === 'always-on') return {...common, mode};

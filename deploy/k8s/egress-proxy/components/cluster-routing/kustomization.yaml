@@ -1,0 +1,35 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: DaemonSet
+      name: egress-proxy
+    patch: |-
+      - op: add
+        path: /spec/template/spec/nodeSelector/egress-proxy
+        value: enabled
+      - op: replace
+        path: /spec/template/spec/containers/0/readinessProbe
+        value:
+          exec:
+            command:
+              - /bin/sh
+              - -ec
+              - |
+                response=$(printf 'GET / HTTP/1.0\r\n\r\n' | timeout 2 nc -w 1 "$NODE_IP" 3128 | head -n 1)
+                case "$response" in
+                  HTTP/1.[01]\ 403\ *) exit 0 ;;
+                  *) exit 1 ;;
+                esac
+          initialDelaySeconds: 2
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+          successThreshold: 1
+  - target:
+      kind: Service
+      name: egress-proxy
+    patch: |-
+      - op: replace
+        path: /spec/internalTrafficPolicy
+        value: Cluster

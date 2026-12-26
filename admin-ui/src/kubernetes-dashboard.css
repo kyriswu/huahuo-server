@@ -1,0 +1,26 @@
+.kubernetes-page { display: grid; gap: var(--space-3); min-width: 0; }
+.kubernetes-live-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: 13px; }
+.kubernetes-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+.kubernetes-metric { display: grid; gap: var(--space-1); text-align: left; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); color: var(--text); cursor: pointer; }
+.kubernetes-metric:hover { border-color: var(--primary); }
+.kubernetes-metric > span, .kubernetes-metric > small { color: var(--text-secondary); font-size: 13px; }
+.kubernetes-metric > strong { font-size: 25px; line-height: 1.3; font-weight: 650; font-variant-numeric: tabular-nums; }
+.kubernetes-metric[data-tone="warning"] > small { color: var(--warning-ink); }
+.kubernetes-cell { display: grid; justify-items: start; gap: 4px; overflow-wrap: anywhere; }
+.kubernetes-cell small { color: var(--text-secondary); font-size: 12px; }
+.kubernetes-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.kubernetes-filters .ant-input-search { width: 280px; max-width: 100%; }
+.kubernetes-filters .ant-select { min-width: 132px; }
+.kubernetes-log-output { min-height: 260px; max-height: 68vh; overflow: auto; padding: var(--space-3); border-radius: var(--radius-control); border: 1px solid var(--border); background: var(--canvas); color: var(--text); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .kubernetes-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .kubernetes-filters .ant-input-search { width: 100%; } .kubernetes-metric { padding: var(--space-2); } }
+
+.kubernetes-terminal-surface {
+  height: min(65vh, 620px);
+  min-height: 320px;
+  min-width: 0;
+  padding: 12px;
+  background: #111827;
+  border-radius: 8px;
+  overflow: hidden;
+}

@@ -1,12 +1,19 @@
-import { beforeAll,afterAll,it,expect } from 'vitest';
+import { createTestTaskEngine } from '../support/task-engine.js';
+import { beforeAll,beforeEach,afterEach,afterAll,it,expect,vi } from 'vitest';
+import type {FastifyBaseLogger} from 'fastify';
+import {withTraceId,currentTraceId} from '../../src/lib/trace.js';
+import {enqueueIntent,funAsrTaskKind,funAsrTaskReference} from '../../src/modules/tasks/model.js';
+import {transaction} from '../../src/modules/identity/store.js';
 import { randomUUID } from 'node:crypto';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
-import { migrate } from '../../src/db/migrate.js';
+import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
-import { QueuePublisher,TaskWorkers } from '../../src/modules/tasks/queue.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
+import { finalizeBusinessFailureTx } from '../../src/modules/tasks/business-finalization.js';
+import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
+import { createTaskWorkers } from '../../src/apps/worker.js';
 import { hash } from '../../src/modules/tasks/model.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { buildAdminServer } from '../../src/apps/admin.js';
@@ -14,24 +21,45 @@ import { AdminService } from '../../src/modules/admin/service.js';
 import type { Scope } from '../../src/modules/identity/store.js';
 import { fixtureAccessToken, insertFixtureUser, insertFixtureSession, testJwtEnv } from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
-const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL!;
-if(!migrationUrl||!/^huahuo_test_/.test(new URL(migrationUrl).pathname.slice(1)))throw new Error('TEST_DB_REQUIRED');
-const env={...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'test-'.repeat(12),ADMIN_SESSION_SECRET:'admin-'.repeat(12),APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001',REDIS_KEY_PREFIX:'p03-'+randomUUID(),ENABLE_DEMO_TASKS:'true'};
-const cfg=(role:'api-server'|'worker'|'scheduler'|'admin')=>loadConfig(role,{...env,DATABASE_URL:process.env[`TEST_DATABASE_${role==='api-server'?'API':role.toUpperCase()}_URL`]});
-const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl})),apiPool=poolFor(cfg('api-server')),workerPool=poolFor(cfg('worker')),schedulerPool=poolFor(cfg('scheduler'));
-const service=new TaskService(apiPool,cfg('api-server').appTokenSecret!),engine=new TaskEngine(workerPool,2000);
-const publisher=new QueuePublisher(cfg('scheduler'));const scheduler=new TaskScheduler(schedulerPool,publisher,randomUUID(),1);
+const databases=isolatedDatabaseFixture('tasks');
+let database:ReturnType<typeof databases.open>;
+const env={...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'test-'.repeat(12),ADMIN_SESSION_SECRET:'admin-'.repeat(12),APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001',REDIS_KEY_PREFIX:'',ENABLE_DEMO_TASKS:'true'};
+const cfg=(role:'api-server'|'worker'|'scheduler'|'admin')=>loadConfig(role,{...env,DATABASE_URL:database.url(({'api-server':'API',worker:'WORKER',scheduler:'SCHEDULER',admin:'ADMIN'} as const)[role])});
+let root:ReturnType<typeof poolFor>,apiPool:ReturnType<typeof poolFor>,workerPool:ReturnType<typeof poolFor>,schedulerPool:ReturnType<typeof poolFor>;
+let service:TaskService,engine:ReturnType<typeof createTestTaskEngine>,publisher:QueuePublisher,scheduler:ReturnType<typeof createTaskScheduler>;
 let a:Scope,b:Scope,wa:string,wb:string;
 async function user(){const userId=randomUUID(),sessionId=randomUUID(),wid=randomUUID();
  await insertFixtureUser(root,userId);
  await insertFixtureSession(root,userId,sessionId);
  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'fixture',true,$3)",[wid,userId,randomUUID()]);return {scope:{userId,sessionId,traceId:randomUUID()},wid};
 }
-const create=async(text='private input')=>(await service.create(a,{workspaceId:wa,text},randomUUID())).task.taskId;
-async function expire(id:string){await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[id]);}
+const create=async(text='private input')=>{
+ const id=(await service.create({...a,traceId:currentTraceId()??a.traceId},{workspaceId:wa,text},randomUUID())).task.taskId;
+ await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[id]);
+ await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE task_id=$1",[id]);
+ return id;
+};
+async function expire(id:string){await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '10 seconds' WHERE id=$1",[id]);}
 async function until(fn:()=>Promise<boolean>){for(let n=0;n<100;n++){if(await fn())return;await new Promise(r=>setTimeout(r,50));}throw new Error('TASK_TIMEOUT');}
-beforeAll(async()=>{await migrate(loadConfig('migrate',{DATABASE_URL:migrationUrl}));const u=await user(),v=await user();a=u.scope;wa=u.wid;b=v.scope;wb=v.wid;},20000);
-afterAll(async()=>{await publisher.close();await Promise.all([apiPool.end(),workerPool.end(),schedulerPool.end(),root.end()]);});
+beforeAll(()=>databases.prepare(),30_000);
+beforeEach(async()=>{
+ database=databases.open();
+ env.REDIS_KEY_PREFIX='p03-'+randomUUID();
+ root=poolFor(loadConfig('migrate',{DATABASE_URL:database.url('MIGRATION')}));
+ apiPool=poolFor(cfg('api-server'));workerPool=poolFor(cfg('worker'));schedulerPool=poolFor(cfg('scheduler'));
+ service=new TaskService(apiPool,cfg('api-server').appTokenSecret!);engine=createTestTaskEngine(workerPool,15000);
+ publisher=new QueuePublisher(cfg('scheduler'));scheduler=createTaskScheduler(schedulerPool,publisher,randomUUID(),1);
+ const u=await user(),v=await user();a=u.scope;wa=u.wid;b=v.scope;wb=v.wid;
+ await publisher.queues.get('maintenance')!.waitUntilReady();
+},15_000);
+afterEach(async()=>{
+ try{await publisher?.close();}
+ finally{
+  try{await Promise.all([apiPool?.end(),workerPool?.end(),schedulerPool?.end(),root?.end()]);}
+  finally{database?.close();}
+ }
+},20_000);
+afterAll(()=>databases.close(),15_000);
 it('atomic acceptance, concurrent idempotency replay/conflict and scope boundaries',async()=>{
  const key=randomUUID(),input={workspaceId:wa,text:'hello'};
  const [x,y]=await Promise.all([service.create(a,input,key),service.create(a,input,key)]);expect(x.task.taskId).toBe(y.task.taskId);
@@ -46,7 +74,7 @@ it('atomic acceptance, concurrent idempotency replay/conflict and scope boundari
 it('expired task keys cannot repeat mutations, and revoked sessions cannot replay cached responses',async()=>{
  const u=await user(),key=randomUUID(),input={workspaceId:u.wid,text:'private task'};
  const first=await service.create(u.scope,input,key);
- await root.query("UPDATE api_idempotency SET expires_at=now()-interval '1 second' WHERE scope=$1 AND operation='demo.create' AND key=$2",[`${u.scope.userId}:${u.wid}`,key]);
+ await root.query("UPDATE api_idempotency SET expires_at=now()-interval '10 seconds' WHERE scope=$1 AND operation='demo.create' AND key=$2",[`${u.scope.userId}:${u.wid}`,key]);
  await expect(service.create(u.scope,input,key)).rejects.toMatchObject({statusCode:409,code:'IDEMPOTENCY_KEY_EXPIRED'});
  expect((await root.query('SELECT count(*)::int n FROM tasks WHERE user_id=$1',[u.scope.userId])).rows[0].n).toBe(1);
  const cancelKey=randomUUID();await service.mutate(u.scope,first.task.taskId,'cancel',cancelKey,{});
@@ -70,7 +98,7 @@ it('Admin retries use the shared encrypted store with separate caller scope and 
 });
 it('excludes a task whose workspace belongs to a different user without relying on a composite FK',async()=>{
  const id=randomUUID();
- await root.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state) VALUES($1,$2,$3,'demo.digest','content','queued')",[id,a.userId,wb]);
+ await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'demo.digest','indexing','queued')",[id,a.userId,wb]);
  try{
   expect((await service.running(a)).items.some(task=>task.taskId===id)).toBe(false);
   await expect(service.detail(a,id)).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
@@ -85,11 +113,24 @@ it('duplicate delivery and concurrent workers create exactly one PG result; even
 });
 it('expired worker lease is recovered; stale attempt cannot overwrite new result',async()=>{
  const id=await create(),old=(await engine.claim(id,randomUUID()))!;expect(old).not.toBeNull();await expire(id);await scheduler.recover();
- const recovered=(await root.query('SELECT state,attempt_no,max_attempts,external_state,available_at<=now() AS available,lease_until FROM tasks WHERE id=$1',[id])).rows[0];
- expect(recovered).toMatchObject({state:'queued',attempt_no:1,max_attempts:3,external_state:'none',available:true,lease_until:null});
- const next=await engine.claim(id,randomUUID());expect(next).not.toBeNull();if(!next)throw new Error('RECOVERED_TASK_NOT_CLAIMABLE');
+ const recovered=(await root.query('SELECT state,attempt_no,max_attempts,external_state,lease_until FROM tasks WHERE id=$1',[id])).rows[0];
+ expect(recovered).toMatchObject({state:'queued',attempt_no:1,max_attempts:3,external_state:'none',lease_until:null});
+ const next=await vi.waitFor(async()=>{
+  const claimed=await engine.claim(id,randomUUID());
+  expect(claimed).not.toBeNull();
+  return claimed!;
+ },{timeout:5000,interval:50});
  expect(next.attempt).toBe(2);expect(await engine.finish(old,hash('stale'),5)).toBe(false);expect(await engine.execute(next)).toBe(true);
- expect((await service.detail(a,id)).task.attempt).toBe(2);
+ const settled=await service.detail(a,id),result=await service.result(a,id);
+ expect(settled.task).toMatchObject({attempt:2,state:'succeeded',version:next.version+1});
+ expect(await engine.finish(old,hash('too late'),8)).toBe(false);
+ expect(await service.detail(a,id)).toEqual(settled);
+ expect(await service.result(a,id)).toEqual(result);
+ const attempts=(await root.query('SELECT owner,version,state FROM task_attempts WHERE task_id=$1 ORDER BY attempt_no',[id])).rows;
+ expect(attempts).toEqual([{owner:old.owner,version:old.version,state:'abandoned'},
+  {owner:next.owner,version:next.version,state:'succeeded'}]);
+ expect((await root.query('SELECT id FROM task_results WHERE task_id=$1',[id])).rows).toHaveLength(1);
+ console.log(JSON.stringify({test:'T07',task:id,attempts,rejected:true,resultId:settled.task.resultId}));
 });
 it('cancellation fences an active attempt and ends locally after lease; queued cancellation prevents execution',async()=>{
  const id=await create(),attempt=(await engine.claim(id,randomUUID()))!;
@@ -97,10 +138,81 @@ it('cancellation fences an active attempt and ends locally after lease; queued c
  await expire(id);await scheduler.recover();expect((await service.detail(a,id)).task.state).toBe('cancelled');
  const queued=await create();await service.mutate(a,queued,'cancel',randomUUID(),{});expect(await engine.claim(queued,randomUUID())).toBeNull();
 });
+it.each(['Worker','Scheduler'] as const)('abandons the expired ASR attempt when %s handles cancellation first',async first=>{
+ const id=randomUUID(),reference=funAsrTaskReference(id);
+ await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,available_at,external_reference,max_attempts)
+  VALUES($1,$2,$3,'transcription','queued',$4,'1900-01-01',$5,1)`,[id,a.userId,funAsrTaskKind,a.traceId,reference]);
+ const asr=createTestTaskEngine(workerPool,15000,{asr:{execute:async()=>true}});
+ const old=(await asr.claim(id,randomUUID()))!;
+ expect(await asr.markExternal(old,reference)).toBe(true);
+ await expire(id);
+ expect((await service.mutate(a,id,'cancel',randomUUID(),{})).task.state).toBe('cancel_requested');
+ // The original submission is unconfirmed. Cancellation must still wake the external workflow.
+ expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{status:'pending'}]);
+ if(first==='Scheduler')expect((await scheduler.recover()).recovered).toBe(1);
+ await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[id]);
+ const next=(await asr.claim(id,randomUUID()))!;
+ expect(next).toMatchObject({attempt:2,task:{external_state:'unknown',external_reference:reference,resume_count:1}});
+ expect(await asr.finish(old,hash('stale'),5)).toBe(false);
+ expect((await root.query(`SELECT owner,state,finished_at IS NOT NULL AS finished FROM task_attempts
+  WHERE task_id=$1 ORDER BY attempt_no`,[id])).rows).toEqual([
+  {owner:old.owner,state:'abandoned',finished:true},{owner:next.owner,state:'running',finished:false},
+ ]);
+ // The fixture executor has now confirmed the remote cancellation receipt.
+ expect(await asr.recordOwnedFailure(next,async(tx,task)=>{
+  await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1",[id]);
+  await tx.query("UPDATE task_attempts SET state='cancelled',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[id,next.attempt]);
+  await finalizeBusinessFailureTx(tx,{...task,external_state:'none'},{state:'cancelled'});
+ })).toBe(true);
+ expect((await service.detail(a,id)).task.state).toBe('cancelled');
+ expect((await root.query('SELECT state FROM task_attempts WHERE task_id=$1 ORDER BY attempt_no',[id])).rows)
+  .toEqual([{state:'abandoned'},{state:'cancelled'}]);
+ expect((await root.query('SELECT id FROM task_results WHERE task_id=$1',[id])).rows).toEqual([]);
+});
+it('abandons an expired cancellation attempt even when takeover exhausts the retry budget',async()=>{
+ const id=randomUUID();
+ // A parser binding without a usable request ID is eligible for pickup but cannot resume for free.
+ await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,available_at,external_reference,max_attempts)
+  VALUES($1,$2,'file-document.parse','extraction','queued',$3,'1900-01-01','xberg-bound:fixture',1)`,[id,a.userId,a.traceId]);
+ const old=(await engine.claim(id,randomUUID()))!;
+ await expire(id);
+ expect((await service.mutate(a,id,'cancel',randomUUID(),{})).task.state).toBe('cancel_requested');
+ await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[id]);
+ expect(await engine.claim(id,randomUUID())).toBeNull();
+ expect((await service.detail(a,id)).task).toMatchObject({state:'failed',error:{code:'ATTEMPTS_EXHAUSTED'}});
+ expect(await engine.finish(old,hash('stale'),5)).toBe(false);
+ expect((await root.query('SELECT owner,state,finished_at IS NOT NULL AS finished FROM task_attempts WHERE task_id=$1',[id])).rows)
+  .toEqual([{owner:old.owner,state:'abandoned',finished:true}]);
+ expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{status:'superseded'}]);
+});
+it.each(['pending','late acknowledgement','late publish failure'] as const)('terminal cancellation supersedes its outbox despite %s',async phase=>{
+ const id=await create();
+ const cancel=()=>service.mutate(a,id,'cancel',randomUUID(),{});
+ if(phase==='pending')await cancel();
+ else {
+  // The Scheduler has already committed its delivery lease when the API cancellation wins.
+  const sender=createTaskScheduler(schedulerPool,{publish:async()=>{
+   await cancel();
+   if(phase==='late publish failure')throw new Error('Lost queue response');
+  }});
+  await sender.dispatch(1);
+ }
+ expect((await service.detail(a,id)).task.state).toBe('cancelled');
+ expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{status:'superseded'}]);
+ await scheduler.recover();
+ expect(await scheduler.claim()).toBeNull();
+ expect(await engine.claim(id,randomUUID())).toBeNull();
+});
 it('bounded automatic retries, permanent failures and authorized manual dead-letter retry',async()=>{
- const id=await create();await root.query('UPDATE tasks SET max_attempts=1 WHERE id=$1',[id]);const attempt=(await engine.claim(id,randomUUID()))!;
+ const id=await create();
+ const delivery=(await root.query('SELECT o.id,o.task_id,o.attempts,t.queue FROM task_outbox o JOIN tasks t ON t.id=o.task_id WHERE task_id=$1',[id])).rows[0];
+ await publisher.publish(delivery);await root.query("UPDATE task_outbox SET status='sent',sent_at=now() WHERE id=$1",[delivery.id]);
+ await root.query('UPDATE tasks SET max_attempts=1 WHERE id=$1',[id]);const attempt=(await engine.claim(id,randomUUID()))!;
  await engine.fail(attempt,'TEMPORARY_FAILURE',true);expect((await service.detail(a,id)).task.state).toBe('failed');
  await service.mutate(a,id,'retry',randomUUID(),{stage:'runtime'});expect((await service.detail(a,id)).task.state).toBe('queued');
+ const intents=(await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[id])).rows;
+ expect(intents).toHaveLength(2);expect(intents).toContainEqual({id:delivery.id,status:'sent'});
+ expect(intents.find(row=>row.status==='pending')?.id).not.toBe(delivery.id);
  const permanent=await create();await engine.fail((await engine.claim(permanent,randomUUID()))!,'INPUT_UNAVAILABLE',false);
  await expect(service.mutate(a,permanent,'retry',randomUUID(),{})).rejects.toMatchObject({code:'TASK_RETRY_NOT_ALLOWED'});
  const retry=await create();await engine.fail((await engine.claim(retry,randomUUID()))!,'TEMPORARY_FAILURE',true);expect((await service.detail(a,retry)).task.state).toBe('retry_scheduled');expect(await engine.claim(retry,randomUUID())).toBeNull();
@@ -112,31 +224,60 @@ it('external unknown/submitted tasks reconcile without resubmission; cancel cann
  const waiting=await create(),external=(await engine.claim(waiting,randomUUID()))!;await engine.markExternal(external,null);await engine.waitingExternal(external,'fake-test-reference');
  expect((await service.detail(a,waiting)).task.state).toBe('waiting_external');await service.mutate(a,waiting,'cancel',randomUUID(),{});await scheduler.recover();expect((await service.detail(a,waiting)).task.state).toBe('reconciling');
 });
-it('two scheduler instances create one persistent window; delivery outage retains intent',async()=>{
- const s2=new TaskScheduler(schedulerPool,publisher);await Promise.all([scheduler.schedules(),s2.schedules()]);
- expect((await root.query('SELECT count(*)::int n FROM task_schedule_windows')).rows[0].n).toBe(1);
- const failed=new TaskScheduler(schedulerPool,{publish:async()=>{throw new Error('queue offline');}});await failed.dispatch();
- expect((await root.query("SELECT count(*)::int n FROM task_outbox WHERE last_error='QUEUE_UNAVAILABLE' AND status='pending'")).rows[0].n).toBeGreaterThan(0);
+it('two link-health registrations share one durable Redis schedule, while a delivery outage retains intent',async()=>{
+ await Promise.all([publisher.scheduleLinkHealth(),publisher.scheduleLinkHealth()]);
+ expect(await publisher.queues.get('maintenance')!.getJobSchedulers()).toMatchObject([{key:'link-provider-health',name:'links.health'}]);
+ const id=await create(),before=(await root.query('SELECT id FROM task_outbox WHERE task_id=$1',[id])).rows[0];
+ const failed=createTaskScheduler(schedulerPool,{publish:async()=>{throw new Error('queue offline');}});await failed.dispatch();
+ const pending=(await root.query('SELECT id,status,last_error,attempts,lease_owner FROM task_outbox WHERE task_id=$1',[id])).rows;
+ expect(pending).toEqual([{id:before.id,status:'pending',last_error:'QUEUE_UNAVAILABLE',attempts:1,lease_owner:null}]);
 });
 it('enqueue before ack crash and lost Redis job recover from PG; only ID enters BullMQ',async()=>{
- const id=await create('private-not-in-redis');
- // Isolate this test delivery from earlier fixtures without deleting their durable records.
- await root.query("UPDATE task_outbox SET available_at=now()+interval '1 hour' WHERE task_id<>$1 AND status='pending'",[id]);
+ const traceId='queue-original-'+randomUUID(),id=await withTraceId(traceId,()=>create('private-not-in-redis'));
+ await withTraceId('retry-different-trace',()=>transaction(workerPool,tx=>enqueueIntent(tx,id)));
+ expect((await root.query('SELECT trace_id FROM tasks WHERE id=$1',[id])).rows[0].trace_id).toBe(traceId);
+ // Give this delivery priority without changing any other fixture's Outbox.
+ await root.query("UPDATE tasks SET created_at='1700-01-01' WHERE id=$1",[id]);
+ await root.query("UPDATE task_outbox SET available_at='1700-01-01' WHERE task_id=$1",[id]);
  const d=(await scheduler.claim())!;expect(d.task_id).toBe(id);await publisher.publish(d);
- const queue=publisher.queues.get('content')!;const job=await queue.getJob(d.id);expect(job!.data).toEqual({taskId:id});
- await root.query("UPDATE task_outbox SET lease_until=now()-interval '1 second' WHERE id=$1",[d.id]);
- const again=(await scheduler.claim())!;expect(again.id).toBe(d.id);await publisher.publish(again);await scheduler.acknowledge(again);
- await job!.remove();await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE id=$1",[d.id]);await scheduler.recover();await scheduler.dispatch();
- const workers=new TaskWorkers(workerPool,cfg('worker'));
- try{await until(async()=>(await service.detail(a,id)).task.state==='succeeded');expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=$1',[id])).rows[0].n).toBe(1);}finally{await workers.close();}
+ const queue=publisher.queues.get('indexing')!;const job=await queue.getJob(d.id);expect(job!.data).toEqual({taskId:id});
+ await root.query("UPDATE task_outbox SET lease_until=now()-interval '10 seconds' WHERE id=$1",[d.id]);
+ const again=(await scheduler.claim())!;expect(again.id).toBe(d.id);
+ await scheduler.acknowledge(d);
+ expect((await root.query('SELECT status FROM task_outbox WHERE id=$1',[d.id])).rows[0].status).toBe('delivering');
+ await publisher.publish(again);await scheduler.acknowledge(again);
+ await job!.remove();
+ await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE id=$1",[d.id]);
+ await scheduler.recover();
+ const repaired=await root.query("UPDATE task_outbox SET available_at='1700-01-01' WHERE id=$1 AND status='pending' RETURNING id",[d.id]);
+ expect(repaired.rows).toEqual([{id:d.id}]);
+ await scheduler.dispatch(1);
+ expect((await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{id:d.id,status:'sent'}]);
+ expect((await queue.getJob(d.id))?.data).toEqual({taskId:id});
+ const logs:Array<{fields:Record<string,unknown>;message:string}>=[],original=TaskEngine.prototype.execute;
+ const logger={info:(fields:Record<string,unknown>,message:string)=>logs.push({fields,message}),error:()=>undefined} as unknown as FastifyBaseLogger;
+ const workers=createTaskWorkers(workerPool,cfg('worker'),undefined,logger);
+ const execute=vi.spyOn(TaskEngine.prototype,'execute').mockImplementation(function(this:TaskEngine,attempt){if(attempt.task.id===id)expect(currentTraceId()).toBe(traceId);return original.call(this,attempt);});
+ try{
+  await until(async()=>(await service.detail(a,id)).task.state==='succeeded');
+  await until(async()=>logs.some(log=>log.fields.taskId===id&&log.fields.event==='task.step.finished'));
+  expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=$1',[id])).rows[0].n).toBe(1);
+  const started=logs.find(log=>log.fields.taskId===id&&log.fields.event==='task.step.started');
+  expect(started?.fields).toMatchObject({taskId:id,kind:'demo.digest',queue:'indexing',attempt:1,traceId:traceId,trace_id:expect.stringMatching(/^[a-f0-9]{32}$/),span_id:expect.stringMatching(/^[a-f0-9]{16}$/)});
+  const returned=logs.find(log=>log.fields.taskId===id&&log.fields.event==='task.step.finished');
+  expect(returned?.fields).toMatchObject({taskId:id,traceId:traceId,trace_id:started?.fields.trace_id,span_id:started?.fields.span_id,'step.outcome':'recorded'});
+  expect(returned?.message).toBe('Task step returned');
+  expect(logs.map(log=>log.message)).not.toContain('Task step completed');
+ }finally{await workers.close();execute.mockRestore();}
 },15000);
 it('real API contract: task wrapper, auth, schema, result readiness and Admin CSRF/RBAC',async()=>{
  const api=await buildApiServer({config:cfg('api-server')}),admin=await buildAdminServer({config:cfg('admin')});
  const token=await fixtureAccessToken(a.userId,a.sessionId);await root.query('UPDATE user_sessions SET access_hash=$2 WHERE id=$1',[a.sessionId,hash(token)]);
- const headers={...fixtureScopeHeaders(token),'x-idempotency-key':randomUUID()};
+ const headers={...fixtureScopeHeaders(token),'x-idempotency-key':randomUUID(),'x-trace-id':'task-http-original'};
  try{
   const createResponse=await api.inject({method:'POST',url:'/api/v1/tasks/demo',headers,payload:{workspaceId:wa,text:'contract'}});expect(createResponse.statusCode).toBe(200);const id=createResponse.json().data.task.taskId;
-  const read=await api.inject({url:`/api/v1/tasks/${id}`,headers:fixtureScopeHeaders(token)});expect(read.json().data).toMatchObject({task:{taskType:'demo.digest',status:'queued'},retryActions:[{action:'runtime',allowed:false}]});
+  expect(createResponse.headers['x-trace-id']).toBe('task-http-original');expect((await root.query('SELECT trace_id FROM tasks WHERE id=$1',[id])).rows[0].trace_id).toBe('task-http-original');
+  const read=await api.inject({url:`/api/v1/tasks/${id}`,headers:fixtureScopeHeaders(token)});expect(read.json().data).toMatchObject({task:{taskType:'demo.digest',state:'queued'},retryActions:[{action:'runtime',allowed:false}]});
   expect((await api.inject(`/api/v1/tasks/${id}`)).statusCode).toBe(401);
   expect((await api.inject({url:`/api/v1/tasks/${id}/result`,headers:fixtureScopeHeaders(token)})).statusCode).toBe(409);
   expect((await api.inject({url:`/admin/api/v1/tasks/${id}`,headers})).statusCode).toBe(404);

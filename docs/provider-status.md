@@ -1,3 +1,95 @@
+## P11 领域精选
+
+精选由后台维护，不调用模型或外部供应商，不改变原有图片存储。[精选领域](acceptance/news-feed.md#精选领域)
+
+## P11 系统标签图片与字体颜色
+
+图标和背景图共用私有 OSS。隔离测试使用存储替身，验证上传、读图、替换和移除。未访问实际桶。[维护与验证](acceptance/system-tags.md#大小背景图)
+
+## P11 二级主题关注和两日资讯推荐
+
+领域文章列表和详情复用 Manticore 只读连接。领域选择页只查 PostgreSQL 并生成图片地址，无模型调用。复用 PostgreSQL 正式打标结果及 Manticore 公开文章目录和原文块。隔离库实测只读账号、缺失目录、撤回记录和不可用响应。第三方资讯及标签为测试夹具，推荐读取不调用模型或采集供应商。[接口与验证](acceptance/news-feed.md)
+
+## P11 按二级主题采集
+
+JustOneAPI 和 TikHub 仅接收二级名称作为关键词。供应商、语音转写和 Jev 使用受控响应验证，未发起付费请求。[验收记录](acceptance/external-world.md#二级采集与三级打标验收)
+
+## 腾讯云 STS / 实时 ASR（2026-12-23）
+
+已实现官方 Node SDK 适配、最小实时识别权限及失效/限流控制，默认关闭。本地与 CI 使用 STS 替身及隔离真实 PostgreSQL/Redis。用户提供测试配置后，真实腾讯云 STS 返回完整临时凭证，有效期 1800 秒；没有发送音频，不能据此声称 ASR 真机识别已通过。[配置与验证](acceptance/tencent-realtime-speech.md)
+
+## 聊天回复沉淀
+
+Mastra 原生历史处理器已验证指定回复读取，不调用模型。完整 HuoX 历史中间件与 App 待联调。[Agent 接入](acceptance/chat-history-management.md#agent-接入)
+
+## 外部世界公共检索 P6
+
+138 篇既有实采作品只在本机重建索引和回放，未重新采集，关闭模型。集成用例中的采集、FunASR、Jev 使用受控响应。新增模型批次、已知 Token、未知用量指标，取消请求时仍统计已发起的批次。无新增付费调用。[实采与受控测试边界](acceptance/external-world-p6.md)
+
+## 外部世界公共检索 P5
+
+实采测试账户观察到 JustOneAPI 约 4.05 元、TikHub 余额约 0.78 美元及少量免费额度变动。TypeSafe 测试通道 `jev-1.16.0` 含诊断共 1,614 批，输入 20,735,478、输出 470,604 Token，按优惠价约 0.43545 美元，未核对模型账单。CI 单元与集成测试继续使用受控模型。[采集口径、费用和性能](acceptance/external-world-p5.md)
+
+## 外部世界公共检索 P4
+
+使用 TypeSafe 测试网关的 `jev-1.16.0` 和本机实采公开语料。最终 42 题三组共 158 次 Jev 请求，计入初版 36 题两组后共 235 次，952,878 输入和 26,338 输出 Token。按当期优惠价合计约 0.02001 美元，未核对账单。[按组用量和计价依据](acceptance/external-world-sag2.md)
+
+## 外部世界公共检索 P3
+
+以 TypeSafe 测试网关的 `jev-1.16.0` 对 12 篇公开作品进行两轮配对评测，48 次模型调用，186,812 个输入 Token 和 5,772 个输出 Token。按当期优惠价估算约 0.00392 美元，未核对实际账单。另有一次连通性探针。[详细结果和计价依据](acceptance/external-world-jev.md)
+
+## 外部世界公共检索 P0–P2
+
+使用真实临时 Manticore 和合成作品验证关键词检索、索引切换、撤回与原文回读。公共检索运行时不请求采集供应商、转写或 Jev。尚未评估真实语料召回率或线上容量。[测试边界](acceptance/external-world-retrieval.md)
+
+## 外部世界关键词采集
+
+2026-12-22 公共切片器使用入库时已有的正文、字幕或转写文本。此次验证使用本地样例和受控响应，未请求采集供应商或云端转写服务。
+
+采集配置与个人链接导入独立。三平台搜索和详情支持 JustOneAPI、TikHub。B 站默认用 TikHub 搜索，JustOneAPI 获取详情和已有音轨，按需使用 TikHub 备用详情和独立取流。抖音默认使用 JustOneAPI，小红书默认用 JustOneAPI 搜索、TikHub 补详情。凭据只传给 Worker。详见[采集策略、能力边界和真实验证](acceptance/external-world.md)。
+
+## 外部世界管理后台（2026-12-21）
+
+采集配置只存计划，未调用小红书、抖音、B 站或模型服务。ExcelJS 4.4.0 作为构建依赖在浏览器 Web Worker 解析工作簿，无新增服务凭据。 [验收说明](acceptance/system-tags.md)
+
+## Jev provider（2026-12-18）
+
+[模型适配器](../src/integrations/jev/client.ts)在 API 和 Worker 进程内调用选定的 TypeSafe 或 JevModel。JevModel 可按配置轮询多个密钥，每次调用发出一个请求。上游限流或过载时将错误和有效等待提示交给调用方处理。[调用接口](jev-lib-design.md)与[本地验收](acceptance/jev.md)。
+
+## 直接上传纯图片（2026-12-14）
+
+图片解读继续逐张调用 Agent。直接上传的图片资产不再自动调用纲要模型。[图片导入回归](content-assets.md)使用本地 Agent 替身及离线 OSS 签名，未调用真实付费服务。
+
+## 会员兑换（2026-12-11）
+
+[会员兑换和状态查询](acceptance/recorder-membership-redemption.md)只依赖已有账号、会话和会员数据。无需开启计费、配置支付渠道或调用外部服务。积分和消费保留原计费策略校验。
+
+## 基础定位（2026-12-11）
+
+[定位分析](acceptance/basic-positioning.md)复用 Worker 的 `HUAHUO_AGENT_BASE_URL` 和非流式 Agent 客户端。v2 问卷不含首题追问，按用户所选分支发送 4 或 7 条问答。题目使用已发布的大标题，辅助说明和示例不作为模型输入。模板初始停用且提示词为空。隔离测试使用本地 HTTP 替身，真实提示词、语义质量及真实 Agent 的幂等行为尚未联调。
+
+## v0.2.0 录音卡（2026-11-27）
+
+录音卡首绑按登录账号和 SN 查询归属，绑定码由 App 提交。后台纲要使用 Worker 专用服务凭据，真实纲要提供方仍需联调身份和幂等行为。 [接口与验收记录](acceptance/recorder-v020.md)
+
+## 创作页链接导入（2026-12-14）
+
+抖音、小红书、B 站和微信公众号默认使用 JustOneAPI。超级管理员在「三方平台配置」逐个来源手动切换至 TikHub，故障不会改变选择。已核对 JustOneAPI 的 8 个公开接口报告及 TikHub 的[平台深度检查](https://docs.tikhub.io/494130454e0)。TikHub 的 6 个业务接口单独展示最近调用结果，使用替身验证，未调用付费服务。B 站短链需要本地首跳取得 BV 号。[接口选型和切换边界](link-resolution.md) · [原有导入验收记录](acceptance/link-extraction.md)
+
+## FunASR 算力适配器（2026-11-25，本地候选）
+
+算力可选 ACS 单卡分批申请或固定 GPU HTTP 端点。Node01 使用此前的 `gpu-standard` 发布提交首批三个 ACS Job，由 A10 胜出，验证私网直连、GPU 转写、查询、ACK 和清理。P07 的 Server 队列、签名回调和查询兜底已用隔离 PG、Redis 和 FunASR HTTP 替身验证，真实跨集群业务回调仍待验证。 [Node01 实机验收](runbooks/funasr-compute.md#node01-实机验证2026-11-25)
+
+2026-11-26 调整默认三批候选，首批加入北京 H 区 G28Ti `best-effort`，第二批加入北京 I 区 A10 `best-effort`，L20NE 可在自定义列表中使用。当前批次的实际库存仍待云端验证。 [默认候选配置](runbooks/funasr-compute.md#配置)
+
+## 禁用标签时跳过自动任务（2026-11-18，本地候选）
+
+运行配置明确 disabled 时，保存/编辑不创建自动标签任务；显式请求返回 `TAG_PROVIDER_UNAVAILABLE`。启用后的原任务路径和 Provider 能力保持现状，未接入新模型、Dify 或计费调用；既有任务不批量删除/回填。见[写入优化](acceptance/pg-row-growth-optimization-20261118.md)，实际环境尚未应用。
+
+## 搜索能力保留（2026-11-17，本地候选）
+
+用户明确搜索功能确定需要，现有实现保留；业务范围、交互、接口及具体策略尚未定。查询Service/入口、技术配置、指标及测试保持现有实现；不把当前实现当成既定产品需求，不继续扩展功能或接线App/Agent。此前历史债务清理和正确性修复保留。见[需求边界](runbooks/search-status.md)及[本期验收](acceptance/debt-cleanup-20261117.md)。未修改共享库或部署。
+
 ## 原生入口联调边界（2026-11-16）
 
 真实Nginx与Agent构建产物、Server鉴权代码联调通过；短信、签发账户存储是隔离替身，真实JWT/会话另由独立PG/Redis测试验证。模型请求0，没有修改共享数据库、云端服务或证书。宿主候选与实际安装分开记录，见[验收](acceptance/ingress-auth.md)。

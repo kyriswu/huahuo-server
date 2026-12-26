@@ -1,0 +1,1 @@
+if (process.env.SERVICE_ROLE === 'api-server' && (process.env.TENCENT_ASR_ENABLED !== 'true' || process.env.TENCENT_ASR_PROXY_URL !== 'http://egress-proxy.net-ops:3128')) throw new Error('RELEASE_SPEECH_PROXY_INVALID');

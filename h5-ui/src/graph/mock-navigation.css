@@ -1,0 +1,5 @@
+#atlas #mock-nav {
+  justify-content: space-between; background: #292929;
+  box-shadow: inset 0 -1px #383838; color: white;
+}
+#mock-nav small { color: #bbb; font-size: 12px; }

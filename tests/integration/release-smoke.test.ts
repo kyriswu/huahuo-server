@@ -16,8 +16,8 @@ const config = loadConfig('api-server', {
   ...process.env, ...testJwtEnv, DATABASE_URL: process.env.TEST_DATABASE_API_URL,
   APP_ENV: 'test', LOG_LEVEL: 'silent', APP_TOKEN_SECRET: 'smoke-fixture-'.repeat(4),
   APP_PUBLIC_BASE_URL: 'http://localhost:3000', BILLING_MODE: 'disabled',
-  PROVIDER_MODE: 'disabled', RAG_PROVIDER_MODE: 'disabled', RAG_RERANK_PROVIDER: 'disabled',
-  PROCESSING_NODES_ENABLED: 'false', ENABLE_DEMO_TASKS: 'false',
+  RAG_PROVIDER_MODE: 'disabled', RAG_RERANK_PROVIDER: 'disabled',
+  ENABLE_DEMO_TASKS: 'false',
 });
 const root = poolFor(loadConfig('migrate', { DATABASE_URL: migrationUrl }));
 let app: Awaited<ReturnType<typeof buildApiServer>>;
@@ -61,7 +61,7 @@ async function counts() {
     (SELECT count(*) FROM users)::int AS users,
     (SELECT count(*) FROM user_sessions)::int AS sessions,
     (SELECT count(*) FROM workspaces)::int AS workspaces,
-    (SELECT count(*) FROM notes)::int AS notes,
+    (SELECT count(*) FROM content_assets)::int AS content_assets,
     (SELECT count(*) FROM resources)::int AS resources,
     (SELECT count(*) FROM tasks)::int AS tasks,
     (SELECT count(*) FROM task_outbox)::int AS outbox,

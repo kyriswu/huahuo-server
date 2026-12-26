@@ -23,7 +23,7 @@ describe('legacy isolated HTTP gateway adapter', () => {
     const base = await listen((req, res) => {
       requests.push(req);
       if (req.url === '/internal/v1/gateway/auth') {
-        res.writeHead(204, { 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'real-trace' }); res.end();
+        res.writeHead(204, { 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-access-jti':sessionId, 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'real-trace' }); res.end();
       } else { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(req.headers)); }
     });
     const request = createApiRequest(base, { admissionMode: 'isolated-auth-subrequest' });
@@ -34,7 +34,7 @@ describe('legacy isolated HTTP gateway adapter', () => {
     expect(requests[0]!.headers).toMatchObject({ authorization: 'Bearer fixture', 'x-forwarded-method': 'POST', 'x-forwarded-uri': '/api/v1/tasks/demo?fixture=1' });
     expect(requests[0]!.headers['x-huahuo-user-id']).toBeUndefined();
     const forwarded = await result.json();
-    expect(forwarded).toMatchObject({ 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'real-trace', 'x-idempotency-key': 'task-key' });
+    expect(forwarded).toMatchObject({ 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-access-jti':sessionId, 'x-huahuo-auth-method': 'bearer', 'x-trace-id': 'real-trace', 'x-idempotency-key': 'task-key' });
     for (const header of ['authorization', 'cookie', 'x-huahuo-service-key']) expect(forwarded[header]).toBeUndefined();
   });
   it('cannot admit a request with only forged identity headers', async () => {
@@ -58,14 +58,15 @@ describe('legacy isolated HTTP gateway adapter', () => {
     await expect(createApiRequest(base, { admissionMode: 'isolated-auth-subrequest' })('/api/v1/me/status')).rejects.toThrow('TEST_GATEWAY_IDENTITY_MISSING');
     expect(count).toBe(1);
   });
-  it('leaves login/refresh and health under their own protocol while stripping forged identity in adapter mode', async () => {
+  it('forwards public routes without a session and strips forged identity in adapter mode', async () => {
     const paths: string[] = [];
     const base = await listen((req, res) => { paths.push(req.url!); expect(req.headers['x-huahuo-user-id']).toBeUndefined(); res.writeHead(200); res.end(); });
     const request = createApiRequest(base, { admissionMode: 'isolated-auth-subrequest' });
-    for (const path of ['/health/ready', '/api/v1/auth/login', '/api/v1/auth/refresh', '/api/v1/auth/sms-code']) {
+    const publicPaths = ['/health/ready', '/api/v1/auth/login', '/api/v1/auth/refresh', '/api/v1/auth/sms-code', '/api/v1/public/app-config', '/api/v1/public/future-feature'];
+    for (const path of publicPaths) {
       expect((await request(path, { headers: { 'X-Huahuo-User-Id': 'forged' } })).status).toBe(200);
     }
-    expect(paths).toHaveLength(4); expect(paths).not.toContain('/internal/v1/gateway/auth');
+    expect(paths).toEqual(publicPaths);
   });
   it('defaults to the actual gateway and preserves external spoofing attempts for gateway validation', async () => {
     const paths: string[] = [];

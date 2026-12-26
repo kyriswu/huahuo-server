@@ -7,7 +7,7 @@ import type { WorkspaceService } from '../../src/modules/workspaces/service.js';
 
 const uuid='11111111-1111-4111-8111-111111111111';
 const body={phone:'13800000001',smsRequestId:uuid,smsCode:'123456',clientType:'app',clientId:'unit-client',agreementAccepted:true,agreementVersion:'test',privacyVersion:'test',clientVersion:'test'};
-const response={tokenType:'Bearer',accessToken:'unit-token',refreshToken:'unit-refresh',accessTokenExpiresAt:new Date().toISOString(),expiresIn:900,rotated:false,firstLogin:false,user:{userId:uuid,displayName:'test',phoneMasked:'138****0001'},workspace:{status:'ready',workspaceId:uuid,defaultContentLineId:null,lastSyncedAt:new Date().toISOString()},defaultContentLine:null,onboardingRequired:true,basicPositioningCompleted:false,positioningStatus:'not_started',runningTaskCount:0,timeZone:'UTC'};
+const response={tokenType:'Bearer',accessToken:'unit-token',refreshToken:'unit-refresh',accessTokenExpiresAt:new Date().toISOString(),expiresIn:900,rotated:false,firstLogin:false,user:{userId:uuid,displayName:'test',phoneMasked:'138****0001'},workspace:{status:'ready',workspaceId:uuid,lastSyncedAt:new Date().toISOString()},timeZone:'UTC'};
 function fixture(){
  const app=Fastify({ajv:{customOptions:{removeAdditional:false}}});
  app.setErrorHandler<FastifyError>((error,req,reply)=>reply.code(error.validation?400:500).send(failure(error.validation?'VALIDATION_ERROR':'INTERNAL_ERROR','Request failed',req.id)));
@@ -27,6 +27,15 @@ describe('canonical identity request schemas',()=>{
     expect((await app.inject({method:'POST',url:'/api/v1/auth/sms-code',payload})).statusCode).toBe(400);
    }
    expect(sendCode).toHaveBeenCalledTimes(1);
+  }finally{await app.close();}
+ });
+ it('serializes a Feishu receipt without exposing the code',async()=>{
+  const {app,sendCode}=fixture();
+  sendCode.mockResolvedValueOnce({smsRequestId:uuid,cooldownSeconds:60,providerMode:'mock',testCode:'123456'});
+  try{
+   const result=await app.inject({method:'POST',url:'/api/v1/auth/sms-code',payload:{phone:body.phone,purpose:'sign_in'}});
+   expect(result.statusCode).toBe(200);
+   expect(result.json().data).toEqual({smsRequestId:uuid,cooldownSeconds:60,providerMode:'mock'});
   }finally{await app.close();}
  });
  it('requires clientType and clientId, and rejects deviceId aliases',async()=>{
