@@ -25,6 +25,7 @@ export class AppConfigs {
   }
 
   publicView(keys?: readonly string[]) {
+    if (this.homeModules && !keys) return this.homeModules.publicCatalog();
     if (this.homeModules && keys && keys.every(isHomeModule)) return this.homeModules.publicResponse(keys);
     return publicConfigResponse(this.pool, keys);
   }

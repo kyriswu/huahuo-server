@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { Readable } from 'node:stream';
+import pg from 'pg';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/aliyun-oss.js';
 import type { BackgroundInput, TagDisplay } from '../../src/modules/system-tags/contracts.js';
@@ -480,7 +481,11 @@ describe('system tag backgrounds with private OSS test double', () => {
     const {small,large} = nodes[2]!.display.background;
     const etag = (await get(small!)).headers.etag as string;
     read.mockClear();
-    expect((await get(small!,etag)).statusCode).toBe(304);
+    const query = vi.spyOn(pg.Client.prototype, 'query');
+    try {
+      expect((await get(small!,etag)).statusCode).toBe(304);
+      expect(query.mock.calls.some(([sql]) => String(sql).includes('SELECT t.display FROM system_tags'))).toBe(false);
+    } finally { query.mockRestore(); }
     expect((await get(small!.replace('/small/','/large/'))).statusCode).toBe(404);
     expect((await get(small!.replace(leaf.id,category!))).statusCode).toBe(404);
     expect(read).not.toHaveBeenCalled();

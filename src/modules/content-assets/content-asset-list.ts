@@ -268,7 +268,10 @@ type MediaRow = {
 // Resolve them together for at most one page, including on a Redis hit.
 async function readLiveAssetCards(tx: pg.PoolClient, userId: string, page: AssetPage) {
   const ids = page.items.map(item => item.contentAssetId);
-  const rows = ids.length ? (await tx.query<MediaRow>(`
+  const rows = ids.length ? (await tx.query<MediaRow>({
+    name: 'content_asset_live_cards',
+    values: [userId, ids],
+    text: `
     WITH requested AS MATERIALIZED (
       SELECT content_asset_id, user_id, state, asset_kind, processing_status
       FROM content_assets WHERE content_asset_id=ANY($2::uuid[])
@@ -291,7 +294,8 @@ async function readLiveAssetCards(tx: pg.PoolClient, userId: string, page: Asset
     LEFT JOIN file_documents pending_doc ON pending_doc.id=part.pending_file_document_id AND pending_doc.user_id=page.user_id
     LEFT JOIN tasks pending_task ON pending_task.id=pending_doc.task_id AND pending_task.user_id=page.user_id
     LEFT JOIN LATERAL (${pageAudioMetadataSql}) audio ON true
-    WHERE page.user_id=$1 AND page.state='active'`, [userId, ids])).rows : [];
+    WHERE page.user_id=$1 AND page.state='active'`,
+  })).rows : [];
   const live = new Map(rows.map(row => [row.content_asset_id, row]));
   return page.items.flatMap(item => {
     const row = live.get(item.contentAssetId);

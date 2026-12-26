@@ -1322,8 +1322,8 @@ it('invalidates shared home modules after committed legacy writes and recovers a
   }
 }, 15_000);
 
-it('rejects a late refill of an older home module immediately after an admin save', async () => {
-  const key = 'home_filter', redisKey = releaseCachePrefix(apiConfig) + ':home-module:v2:' + key;
+it.each(['home_filter', 'agent_info'])('invalidates %s and the public catalog immediately after an admin save', async key => {
+  const redisKey = releaseCachePrefix(apiConfig) + ':home-module:v2:' + key;
   const readers = poolFor(apiConfig), redis = new Redis(apiConfig.redisCacheUrl);
   const events = new PgEvents(readers, ['home_module_changes']);
   const modules = new HomeModules(readers, apiConfig, redis, events);
@@ -1334,12 +1334,18 @@ it('rejects a late refill of an older home module immediately after an admin sav
     const first = await publish(key, await scalarTemplate(), 'before');
     expect(first.statusCode, first.body).toBe(200);
     expect(await modules.read(key, 'public')).toEqual({[key]: 'before'});
+    const query = vi.spyOn(readers, 'query');
+    expect((await modules.publicCatalog()).data[key]).toBe('before');
+    expect((await modules.publicCatalog()).data[key]).toBe('before');
+    expect(query.mock.calls.filter(([sql]) => String(sql).includes('FROM app_configs'))).toHaveLength(1);
+    query.mockRestore();
     const delayed = await redis.get(redisKey);
     expect(delayed).toEqual(expect.any(String));
     const saved = await saveValue(key, 'after', first.json().data.revision);
     expect(saved.statusCode, saved.body).toBe(200);
     await redis.set(redisKey, delayed!, 'EX', 86_400);
     expect(await modules.read(key, 'public')).toEqual({[key]: 'after'});
+    expect((await modules.publicCatalog()).data[key]).toBe('after');
   } finally {
     await events.close();
     redis.disconnect();

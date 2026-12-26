@@ -12,6 +12,7 @@ import { cleanDeletedChats, scheduleChatCleanup } from '../../src/modules/chat/c
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { transaction } from '../../src/modules/identity/store.js';
+import { RuntimeSettings } from '../../src/modules/runtime-settings/service.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { mockOssUploadConfig, testOssConfig } from '../support/oss-upload.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
@@ -168,6 +169,24 @@ async function sweep(id:string) {
   await cleanDeletedChats(pool,agentOrigin);
 }
 describe('chat', () => {
+  it('reads history without loading runtime settings and distinguishes empty pages from expired sessions', async () => {
+    const a = await account();
+    const settings = vi.spyOn(RuntimeSettings.prototype, 'enter');
+    try {
+      const empty = await a.get(base);
+      expect(empty.statusCode).toBe(200);
+      expect(empty.json().data).toEqual({items: [], nextCursor: null});
+      expect((await a.get(base + '?cursor=invalid')).json().error.code).toBe('CHAT_CURSOR_INVALID');
+      await root.query('UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1', [a.user]);
+      const expired = await a.get(base);
+      expect(expired.statusCode).toBe(401);
+      expect(expired.json().error.code).toBe('AUTH_SESSION_EXPIRED');
+      expect(settings).not.toHaveBeenCalled();
+    } finally {
+      settings.mockRestore();
+    }
+  });
+
   it.runIf(Boolean(process.env.TEST_MANTICORE_URL))('Manticore write failures leave the saved conversation available', async () => {
     const a = await account(), conversationId = randomUUID(), messageAt = new Date().toISOString();
     let rejectWrite!: (error: Error) => void;
@@ -458,7 +477,7 @@ describe('chat', () => {
       threadId:first,runId:run,prompt:'第一条',attachments:[{resourceId:image}],
     });
     expect(sent.statusCode,sent.body).toBe(202);
-    expect((await a.get(base)).json().data.items[0].title).toBe(title);
+    expect((await a.get(base)).json().data.items[0]).toMatchObject({conversationId:first,title,pendingRunId:run});
     expect((await a.remove(first)).statusCode).toBe(202);
     await scheduleChatCleanup(schedulerPool,()=>publisher.wakeChatCleanup());
     await vi.waitFor(async()=>expect((await a.remove(first)).statusCode).toBe(204));
