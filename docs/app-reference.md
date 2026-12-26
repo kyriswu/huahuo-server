@@ -1,3 +1,13 @@
+## App 高频读取（2026-12-26）
+
+只读核对本地 App `be62372`，下列路径相对 `lib/`，括号内为文件 SHA-256 前 16 位。
+
+- `features/chat/presentation/cd_huahuo_chat_asset_picker.dart:72–74`（`550a44da4180ad0c`）向 `features/home/data/cd_content_asset_repository.dart:49`（`eca419d2a320c3fc`）的资产列表传入 `name`。
+- `features/chat/data/cd_huahuo_chat_agents.dart:59`（`b44223b6e799b663`）读取 `agent_info`。`core/config/cd_app_config.dart:51,136`（`e91078856880634c`）读取 `androidAppUpdate` 和公共配置全集。
+- `features/auth/data/cd_user_profile_repository.dart:42`（`7a3391746e7e2e20`）读取个人资料。`features/cd_record_card/data/cd_recorder_bindings_repository.dart:8`（`08832ae5511b5fa2`）读取录音卡绑定。
+
+另核对排查时的 App 快照 `2644634d`，`features/chat/data/cd_chat_tags.dart:9`（`8d96610f82727a28`）读取 `ai_chat_tag`。`features/home/data/cd_external_world_repository.dart:165,178–179`（`7cd62feb008004f5`）读取资讯领域。沿用现有接口。[服务端读取与验证](acceptance/app-read-performance.md)
+
 ## P08 会话列表读取
 
 只读核对 App `be62372` 的 `CDHuahuoChatApi.threads` 和历史页 `_loadSessions`，本次 Server 调整沿用原接口。[请求字段与隔离验收](acceptance/chat-history-management.md#2026-12-26-会话列表读取)

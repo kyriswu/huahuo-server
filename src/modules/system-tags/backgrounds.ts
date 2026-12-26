@@ -3,6 +3,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
+import type { Dependencies } from '../../plugins/dependencies.js';
 import { PUBLIC_API_PREFIX } from '../../http/public-api.js';
 import { AliyunOssStorageAdapter } from '../../integrations/object-storage/aliyun-oss.js';
 import { rasterImageFormat, rasterImageMime } from '../../lib/raster-image.js';
@@ -84,8 +85,19 @@ function prepare(id: string, size: Size, input: NonNullable<BackgroundInput[Size
 
 export class TagBackgrounds {
   private readonly oss?: AliyunOssStorageAdapter;
-  constructor(private readonly pool: pg.Pool, config?: AppConfig['storageAliyunOss']) {
-    if (config) this.oss = new AliyunOssStorageAdapter(config);
+  private readonly displays = new Map<string, {marker: string | null; expiresAt: number; display: StoredDisplay}>();
+  private readonly markerKey: string;
+
+  constructor(private readonly pool: pg.Pool, config: Pick<AppConfig, 'storageAliyunOss' | 'queuePrefix'>,
+    private readonly cache?: Dependencies['cache']) {
+    if (config.storageAliyunOss) this.oss = new AliyunOssStorageAdapter(config.storageAliyunOss);
+    this.markerKey = config.queuePrefix + ':system-tags:display-change:v1';
+  }
+
+  // Parent visibility affects every descendant. One shared marker invalidates the
+  // whole dictionary, including requests already reading an older version.
+  async invalidate() {
+    await this.cache?.set(this.markerKey, randomUUID(), 'EX', 86400);
   }
 
   // The caller authorizes the upload before sending bytes, then checks the
@@ -112,18 +124,32 @@ export class TagBackgrounds {
     }));
   }
 
-  async send({id, size, file}: Static<typeof target>, admin: boolean, etag: string | undefined, reply: FastifyReply) {
+  private async display(id: string, admin: boolean) {
+    const marker = admin ? undefined : await this.cache?.get(this.markerKey).catch(() => undefined);
+    const now = Date.now();
+    const cached = this.displays.get(id);
+    if (marker !== undefined && cached?.marker === marker && cached.expiresAt > now) return cached.display;
     const {rows: [tag]} = await this.pool.query<{display: StoredDisplay}>(`
       SELECT t.display FROM system_tags t
       LEFT JOIN system_tags p ON p.id=t.parent_id
       LEFT JOIN system_tags r ON r.id=p.parent_id
       WHERE t.id=$1 AND ($2::boolean OR (t.enabled AND
         (t.parent_id IS NULL OR (p.enabled AND (p.parent_id IS NULL OR (r.enabled AND r.parent_id IS NULL))))))`, [id, admin]);
-    if (!tag || fileFor(id, size, tag.display) !== file) throw new DomainError(404, 'SYSTEM_TAG_IMAGE_NOT_FOUND');
+    if (tag && marker !== undefined) {
+      // Bound memory and the lifetime of data from writers without invalidation.
+      if (this.displays.size >= 512) this.displays.delete(this.displays.keys().next().value!);
+      this.displays.set(id, {marker, expiresAt: now + 15_000, display: tag.display});
+    }
+    return tag?.display;
+  }
+
+  async send({id, size, file}: Static<typeof target>, admin: boolean, etag: string | undefined, reply: FastifyReply) {
+    const display = await this.display(id, admin);
+    if (!display || fileFor(id, size, display) !== file) throw new DomainError(404, 'SYSTEM_TAG_IMAGE_NOT_FOUND');
     const version = '"' + file + '"';
     if (!admin && etag === version) return reply.header('Cache-Control', 'public, no-cache').header('ETag', version).code(304).send();
     if (!this.oss) throw new DomainError(503, 'SYSTEM_TAG_STORAGE_UNAVAILABLE');
-    const stream = await this.oss.read(imageKey(tag.display,size)!, undefined, undefined, AbortSignal.timeout(30000))
+    const stream = await this.oss.read(imageKey(display,size)!, undefined, undefined, AbortSignal.timeout(30000))
       .catch(() => { throw new DomainError(503, 'SYSTEM_TAG_STORAGE_UNAVAILABLE'); });
     const format = file.split('.')[1] as keyof typeof rasterImageMime;
     return reply.header('Cache-Control', admin ? 'private, no-store' : 'public, no-cache').header('ETag', version)

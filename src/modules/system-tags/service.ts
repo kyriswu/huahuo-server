@@ -106,7 +106,9 @@ export class SystemTags {
       return await transaction(this.pool, async tx => {
         await assertSuperadmin(tx, scope);
         await lockDictionary(tx);
-        return run(tx, await readTags(tx, true), patch);
+        const result = await run(tx, await readTags(tx, true), patch);
+        afterCommit(tx, () => this.files.invalidate());
+        return result;
       });
     } catch (error) {
       if (id && (patch.small || patch.large || patch.icon)) {

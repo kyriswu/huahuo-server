@@ -152,6 +152,11 @@ describe('P02 real PG identity and scope',()=>{
   if(state==='revoked')await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[sessionId]);
   if(state==='suspended')await root.query("UPDATE users SET status='suspended' WHERE id=$1",[userId]);
   const headers={'x-huahuo-user-id':userId,'x-huahuo-session-id':sessionId,'x-huahuo-auth-method':'bearer'};
+  for(const path of ['me/profile','recorder-bindings','recorder-bindings/status?deviceId=card','news/domains','news/tags']){
+   const response=await api.inject({url:'/api/v1/'+path,headers});
+   expect(response.statusCode).toBe(401);
+   expect(response.json().error.code).toBe('AUTH_SESSION_EXPIRED');
+  }
   for(const action of ['logout','logout-all']){
    const response=await api.inject({method:'POST',url:`/api/v1/auth/${action}`,headers});
    expect(response.statusCode).toBe(401);

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { idempotent } from '../../lib/idempotency.js';
-import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
+import { activeSessionSql, assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 
 export type RecorderMode = 'auto' | 'manual';
 export interface RecorderBinding {
@@ -78,24 +78,26 @@ export class RecorderBindingService {
 
   async list(scope: Scope, deviceId?: string) {
     if (deviceId !== undefined) checkDeviceId(deviceId);
-    return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      const args = deviceId === undefined ? [scope.userId] : [scope.userId, deviceId];
-      const { rows } = await tx.query<BindingRow>(`SELECT ${columns} FROM recorder_bindings
-        WHERE user_id=$1 AND unbound_at IS NULL ${deviceId === undefined ? '' : 'AND device_id=$2'}
-        ORDER BY bound_at DESC, binding_id`, args);
-      return { items: rows.map(view) };
-    });
+    const args = [scope.sessionId, scope.userId];
+    if (deviceId !== undefined) args.push(deviceId);
+    const { rows } = await this.pool.query<BindingRow | {bindingId: null}>(`
+      SELECT binding.* FROM (${activeSessionSql}) session
+      LEFT JOIN (
+        SELECT ${columns} FROM recorder_bindings
+        WHERE user_id=$2 AND unbound_at IS NULL ${deviceId === undefined ? '' : 'AND device_id=$3'}
+      ) binding ON true
+      ORDER BY binding."boundAt" DESC, binding."bindingId"`, args);
+    if (!rows.length) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
+    return { items: rows.flatMap(row => row.bindingId === null ? [] : [view(row)]) };
   }
 
   async status(scope: Scope, deviceId: string) {
     checkDeviceId(deviceId);
-    return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      const result = await tx.query(`SELECT 1 FROM recorder_bindings
-        WHERE device_id=$1 AND unbound_at IS NULL LIMIT 1`, [deviceId]);
-      return { isBound: result.rowCount === 1 };
-    });
+    const { rows: [status] } = await this.pool.query<{isBound: boolean}>(`
+      SELECT EXISTS (SELECT 1 FROM recorder_bindings WHERE device_id=$3 AND unbound_at IS NULL) AS "isBound"
+      FROM (${activeSessionSql}) session`, [scope.sessionId, scope.userId, deviceId]);
+    if (!status) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
+    return status;
   }
 
   async bind(scope: Scope, input: BindRecorderInput, key: string): Promise<RecorderBinding> {
