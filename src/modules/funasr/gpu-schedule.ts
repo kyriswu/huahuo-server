@@ -6,7 +6,7 @@ export interface WaitingAsrJob {
   gpu_enqueued_at: Date;
   gpu_audio_seconds: number | null;
   gpu_recovered_at: Date | null;
-  fresh_asset?: boolean;
+  tianlai_eligible?: boolean;
   world?: boolean;
 }
 
@@ -107,7 +107,7 @@ function budgetLeft(job: WaitingAsrJob, now: number) {
  * can finish in time, then compare a single cold Pod with the remaining API work. */
 export function tianlaiFallbacks(work: WaitingAsrJob[], slots: AsrSlot[], now: number, idleMs: number, inventory?: Inventory) {
   const expected = project(work, slots);
-  const spill = work.filter((job, i) => job.fresh_asset && expected[i]! > budgetLeft(job, now));
+  const spill = work.filter((job, i) => job.tianlai_eligible && expected[i]! > budgetLeft(job, now));
   const fallback = new Set(spill.map(job => job.task_id));
   if (!spill.length) return fallback;
   const a10 = inventory?.candidates.find(c => c.model === 'A10' && c.qos === 'best-effort' && gpuProfile(c));

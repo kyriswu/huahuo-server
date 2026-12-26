@@ -58,15 +58,16 @@ export function gpuWaitingQuery(range: 'any' | 'aged' | 'short' | 'other' | 'rec
     recovered: 'AND j.gpu_recovered_at IS NOT NULL',
   }[range];
   return { text: `SELECT t.id AS task_id,t.created_at,j.gpu_enqueued_at,j.gpu_audio_seconds,j.gpu_recovered_at,
-        (j.asset_id IS NOT NULL AND j.upload_attempts=0 AND j.prior_upload_attempts=0 AND j.gpu_recovered_at IS NULL) AS fresh_asset
+        (j.upload_attempts=0 AND j.prior_upload_attempts=0 AND j.gpu_recovered_at IS NULL
+          AND j.tianlai_error_code IS NULL) AS tianlai_eligible
       ${acsWaitingJobsSql}
-        AND j.world_article_id IS NULL AND ${gpuWaitStartSql}+$1*interval '1 millisecond'>now()
+        AND t.user_id IS NOT NULL AND j.world_article_id IS NULL AND ${gpuWaitStartSql}+$1*interval '1 millisecond'>now()
         ${filter}
       ORDER BY j.gpu_enqueued_at,j.task_id LIMIT $2`, values: [waitMs, limit] };
 }
 
 // A P0 job can become runnable during the health check or between admissions.
-const personalEligible = `j.world_article_id IS NULL AND ${gpuWaitStartSql}+$2*interval '1 millisecond'>clock_timestamp()`;
+const personalEligible = `t.user_id IS NOT NULL AND j.world_article_id IS NULL AND ${gpuWaitStartSql}+$2*interval '1 millisecond'>clock_timestamp()`;
 const worldEligible = `j.world_article_id IS NOT NULL AND EXISTS (
   SELECT 1 FROM world_ingest_items i JOIN world_asr_parts p USING(article_id)
   WHERE i.article_id=j.world_article_id AND p.task_id=j.task_id AND p.object_id=j.resource_id
