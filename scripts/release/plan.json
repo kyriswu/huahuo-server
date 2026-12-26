@@ -1,22 +1,35 @@
 {
   "version": 1,
-  "id": "20261226-diagnostics-chart-window",
-  "baseRevision": "ac5b2fc276d4f0c296b799fa95bbdcdce9055f5a",
+  "id": "20261226-worker-download-pool",
+  "baseRevision": "9b795abea07a97b316c3dea95dd613314db1c816",
   "services": [
-    "admin"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "排障会话沿用现有 Redis 存储，新增可选字段。"
+      "reason": "仅调整下载 HTTPS 代理的选择，沿用现有任务与文件格式。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "WORKER_DOWNLOAD_HTTPS_PROXY",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      "deploy/k8s/config/worker.env.example"
+    ],
+    "verifyFile": "scripts/release/changes/20261226-worker-download-pool/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +44,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 的排障会话按最新采样更新同一指标图表，面板和导出图标注完整时间范围。API、Worker、Scheduler、H5 无此调用。",
-    "steps": "更新 Admin，核对重复查询同一节点的时间范围与峰值，验证任务入口保持关闭。",
-    "recovery": "按上次成功回执恢复 Admin。"
+    "impact": "Worker 公网 HTTPS 下载优先走带标签的下载池。现有任务可继续运行，未配置时使用原路径。",
+    "steps": "核对普通池和下载池，准备 Worker 可选配置，滚动更新 Worker 后验证优先出口、回退与恢复。",
+    "recovery": "移除可选配置后滚动更新 Worker，必要时将下载节点标签恢复为 enabled，复核普通池就绪。"
   },
   "smoke": "health"
 }

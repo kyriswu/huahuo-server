@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: DaemonSet
+      name: egress-proxy
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: download-proxy
+      - op: replace
+        path: /spec/template/spec/nodeSelector/egress-proxy
+        value: download
+      - op: replace
+        path: /spec/selector/matchLabels/app.kubernetes.io~1name
+        value: huahuo-download-proxy
+      - op: replace
+        path: /spec/template/metadata/labels/app.kubernetes.io~1name
+        value: huahuo-download-proxy
+  - target:
+      kind: Service
+      name: egress-proxy
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: download-proxy
+      - op: replace
+        path: /spec/selector/app.kubernetes.io~1name
+        value: huahuo-download-proxy
