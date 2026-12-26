@@ -1,16 +1,17 @@
 {
   "version": 1,
-  "id": "20261226-h5-cost-checks",
-  "baseRevision": "71c614b6291816acbe7be70cf3a5212c179b431d",
+  "id": "20261226-response-compression",
+  "baseRevision": "da0ac3df8307787a82d563304cc2bbe64ae3c8fb",
   "services": [
-    "h5"
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "成本核对仅用 H5 静态场景和原有浏览器存储，不写服务端数据。"
+      "reason": "只调整读取请求的 JSON 传输编码，不改业务数据。"
     }
   },
   "configuration": {
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 H5 的 /costs 新增 20 项核对、联动参考价和导出，兼容已有本机改价与备注。其余页面和服务沿用原有接口。",
-    "steps": "仅更新 H5，检查就绪、首页、成本清单和会员入口。验证三批核对、改价联动、恢复及 CSV 导出。",
-    "recovery": "验收异常时按上次成功 H5 回执恢复对应镜像，保留原浏览器数据，无数据库或配置回退。"
+    "impact": "仅 API 和管理端选定的 JSON 读取接口复用 gzip 协商，保留响应字段、类型、鉴权、缓存策略。图谱二进制和 SSE 沿用原路径。",
+    "steps": "按顺序滚动 API 和管理端，检查就绪、入口与响应协商。其余服务保持现状。",
+    "recovery": "如发现客户端解码或完整性异常，按上次成功回执恢复 API 和管理端镜像。不涉及数据库或配置回退。"
   },
   "smoke": "health"
 }
