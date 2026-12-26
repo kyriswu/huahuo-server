@@ -470,7 +470,7 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
               title="添加日志或截图"
               onClick={() => picker.current?.click()}
             >
-              <Icon name="plus" size={18} />
+              <Icon name="plus" size={20} />
             </Button>
           }
           suffix={(_, { components: { SendButton, LoadingButton } }) =>
