@@ -116,14 +116,9 @@ export interface LinkProvider {
   resolve(platform: Platform, url: string, signal: AbortSignal, partIndex?: number):
     Promise<Omit<ResolvedLink,'platform'> & { resolvedPart?: number }>;
 }
-export interface MediaServices {
-  audioFromVideo(node: Extract<LinkNode, { kind: 'media' }>, signal: AbortSignal): Promise<string>;
-  transcribe(audio: string, signal: AbortSignal): Promise<string>;
-}
-
 export class LinkExtractor {
   constructor(private readonly provider: LinkProvider, private readonly options: {
-    huahuoHost?: string; huahuo?: LinkProvider; xiaoyuzhou?: LinkProvider; media?: MediaServices;
+    huahuoHost?: string; huahuo?: LinkProvider; xiaoyuzhou?: LinkProvider;
   } = {}) {}
 
   async resolve(url: string, signal: AbortSignal, partIndex?: number): Promise<ResolvedLink> {
@@ -149,17 +144,8 @@ export class LinkExtractor {
 
   async extract(url: string, signal: AbortSignal) {
     const resolved = await this.resolve(url, signal);
-    const transcripts = new Map<number, string>();
-    for (const [index, node] of resolved.nodes.entries()) {
-      signal.throwIfAborted();
-      if (node.kind === 'markdown') continue;
-      if (!this.options.media) throw new LinkError('LINK_ASR_UNAVAILABLE');
-      const audio = node.format === 'video' ? await this.options.media.audioFromVideo(node, signal) : node.url;
-      if (!audio) throw new LinkError('LINK_MEDIA_URL_UNAVAILABLE');
-      transcripts.set(index, await this.options.media.transcribe(audio, signal));
-    }
-    signal.throwIfAborted();
-    return renderLink(resolved, transcripts);
+    if (resolved.nodes.some(node => node.kind === 'media')) throw new LinkError('LINK_ASR_UNAVAILABLE');
+    return renderLink(resolved, new Map());
   }
 }
 

@@ -3,6 +3,13 @@ import { createServer, type RequestListener, type Server } from 'node:http';
 import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FunAsrClient, verifyFunAsrCallback } from '../../src/integrations/funasr/client.js';
+import { tianlaiInputError } from '../../src/integrations/funasr/tianlai.js';
+
+it('checks the raw audio size and format before assigning a Tianlai upload', () => {
+  expect(tianlaiInputError(5_000_000, 'audio.wav')).toBeNull();
+  expect(tianlaiInputError(5_000_001, 'audio.wav')).toBe('TIANLAI_UNSUPPORTED_SIZE');
+  expect(tianlaiInputError(32_044, 'video.mp4')).toBe('TIANLAI_UNSUPPORTED_FORMAT');
+});
 
 const taskId = 'task_' + 'a'.repeat(32);
 const eventId = 'evt_' + 'b'.repeat(32);

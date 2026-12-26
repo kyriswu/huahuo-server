@@ -4,7 +4,7 @@ import type pg from 'pg';
 import type { FunAsrWorkflowConfig } from '../../config/funasr.js';
 import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import { FunAsrError, type FunAsrClient, type FunAsrEvent } from '../../integrations/funasr/client.js';
-import { TianlaiClient, TianlaiError, tianlaiErrorCode, tianlaiMaxBytes, tianlaiUrl } from '../../integrations/funasr/tianlai.js';
+import { TianlaiClient, TianlaiError, tianlaiErrorCode, tianlaiInputError, tianlaiUrl } from '../../integrations/funasr/tianlai.js';
 import type { AckCpuComputeConfig } from '../../integrations/funasr-compute/config.js';
 import type { FunAsrCompute } from '../../integrations/funasr-compute/index.js';
 import { readFunAsrCpuCapacity } from '../../integrations/funasr-compute/health.js';
@@ -250,6 +250,9 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       const resource = await this.store.audioSource(tx, task.user_id!, current, this.storageDriver, this.storageBucket);
       if (!resource) return 'missing';
       if (current.upload_attempts || current.base_url !== tianlaiUrl || current.event_id) return;
+      // A task may already have been assigned by an older Worker.
+      const inputError = tianlaiInputError(Number(resource.size_bytes), resource.file_name);
+      if (inputError) return inputError;
       await tx.query('UPDATE funasr_jobs SET upload_attempts=1 WHERE task_id=$1', [task.id]);
       await tx.query("UPDATE tasks SET external_state='unknown' WHERE id=$1", [task.id]);
       return resource;
@@ -257,13 +260,8 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     if (!prepared) return false;
     if (prepared === 'cancelled') return this.finish(a, 'FUNASR_ASSET_SUPERSEDED', true);
     if (prepared === 'missing') return this.finish(a, 'FUNASR_RESOURCE_UNAVAILABLE');
+    if (typeof prepared === 'string') return this.fallbackToCompute(a, job, prepared);
     const size = Number(prepared.size_bytes);
-    if (!Number.isSafeInteger(size) || size <= 0 || size > tianlaiMaxBytes) {
-      return this.fallbackToCompute(a, job, 'TIANLAI_UNSUPPORTED_SIZE');
-    }
-    if (!/\.(wav|mp3|m4a|aac|amr|ogg|opus|flac)$/iu.test(prepared.file_name)) {
-      return this.fallbackToCompute(a, job, 'TIANLAI_UNSUPPORTED_FORMAT');
-    }
     let remoteId: string;
     try {
       const stream = await this.storage.read(prepared.object_key, undefined, prepared.object_version, a.signal);
@@ -294,7 +292,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       if (current.event_id || current.submission_id !== job.submission_id || current.base_url !== tianlaiUrl) return;
       await tx.query(`UPDATE funasr_jobs SET submission_id=$2,base_url=NULL,remote_task_id=NULL,
         gpu_accepted_at=NULL,deadline_at=NULL,poll_at=NULL,poll_attempts=0,
-        prior_upload_attempts=prior_upload_attempts+greatest(upload_attempts,1),upload_attempts=0,
+        prior_upload_attempts=prior_upload_attempts+upload_attempts,upload_attempts=0,
         gpu_waiting_at=now(),tianlai_error_code=$3 WHERE task_id=$1`, [a.task.id, randomUUID(), errorCode]);
       await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
     }, 'queued');
@@ -312,11 +310,14 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         const audio = await this.store.audioSource(tx, task.user_id!, current, this.storageDriver, this.storageBucket, true);
         if (!audio) return 'missing';
         const duration = audio.duration_ms;
+        const bytes = Number(audio.size_bytes);
+        const inputError = this.tianlai ? tianlaiInputError(bytes, audio.file_name) : null;
         const seconds = typeof duration === 'number' && Number.isSafeInteger(duration) && duration > 0 && duration <= 21_600_000
-          ? duration / 1000 : audio.generated_pcm ? (Number(audio.size_bytes) - 44) / 32_000 : null;
+          ? duration / 1000 : audio.generated_pcm ? (bytes - 44) / 32_000 : null;
         await tx.query(`UPDATE funasr_jobs SET allocation_id=NULL,ack_pool_key=NULL,callback_url=NULL,
-          gpu_waiting_at=now(),gpu_enqueued_at=coalesce(gpu_enqueued_at,now()),gpu_audio_seconds=$2 WHERE task_id=$1`,
-          [task.id, seconds !== null && seconds > 0 && seconds <= 21_600 ? seconds : null]);
+          gpu_waiting_at=now(),gpu_enqueued_at=coalesce(gpu_enqueued_at,now()),gpu_audio_seconds=$2,
+          tianlai_error_code=coalesce(tianlai_error_code,$3) WHERE task_id=$1`,
+          [task.id, seconds !== null && seconds > 0 && seconds <= 21_600 ? seconds : null, inputError]);
       }
       await deferTaskAttemptTx(tx, task, a, delay, 'queued');
       return 'deferred';
