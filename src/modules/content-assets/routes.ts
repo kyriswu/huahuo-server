@@ -1,6 +1,7 @@
 import { assetSources, sourceKinds, sourceKindSchema, sourcePairCount, sourcesForKind, type SourceFor } from '../../contracts/asset-source.js';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
+import { acceptsGzip, compressLargeJson } from '../../http/compress-json.js';
 import { registerRecorderSyncRoutes } from '../recorder-sync/routes.js';
 import { ChatSource } from './chat-source.js';
 import { AssetProcessingSchema } from '../funasr/recording-status.js';
@@ -28,13 +29,6 @@ import { createGraphReadGate, createGraphTopologyReadGate } from '../asset-graph
 import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
 const compress = promisify(gzip);
-function acceptsGzip(header = '') {
-  return header.split(',').some(value => {
-    const [name, ...parameters] = value.trim().toLowerCase().split(';');
-    const quality = parameters.find(parameter => parameter.trim().startsWith('q='));
-    return name?.trim() === 'gzip' && (!quality || Number(quality.trim().slice(2)) > 0);
-  });
-}
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
 const empty=Type.Object({},Strict), fp=Type.Object({folderId:Id},Strict), contentAssetParams=Type.Object({contentAssetId:Id},Strict);
 const auth=async(req:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');req.authScope=readTrustedScope(req.headers,req.id);idempotencyKey(req,req.method==='GET'?'forbidden':'required');};
@@ -153,7 +147,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  const graphAssetsResponse=Envelope(Type.Array(Type.Object({
   assetId:Id,title:Type.String(),kind:AssetKindSchema,createdAt:Type.String(),
  },Strict),{maxItems:100}));
- app.get(assetGraphPath,{preHandler:guard,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
+ app.get(assetGraphPath,{preHandler:guard,onSend:compressLargeJson,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
   cursor:Type.Optional(Type.String({maxLength:512})),
   view:Type.Optional(Type.Union([Type.Literal('topology'),Type.Literal('assets')])),
   ids:Type.Optional(Type.String({maxLength:3700})),q:Type.Optional(Type.String({maxLength:240})),
@@ -254,14 +248,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  for(const action of ['delete','restore'] as const)app[action==='delete'?'delete':'post'](`/api/v1/folders/:folderId${action==='restore'?'/restore':''}`,{preHandler:guard,schema:{params:fp,body:empty,querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};return success(await contentAssets.deleteFolder(scope(req),p.folderId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!,action==='restore'),req.id);});
  app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; sourceKind?: string[]; bindingId?:string; name?:string; keyword?:string; contentAssetId?:string[]}}>('/api/v1/content-assets', {
   preHandler: guard,
-  onSend: async (req, reply, payload) => {
-   if (reply.statusCode !== 200 || typeof payload !== 'string') return payload;
-   reply.header('Vary', 'Accept-Encoding');
-   if (!acceptsGzip(req.headers['accept-encoding']) || Buffer.byteLength(payload) < 2048) return payload;
-   const compressed = await compress(payload, { level: 1 });
-   reply.header('Content-Encoding', 'gzip');
-   return compressed;
-  },
+  onSend: compressLargeJson,
   schema: {
    description: '按创建时间和资产 ID 倒序读取资产卡片，也可按 ID 批量更新已有卡片。',
    querystring: Type.Object({
@@ -321,7 +308,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   return reply.code(result.insightStatus==='processing'?202:200).send(success(result,req.id));
  });
  app.get<{Params:{contentAssetId:string};Querystring:{revisionId?:string}}>('/api/v1/content-assets/:contentAssetId',{
-  preHandler:guard,schema:{params:contentAssetParams,querystring:Type.Object({revisionId:Type.Optional(Type.String())},Strict),response:{200:Envelope(contentAssetDetail),...errors}},
+  preHandler:guard,onSend:compressLargeJson,schema:{params:contentAssetParams,querystring:Type.Object({revisionId:Type.Optional(Type.String())},Strict),response:{200:Envelope(contentAssetDetail),...errors}},
  },async req=>{
   const owner=scope(req);
   const {audioTranscript,linkPlatform,outlineTemplateTitle,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId,'raw');

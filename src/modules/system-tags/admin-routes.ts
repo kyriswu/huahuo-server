@@ -1,3 +1,4 @@
+import { compressLargeJson } from '../../http/compress-json.js';
 import { Type, type Static } from '@sinclair/typebox';
 import type { FastifyInstance } from 'fastify';
 import { ErrorSchema, success } from '../../contracts/envelope.js';
@@ -52,7 +53,7 @@ export function registerSystemTagAdminRoutes(app: FastifyInstance, tags: SystemT
   const withImages = {...write, bodyLimit: 10 * 1024 * 1024};
   const batch = {...write, bodyLimit: 2 * 1024 * 1024};
   app.get(path, {
-    onRequest: guard.auth, schema: {response: {200: Envelope(Type.Object({items: Type.Array(Tag), revision: Revision})), ...errors}},
+    onRequest: guard.auth, onSend: compressLargeJson, schema: {response: {200: Envelope(Type.Object({items: Type.Array(Tag), revision: Revision})), ...errors}},
   }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     return success(await tags.list(guard.scope(req)), req.id);
