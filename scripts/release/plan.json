@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261226-app-read-performance",
-  "baseRevision": "0173e22bbbacfe9584cdee4383549bcee7baec1a",
+  "baseRevision": "2a47fbf58b30876763621d292cd4b9cec27a108d",
   "services": [
     "api-server",
     "admin"
