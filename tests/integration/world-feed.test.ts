@@ -32,7 +32,7 @@ const follow = (tag:string, headers:Headers=a, method:'PUT'|'DELETE'='PUT') =>
 
 async function seed(offset:number, age:string, tags:string[], mode='visible') {
   const id = base + offset;
-  const row = work(id,'文章'+offset,'正文'+offset,'douyin',0);
+  const row = await work(id,'文章'+offset,'正文'+offset,'douyin',0);
   const {rows:[item]} = await db.query(`INSERT INTO world_ingest_items
     (article_id,platform,platform_item_id,source_key,source_url,input_hash,first_seen_at,next_action)
     OVERRIDING SYSTEM VALUE VALUES ($1,'douyin',$2,'test-feed',$3,$4,

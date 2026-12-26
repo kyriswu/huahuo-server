@@ -27,6 +27,8 @@
 !scripts/healthcheck.mjs
 
 !scripts/rag-consistency.mjs
+!scripts/rebuild-world-index.mjs
+!scripts/verify-world-index.mjs
 !scripts/release/
 !scripts/release/**
 

@@ -19,7 +19,7 @@ function connections() {
   return {reader, writer, recall:new ManticoreWorldRecall(api)};
 }
 
-async function insert(writer: ManticoreWorldStore, entries: ReturnType<typeof work>[]) {
+async function insert(writer: ManticoreWorldStore, entries: Awaited<ReturnType<typeof work>>[]) {
   await writer.insertBlocks(entries.flatMap(row=>row.blocks));
   await writer.insertChunks(entries.flatMap(row=>row.chunks));
   for (const row of entries) await writer.replaceArticle(row.head);
@@ -28,7 +28,7 @@ async function insert(writer: ManticoreWorldStore, entries: ReturnType<typeof wo
 it.skipIf(!url)('ranks production Chinese tokens, filters timestamps and enforces the API reader role', async () => {
   const {reader,writer,recall} = connections();
   const base = randomInt(2**38,2**39);
-  const rows = worldCorpus(base);
+  const rows = await worldCorpus(base);
   await insert(writer,rows);
   await expect(reader.insertChunks([{...rows[0]!.chunks[0]!,id:base*100+98}])).rejects.toThrow();
   const signal = new AbortController().signal;
@@ -54,7 +54,7 @@ it.skipIf(!url)('refills past inactive versions, then respects a withdrawn work 
   const {reader,writer,recall} = connections();
   const key = randomInt(2**39,2**40);
   const query = 'prefixtest'+key;
-  const row = work(key,query,'当前可引用原文','xiaohongshu',0);
+  const row = await work(key,query,'当前可引用原文','xiaohongshu',0);
   const old = row.chunks[0]!;
   row.chunks = Array.from({length:45},(_,i)=>({...old,id:old.id+i,build_id:i+1}));
   row.head.active_build_id = 45;
@@ -73,7 +73,7 @@ it.skipIf(!url)('gates R0 by workload and discards judgment if a work is withdra
   const {writer} = connections();
   const base = randomInt(2**41,2**42);
   const query = 'evidence'+base;
-  const rows = [work(base,query,'设备一'),work(base+1,query,'设备二')];
+  const rows = await Promise.all([work(base,query,'设备一'),work(base+1,query,'设备二')]);
   await insert(writer,rows);
   const config = loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',WORLD_SAG2_ENABLED:'true',WORLD_SAG2_MAX_HOPS:'0',
     WORLD_SEARCH_MANTICORE_URL:url,WORLD_SEARCH_MANTICORE_TOKEN:process.env.TEST_MANTICORE_READER,
@@ -113,14 +113,14 @@ it.skipIf(!url)('joins three works over two independent required terms with froz
   const {writer,recall,reader} = connections();
   const base=randomInt(2**42,2**43);
   const query='start'+base, bridge='model'+base, end='sensor'+base;
-  const works=[
+  const works=await Promise.all([
     work(base,query,query+' '+bridge),
     work(base+1,'设备',bridge+' '+end),
     work(base+2,'原理',end+' 成像','douyin',1300,[],'transcript'),
     work(base+3,'范围外',bridge+' '+end,'bilibili'),
     work(base+4,'已过期',bridge+' '+end,'douyin',1199),
     work(base+5,'边界',end+' '+bridge,'douyin',1400),
-  ];
+  ]);
   await insert(writer,works);
   const signal=new AbortController().signal;
   const payload={query,platforms:['douyin'],publishedFromMs:1200,publishedBeforeMs:1400,strategy:'sag2'};
@@ -164,9 +164,9 @@ it.skipIf(!url)('invalidates all dependent ranks across concurrent R2 requests w
   const {writer}=connections();
   const base=randomInt(2**43,2**44);
   const query='start'+base,bridge='bridge'+base,last='end'+base;
-  const middle=work(base+1,'设备',bridge+' '+last);
-  await insert(writer,[work(base,query,query+' '+bridge),middle,work(base+2,'结论',last)]);
-  const next=buildChunks(middle.head,middle.sources,2,(base+1)*100+10);
+  const middle=await work(base+1,'设备',bridge+' '+last);
+  await insert(writer,await Promise.all([work(base,query,query+' '+bridge),middle,work(base+2,'结论',last)]));
+  const next=await buildChunks(middle.head,middle.sources,2,(base+1)*100+10);
   await writer.insertChunks(next);
   const config=loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',WORLD_SAG2_ENABLED:'true',
     WORLD_SAG2_MAX_HOPS:'2',WORLD_SEARCH_MANTICORE_URL:url,WORLD_SEARCH_MANTICORE_TOKEN:process.env.TEST_MANTICORE_READER,
@@ -211,7 +211,7 @@ it.skipIf(!url)('serves a cross-block transcript through the internal API, reope
   const key = randomInt(2**40,2**41);
   const query = 'citationtest'+key;
   const text = '甲'.repeat(4095)+'😀 '+query+' 落点。'+'乙'.repeat(1900);
-  const row = work(key,'训练视频',text,'bilibili',1801,[],'transcript');
+  const row = await work(key,'训练视频',text,'bilibili',1801,[],'transcript');
   await insert(writer,[row]);
   const config = loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',
     WORLD_SEARCH_MANTICORE_URL:url,WORLD_SEARCH_MANTICORE_TOKEN:process.env.TEST_MANTICORE_READER});
@@ -227,7 +227,7 @@ it.skipIf(!url)('serves a cross-block transcript through the internal API, reope
     expect(evidence.origin).toBe('asr');
     expect(evidence.text).toContain('😀 '+query);
     expect(evidence.text).toBe(text.slice(citation.start,citation.end));
-    const next = buildChunks(row.head,row.sources,2,key*100+50);
+    const next = await buildChunks(row.head,row.sources,2,key*100+50);
     await writer.insertChunks(next);
     await writer.replaceArticle({...row.head,active_build_id:2});
     await writer.removeBuild(key,1);

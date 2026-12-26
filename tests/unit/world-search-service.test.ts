@@ -9,7 +9,8 @@ import { WorldSearchService } from '../../src/modules/external-world/search/serv
 import { caller, work, worldCorpus } from '../world-search-fixture.js';
 import { withApplicationMetrics, type TaskMetrics } from '../../src/plugins/metrics.js';
 
-function fixture(rows = worldCorpus(0)) {
+async function fixture(rows?: Awaited<ReturnType<typeof work>>[]) {
+  rows ??= await worldCorpus(0);
   const heads:WorldArticle[] = rows.map(r=>r.head);
   const chunks = rows.flatMap(r=>r.chunks);
   const blocks = rows.flatMap(r=>r.blocks);
@@ -28,7 +29,7 @@ function fixture(rows = worldCorpus(0)) {
 }
 
 it('issues batched reads in rank order and returns only the agreed fields', async () => {
-  const {service,reader,heads,blocks} = fixture();
+  const {service,reader,heads,blocks} = await fixture();
   heads.reverse();
   blocks.reverse();
   const result = await service.search(caller,{query:'网球',limit:3});
@@ -45,7 +46,7 @@ it('issues batched reads in rank order and returns only the agreed fields', asyn
 });
 
 it('enforces platform intersection before searching and on citation reads', async () => {
-  const {service,reader,recall} = fixture();
+  const {service,reader,recall} = await fixture();
   const limited = {...caller,platforms:['bilibili'] as const};
   expect((await service.search(limited,{query:'x7',platforms:['douyin']})).status).toBe('empty');
   expect(recall.search).not.toHaveBeenCalled();
@@ -60,7 +61,7 @@ it('enforces platform intersection before searching and on citation reads', asyn
 });
 
 it('skips pending, withdrawn, nonpublic, mismatched and unsupported builds before taking evidence', async () => {
-  const {service,reader,heads,withdraw,chunks} = fixture();
+  const {service,reader,heads,withdraw,chunks} = await fixture();
   heads[0]!.active_build_id=0;
   heads[1]!.access_mode='private';
   heads[2]!.index_spec='incompatible';
@@ -72,8 +73,8 @@ it('skips pending, withdrawn, nonpublic, mismatched and unsupported builds befor
 });
 
 it('uses only unseen IDs in the enlarged prefix and reports saturation honestly', async () => {
-  const rows = Array.from({length:81},(_,i)=>work(i+1,'x7','正文'));
-  const {service,heads,reader,recall}=fixture(rows);
+  const rows = await Promise.all(Array.from({length:81},(_,i)=>work(i+1,'x7','正文')));
+  const {service,heads,reader,recall}=await fixture(rows);
   for (const head of heads.slice(0,79)) head.active_build_id=2;
   const result = await service.search(caller,{query:'x7'});
   expect(result).toMatchObject({status:'partial',stopReason:'window_limit',items:[{articleId:'80'}]});
@@ -85,8 +86,8 @@ it('uses only unseen IDs in the enlarged prefix and reports saturation honestly'
 });
 
 it('reserves room for distinct works, stops after a full pool and never reads out-of-scope blocks', async () => {
-  const rows = Array.from({length:24},(_,i)=>work(i+1,'x7','原'.repeat(2000)+'续'.repeat(120)));
-  const {service,reader,recall} = fixture(rows);
+  const rows = await Promise.all(Array.from({length:24},(_,i)=>work(i+1,'x7','原'.repeat(2000)+'续'.repeat(120))));
+  const {service,reader,recall} = await fixture(rows);
   const result = await service.search(caller,{query:'x7',limit:10});
   expect(result.status).toBe('ok');
   expect(result.items.map(item=>item.articleId)).toEqual(rows.slice(0,10).map(row=>String(row.head.article_id)));
@@ -96,17 +97,17 @@ it('reserves room for distinct works, stops after a full pool and never reads ou
 });
 
 it('does not mask a failed final directory check with earlier verified hits', async () => {
-  const {service,reader,heads} = fixture();
+  const {service,reader,heads} = await fixture();
   reader.readArticles.mockResolvedValueOnce(heads).mockRejectedValueOnce(new SearchIndexError('WORLD_STORE_UNAVAILABLE',true));
   await expect(service.search(caller,{query:'x7'})).rejects.toMatchObject({code:'WORLD_SEARCH_UNAVAILABLE'});
   expect(reader.readBlocks).toHaveBeenCalledTimes(1);
 });
 
 it('uses a source block once, drops redundant spans and preserves cross-block UTF-16 quotes', async () => {
-  const row = work(1,'x7','甲'.repeat(4095)+'😀落点'+'乙'.repeat(2200),'douyin',0,[],'transcript');
+  const row = await work(1,'x7','甲'.repeat(4095)+'😀落点'+'乙'.repeat(2200),'douyin',0,[],'transcript');
   const cross = row.chunks.find(c=>c.last_block_id!==c.first_block_id)!;
   row.chunks=[cross,{...cross,id:199},row.chunks[1]!,row.chunks[0]!];
-  const {service,reader}=fixture([row]);
+  const {service,reader}=await fixture([row]);
   const result = await service.search(caller,{query:'x7'});
   const item = result.items[0]!;
   expect(item.publishedMs).toBeNull();
@@ -121,7 +122,7 @@ it('uses a source block once, drops redundant spans and preserves cross-block UT
 });
 
 it.each(['withdraw','rotate','private','change','identity','url','manifest'])('fails closed during source I/O on %s', async action => {
-  const {service,reader,heads,withdraw,blocks}=fixture([work(1,'x7','目标文字')]);
+  const {service,reader,heads,withdraw,blocks}=await fixture([await work(1,'x7','目标文字')]);
   reader.readBlocks.mockImplementationOnce(async () => {
     if (action==='withdraw') withdraw(1);
     if (action==='rotate') heads[0]={...heads[0]!,active_build_id:2};
@@ -136,16 +137,19 @@ it.each(['withdraw','rotate','private','change','identity','url','manifest'])('f
 });
 
 it('enforces the code point budget even when a source block has a valid digest', async () => {
-  const valid = fixture([work(1,'x7','😀'.repeat(2000))]);
+  const valid = await fixture([await work(1,'x7','😀'.repeat(2000))]);
+  // Exercise the reader's full 2,000-code-point ceiling independently of the core size.
+  valid.chunks[0]!.end_utf16=valid.blocks[0]!.end_utf16;
+  valid.chunks[0]!.fragment_hash=valid.blocks[0]!.block_hash;
   expect((await valid.service.search(caller,{query:'x7'})).items[0]!.evidence[0]!.text).toHaveLength(4000);
-  const {service,chunks,blocks}=fixture([work(1,'x7','甲'.repeat(2001))]);
+  const {service,chunks,blocks}=await fixture([await work(1,'x7','甲'.repeat(2001))]);
   chunks[0]!.end_utf16=blocks[0]!.end_utf16;
   chunks[0]!.fragment_hash=blocks[0]!.block_hash;
   await expect(service.search(caller,{query:'x7'})).rejects.toMatchObject({statusCode:502,code:'WORLD_INTEGRITY_MISMATCH'});
 });
 
 it.each(['fragment','manifest','block','missing'])('never treats corrupt %s as an empty result', async kind => {
-  const {service,heads,blocks,chunks}=fixture([work(1,'x7','正文')]);
+  const {service,heads,blocks,chunks}=await fixture([await work(1,'x7','正文')]);
   if (kind==='fragment') chunks[0]!.fragment_hash='0'.repeat(64);
   if (kind==='manifest') heads[0]!.parts_json='invalid';
   if (kind==='block') blocks[0]!.raw_text='伪造';
@@ -154,7 +158,7 @@ it.each(['fragment','manifest','block','missing'])('never treats corrupt %s as a
 });
 
 it('aborts ongoing work and distinguishes timeout, cancellation and unavailable storage', async () => {
-  const {service,recall,reader} = fixture();
+  const {service,recall,reader} = await fixture();
   const controller = new AbortController();
   recall.search.mockImplementationOnce(()=>new Promise(()=>{}));
   const pending = service.search(caller,{query:'x7'},controller.signal);
@@ -171,8 +175,8 @@ it('aborts ongoing work and distinguishes timeout, cancellation and unavailable 
 
 const authorized = {...caller,allowJev:true};
 const input = {query:'训练营的设备型号是什么',strategy:'sag2',limit:2} as const;
-function judging(count=16,provider:'jevmodel'|'typesafe'='jevmodel') {
-  const f = fixture(Array.from({length:count},(_,i)=>work(i+1,'标题'+i,'设备样本'+i)));
+async function judging(count=16,provider:'jevmodel'|'typesafe'='jevmodel') {
+  const f = await fixture(await Promise.all(Array.from({length:count},(_,i)=>work(i+1,'标题'+i,'设备样本'+i))));
   const config = {model:'jev-1.16.0',timeoutMs:10000};
   const fetchImpl = vi.fn(async (_url:unknown, init?:RequestInit)=>{
     const body = JSON.parse(String(init?.body));
@@ -189,7 +193,7 @@ function judging(count=16,provider:'jevmodel'|'typesafe'='jevmodel') {
 }
 
 it.each(['jevmodel','typesafe'] as const)('uses a full R0 pool before grouping, with provider capacity %s',async provider=>{
-  const {search,fetchImpl,reader,log} = judging(16,provider);
+  const {search,fetchImpl,reader,log} = await judging(16,provider);
   const result = await search.search(authorized,input);
   expect(result).toMatchObject({requestedStrategy:'sag2',executedStrategy:'sag2',status:'ok',
     stopReason:'reranked',scoringRounds:1,expansionRounds:0});
@@ -212,7 +216,7 @@ it.each(['jevmodel','typesafe'] as const)('uses a full R0 pool before grouping, 
 });
 
 it('keeps lexical order on equal scores, requires an explicit grant and skips empty pools',async()=>{
-  const {search,service,fetchImpl} = judging(3);
+  const {search,service,fetchImpl} = await judging(3);
   const denied = await search.search(caller,input);
   expect(denied).toMatchObject({status:'degraded',stopReason:'disabled',executedStrategy:'direct'});
   expect((await service.search(authorized,input)).stopReason).toBe('disabled');
@@ -224,7 +228,7 @@ it('keeps lexical order on equal scores, requires an explicit grant and skips em
 });
 
 it.each([429,502,200])('discards a partial round for a failed or invalid batch, status %i',async code=>{
-  const {search,fetchImpl,log} = judging();
+  const {search,fetchImpl,log} = await judging();
   fetchImpl.mockResolvedValueOnce(Response.json({answers:{}},{status:code}));
   const result = await search.search(authorized,input);
   expect(result).toMatchObject({status:'degraded',executedStrategy:'direct',stopReason:'model_unavailable',scoringRounds:0});
@@ -235,7 +239,7 @@ it.each([429,502,200])('discards a partial round for a failed or invalid batch, 
 });
 
 it('revalidates dependencies below the limit after inference and discards influenced scores',async()=>{
-  const {search,reader,heads,withdraw} = judging();
+  const {search,reader,heads,withdraw} = await judging();
   const initial=[...heads];
   reader.readArticles.mockResolvedValueOnce(initial).mockResolvedValueOnce(initial).mockImplementationOnce(async()=>{
     withdraw(15);
@@ -248,7 +252,7 @@ it('revalidates dependencies below the limit after inference and discards influe
 });
 
 it('accounts for in-flight Jev usage on cancellation without disclosing the question',async()=>{
-  const {search,judge}=judging(1,'typesafe');
+  const {search,judge}=await judging(1,'typesafe');
   const abort=new AbortController();
   vi.spyOn(judge,'evaluateService').mockImplementationOnce(()=>{
     abort.abort();
@@ -263,7 +267,7 @@ it('accounts for in-flight Jev usage on cancellation without disclosing the ques
 });
 
 it('reserves time for final checks and never turns failed authorization into a fallback',async()=>{
-  const {search,judge} = judging(2);
+  const {search,judge} = await judging(2);
   const evaluate = vi.spyOn(judge,'evaluateService');
   evaluate.mockRejectedValueOnce(new JevError('JEV_TIMEOUT'));
   expect(await search.search(authorized,input)).toMatchObject({status:'degraded',stopReason:'budget'});
@@ -276,10 +280,10 @@ const question={query:'root7',strategy:'sag2',limit:10} as const;
 function page(...keys:number[]) {
   return {hits:keys.map((key,i)=>({chunkId:key*100,rank:i+1,weight:100-i})),hasMore:false};
 }
-function chain(maxHops=2,body='root7 x7') {
-  const f=fixture([work(1,'入口',body),work(2,'中间','x7 z9'),work(3,'终点','z9')]);
+async function chain(maxHops=2,body='root7 x7') {
+  const f=await fixture(await Promise.all([work(1,'入口',body),work(2,'中间','x7 z9'),work(3,'终点','z9')]));
   f.recall.search.mockResolvedValue(page(1));
-  const {judge,log,fetchImpl}=judging(1,'typesafe');
+  const {judge,log,fetchImpl}=await judging(1,'typesafe');
   const index={
     countBody:vi.fn(async (term?:string)=>term?2:100),
     follow:vi.fn(async (_plan:unknown,term:string)=>term==='x7'?page(1,2):page(2,3)),
@@ -289,7 +293,7 @@ function chain(maxHops=2,body='root7 x7') {
 }
 
 it.each([0,1,2])('honors the server hop limit %i, including the R0-only rollback',async maxHops=>{
-  const {search,index,log,fetchImpl}=chain(maxHops);
+  const {search,index,log,fetchImpl}=await chain(maxHops);
   const result=await search.search(authorized,question);
   expect(result).toMatchObject({status:'ok',scoringRounds:maxHops+1,expansionRounds:maxHops,
     stopReason:maxHops?'hop_limit':'reranked'});
@@ -303,18 +307,18 @@ it.each([0,1,2])('honors the server hop limit %i, including the R0-only rollback
 });
 
 it('stops before counting when scores are zero or only title, question and numeric noise remain',async()=>{
-  const {search,index,fetchImpl}=chain();
+  const {search,index,fetchImpl}=await chain();
   fetchImpl.mockResolvedValueOnce(Response.json({model:'jev-1.16.0',answers:{e00:{type:'noul',noul:0}},
     usage:{input_tokens:12,output_tokens:1}}));
   expect((await search.search(authorized,question)).stopReason).toBe('no_seed');
   expect(index.countBody).not.toHaveBeenCalled();
-  const other=chain(2,'root7 1234。');
+  const other=await chain(2,'root7 1234。');
   expect((await other.search.search(authorized,question)).stopReason).toBe('no_term');
   expect(other.index.countBody).not.toHaveBeenCalled();
 });
 
 it('does not rescore old or invisible hits, and enlarges each exhausted prefix only once',async()=>{
-  const {search,index,fetchImpl,withdraw,reader}=chain();
+  const {search,index,fetchImpl,withdraw,reader}=await chain();
   withdraw(2);
   index.follow.mockResolvedValue({...page(1,2),hasMore:true});
   expect(await search.search(authorized,question)).toMatchObject({status:'partial',stopReason:'window_limit',
@@ -326,7 +330,7 @@ it('does not rescore old or invisible hits, and enlarges each exhausted prefix o
 });
 
 it('retains the last complete scores on statistics failures but propagates access and branch errors',async()=>{
-  const {search,index,fetchImpl}=chain();
+  const {search,index,fetchImpl}=await chain();
   const unavailable=new SearchIndexError('WORLD_STORE_UNAVAILABLE',true);
   index.countBody.mockRejectedValueOnce(unavailable);
   expect(await search.search(authorized,question)).toMatchObject({status:'degraded',stopReason:'stats_unavailable',
@@ -340,7 +344,7 @@ it('retains the last complete scores on statistics failures but propagates acces
 });
 
 it.each([1,2])('discards the entire failed expansion R%i and reports its cost separately',async failed=>{
-  const {search,fetchImpl,log}=chain();
+  const {search,fetchImpl,log}=await chain();
   const success=fetchImpl.getMockImplementation()!;
   for (let i=0;i<failed;i++) fetchImpl.mockImplementationOnce(success);
   fetchImpl.mockResolvedValueOnce(Response.json({answers:{e00:{type:'noul',noul:1}}}));
@@ -353,11 +357,11 @@ it.each([1,2])('discards the entire failed expansion R%i and reports its cost se
 });
 
 it('rechecks both historical and newly added context before model dispatch and after the final call',async()=>{
-  const f=chain();
+  const f=await chain();
   f.index.follow.mockImplementationOnce(async()=>{f.withdraw(1);return page(2);});
   expect(await f.search.search(authorized,question)).toMatchObject({stopReason:'index_changed',items:[]});
   expect(f.fetchImpl).toHaveBeenCalledTimes(1);
-  const g=chain();
+  const g=await chain();
   const ok=g.fetchImpl.getMockImplementation()!;
   g.fetchImpl.mockImplementationOnce(ok).mockImplementationOnce(ok).mockImplementationOnce(async(...args)=>{
     g.withdraw(2);
@@ -371,12 +375,12 @@ it('rechecks both historical and newly added context before model dispatch and a
 });
 
 it('cancels expansion without falling back, and returns R0 on a soft model timeout',async()=>{
-  const f=chain();
+  const f=await chain();
   const controller=new AbortController();
   f.index.follow.mockImplementationOnce(async()=>{controller.abort();return page(2);});
   await expect(f.search.search(authorized,question,controller.signal)).rejects.toMatchObject({statusCode:499});
   expect(f.fetchImpl).toHaveBeenCalledTimes(1);
-  const g=chain();
+  const g=await chain();
   g.index.follow.mockImplementationOnce(async()=>{
     vi.spyOn(g.judge,'evaluateService').mockRejectedValueOnce(new JevError('JEV_TIMEOUT'));
     return page(2);
@@ -386,10 +390,10 @@ it('cancels expansion without falling back, and returns R0 on a soft model timeo
 });
 
 it('bounds three full pools, interleaves branches and shares context across provider batches',async()=>{
-  const rows=Array.from({length:56},(_,i)=>work(i+1,'title'+(i+1),'root7 term'+(i+1)));
-  const {reader,recall}=fixture(rows);
+  const rows = await Promise.all(Array.from({length:56},(_,i)=>work(i+1,'title'+(i+1),'root7 term'+(i+1))));
+  const {reader,recall}=await fixture(rows);
   recall.search.mockResolvedValue(page(...Array.from({length:16},(_,i)=>i+1)));
-  const {judge,log,fetchImpl}=judging();
+  const {judge,log,fetchImpl}=await judging();
   const follow=vi.fn(async (_plan:unknown,term:string)=>{
     const first=term==='term10'?17:term==='term4'?27:term==='term1'?37:47;
     return page(1,first,...Array.from({length:10},(_,i)=>first+i+1));
@@ -414,7 +418,7 @@ it('bounds three full pools, interleaves branches and shares context across prov
 });
 
 it('cancels sibling frequency requests and preserves the previously judged pool',async()=>{
-  const {reader,recall,judge,index}=chain();
+  const {reader,recall,judge,index}=await chain();
   const pending:AbortSignal[]=[];
   const search=new WorldSearchService(reader,recall,undefined,judge,{maxHops:1,index:{
     follow:index.follow,
@@ -431,7 +435,7 @@ it('cancels sibling frequency requests and preserves the previously judged pool'
 });
 
 it('lets the final round overturn protected seeds and earlier high scores',async()=>{
-  const {search,fetchImpl}=chain();
+  const {search,fetchImpl}=await chain();
   for (const scores of [[1],[0.98,0.04],[0,0.5,0.93]]) {
     fetchImpl.mockResolvedValueOnce(Response.json({model:'jev-1.16.0',usage:{input_tokens:123,output_tokens:20},
       answers:Object.fromEntries(scores.map((noul,i)=>['e0'+i,{type:'noul',noul}]))}));

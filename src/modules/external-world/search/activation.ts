@@ -1,4 +1,4 @@
-import { advance } from '../../../lib/document-processing/cuts.js';
+import { advanceCodePoints } from '../../../lib/document-processing/source-spans.js';
 import { ServiceHttpError } from '../../../integrations/http-client.js';
 import { SearchIndexError } from '../../../lib/search-index/types.js';
 import { worldToken, type WorldExpansionPort } from '../../../lib/search-index/world-recall.js';
@@ -37,7 +37,7 @@ function* spans(text:string) {
   for (const {index,segment} of sentences.segment(text)) {
     const limit = index + segment.length;
     for (let start=index;start<limit;) {
-      const end = advance(text,start,limit,120);
+      const end = advanceCodePoints(text,start,limit,120);
       yield {start,end,text:text.slice(start,end)};
       start=end;
     }

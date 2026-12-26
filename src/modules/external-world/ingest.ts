@@ -161,7 +161,7 @@ async function index(lease:Lease,store:WorldStore,previous?:IndexPlan) {
     }
     if (previous.spec!==indexSpec) previous=undefined;
   }
-  const chunks = buildChunks(head,await readSources(store,head,lease.signal),1,1);
+  const chunks = await buildChunks(head,await readSources(store,head,lease.signal),1,1,lease.signal);
   const plan = previous ?? await lease.prepare<IndexPlan>(async tx => {
     const build=await reserve(tx,'build',1);
     // A restored PG counter must never append rows to the already visible build.

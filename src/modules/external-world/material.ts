@@ -1,6 +1,5 @@
 import { canonical, digest } from '../../lib/crypto.js';
-import { splitText, textChunkMaxChars, textChunkOverlapChars } from '../../lib/document-processing/chunker.js';
-import { advance } from '../../lib/document-processing/cuts.js';
+import { advanceCodePoints, CHUNK_RULE_VERSION, splitSourceSpans } from '../../lib/document-processing/source-spans.js';
 import type { WorldArticle, WorldBlock, WorldChunkInput } from '../../integrations/search-index/world.js';
 import type { WorldMaterial } from './provider.js';
 
@@ -9,7 +8,8 @@ const blockSize = 4096;
 const maxLength = 2_000_000;
 const maxChunks = 8192;
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
-export const indexSpec = `world-${textChunkMaxChars}-${textChunkOverlapChars}-zh-icu-${process.versions.icu}-v1`;
+export const worldChunkRules = {version:CHUNK_RULE_VERSION, maxChars:2000, overlapChars:50, reserveOverlap:true} as const;
+export const indexSpec = `world-${worldChunkRules.maxChars}-${worldChunkRules.overlapChars}-zh-icu-${process.versions.icu}-${worldChunkRules.version}-reserved`;
 const partOrder = ['body', 'subtitle', 'transcript'];
 type Part = WorldMaterial['parts'][number];
 export interface PartInfo extends Pick<Part,'part'|'origin'> {
@@ -55,7 +55,7 @@ export function splitMaterial(articleId: number, material: WorldMaterial, first 
     ensure(validText(text) && text.trim() && (origin === 'platform' || origin === 'asr'), 'WORLD_TEXT_INVALID');
     const blocks: WorldBlock[] = [];
     for (let start = 0; start < text.length;) {
-      const end = advance(text, start, text.length, blockSize);
+      const end = advanceCodePoints(text, start, text.length, blockSize);
       const raw = text.slice(start, end);
       blocks.push({ id:first++, article_id:articleId, part, ordinal:blocks.length, start_utf16:start,
         end_utf16:end, raw_text:raw, block_hash:digest(raw) });
@@ -142,19 +142,22 @@ export function worldTerms(text: string) {
   return terms.join(' ');
 }
 
-export function buildChunks(head: WorldArticle, sources: Source[], build: number, first: number): WorldChunkInput[] {
+export async function buildChunks(head: WorldArticle, sources: Source[], build: number, first: number, signal?:AbortSignal): Promise<WorldChunkInput[]> {
   const chunks: WorldChunkInput[] = [];
   const title = worldTerms(head.title_raw);
   const topicTerms = worldTerms(topics(head.topics_json).join(' '));
   for (const {info, text, blocks} of sources) {
     let lo = 0, hi = 0;
-    for (const {ordinal, start, end, coreStart, content, contentHash} of splitText(text)) {
+    const spans = await splitSourceSpans(text,0,text.length,worldChunkRules,signal);
+    for (const [ordinal,{start,end,coreStart}] of spans.entries()) {
+      signal?.throwIfAborted();
       ensure(end > coreStart && chunks.length < maxChunks, 'WORLD_CHUNK_LIMIT');
+      const content = text.slice(start,end);
       while (blocks[lo]!.end_utf16 <= start) lo++;
       while (blocks[hi]!.end_utf16 < end) hi++;
       chunks.push({id:first + chunks.length, article_id:head.article_id, build_id:build, part:info.part,
         ordinal, start_utf16:start, end_utf16:end, first_block_id:blocks[lo]!.id,
-        last_block_id:blocks[hi]!.id, fragment_hash:contentHash, platform:head.platform,
+        last_block_id:blocks[hi]!.id, fragment_hash:digest(content), platform:head.platform,
         published_ms:head.published_ms, title_terms:title, topic_terms:topicTerms, heading_terms:'', body_terms:worldTerms(content)});
     }
   }
