@@ -15,12 +15,12 @@ if (!['test', 'development'].includes(config.appEnv) || !config.worldEnabled || 
 }
 const pool = poolFor(config);
 const store = new ManticoreWorldStore(config.manticore);
-const report = { spec: indexSpec, apply: !!apply, current: 0, pending: 0, queued: 0 };
+const report = { spec: indexSpec, apply: !!apply, current: 0, pending: 0, queued: 0, retiring: 0, blocked: 0 };
 try {
   let after = 0;
   for (;;) {
     const { rows } = await pool.query(`
-      SELECT i.article_id, i.input_hash, i.next_action
+      SELECT i.article_id, i.input_hash, i.next_action, i.pending_plan->>'stage' AS stage
       FROM world_ingest_items i
       WHERE i.article_id > $1 AND i.revoked_at IS NULL
         AND EXISTS (SELECT 1 FROM world_changes c
@@ -31,6 +31,8 @@ try {
     for (const row of rows) {
       const id = Number(row.article_id);
       const head = heads.get(id);
+      if (row.stage === 'cleanup') report.retiring++;
+      if (row.next_action === 'blocked') report.blocked++;
       if (!head || head.material_state !== 'complete' || head.input_hash !== row.input_hash) {
         throw Error('WORLD_REBUILD_SOURCE_MISMATCH');
       }
