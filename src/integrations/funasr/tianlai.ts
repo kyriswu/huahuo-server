@@ -5,11 +5,12 @@ import type { TianlaiConfig } from '../../config/tianlai.js';
 import { parseTranscript, type FunAsrEvent } from './client.js';
 
 export const tianlaiUrl = 'https://asr.tencentcloudapi.com';
-export const tianlaiMaxBytes = 5_000_000;
+export const tianlaiMaxBytes = 1_000_000_000;
 export const tianlaiTimeoutMs = 60_000;
 
-export function tianlaiInputError(bytes: number, fileName: string) {
+export function tianlaiInputError(bytes: number, fileName: string, seconds: number | null) {
   if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > tianlaiMaxBytes) return 'TIANLAI_UNSUPPORTED_SIZE';
+  if (seconds !== null && seconds > 5 * 3600) return 'TIANLAI_UNSUPPORTED_DURATION';
   if (!/\.(wav|mp3|m4a|aac|amr|ogg|opus|flac)$/iu.test(fileName)) return 'TIANLAI_UNSUPPORTED_FORMAT';
   return null;
 }
@@ -53,10 +54,9 @@ export class TianlaiClient {
     });
   }
 
-  async submit(audio: Buffer, submissionId: string) {
+  async submit(url: string, submissionId: string) {
     const response = await this.client.CreateRecTask({
-      EngineModelType: model, ChannelNum: 1, ResTextFormat: 1, SourceType: 1,
-      Data: audio.toString('base64'), DataLen: audio.length,
+      EngineModelType: model, ChannelNum: 1, ResTextFormat: 1, SourceType: 0, Url: url,
       SpeakerDiarization: 1, SpeakerNumber: 0,
       ...(this.config.hotwords && { HotwordList: this.config.hotwords }),
     });

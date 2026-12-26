@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261226-tianlai-user-asr",
-  "baseRevision": "06de65a4a99ec09a463f4e4651a0f145ca80f4d3",
+  "id": "20261226-tianlai-oss-url",
+  "baseRevision": "0173e22bbbacfe9584cdee4383549bcee7baec1a",
   "services": [
     "worker"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有任务归属与上传记录判断天籁资格，无需迁移或回填。"
+      "reason": "复用现有对象引用、音频时长和转写任务记录，无需迁移或回填。"
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 按用户归属判断首次转写的天籁资格，覆盖用户上传、第三方音视频链接和聊天媒体。API、Scheduler、Admin 和 H5 无需更新。My World 后台采集继续只使用 GPU。",
-    "steps": "沿用现有配置更新 Worker。核对天籁开关，检查用户链接的转写结果、算力来源、费用结算和超限回退。检查后台采集只分配 GPU。",
+    "impact": "Worker 为选中天籁的用户任务签发 OSS 临时读链接。API、Scheduler、Admin 和 H5 无需更新。My World 后台采集继续只使用 GPU。",
+    "steps": "沿用现有内网 OSS 和公网签名端点更新 Worker。核对天籁开关，用短录音、超过 5 MB 的音频和视频链接验证转写结果、算力来源与提交次数。检查后台采集只分配 GPU。",
     "recovery": "按上一成功回执恢复 Worker。已选定天籁的任务沿用已记录的远端任务号和结果查询，避免重复提交。"
   },
   "smoke": "health"

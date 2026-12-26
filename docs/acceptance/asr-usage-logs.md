@@ -15,7 +15,7 @@ Server 沿用签名回调和补查交付。转写任务结案时在同一 Postgr
 
 ## 天籁回退原因
 
-在「用量与日志 → 语音转写 → 详情」查看。Admin 接口 `GET /admin/api/v1/asr/transcription-logs?taskId=<任务 ID>` 返回两个独立字段。 `errorCode` 记录最终任务错误，`tianlaiErrorCode` 记录跳过天籁或转回算力池的原因。GPU 接手成功时，前者为空，后者保留。启用天籁后，超限或格式不支持的音频在排队时记录原因，直接等待算力池处理。
+在「用量与日志 → 语音转写 → 详情」查看。Admin 接口 `GET /admin/api/v1/asr/transcription-logs?taskId=<任务 ID>` 返回两个独立字段。 `errorCode` 记录最终任务错误，`tianlaiErrorCode` 记录转回算力池的原因。GPU 接手成功时，前者为空，后者保留。选中天籁后，Worker 在提交前检查音频和临时链接。检查失败时回到算力池，提交次数只计实际发起的提交。
 
 | 情况 | 记录内容 |
 | --- | --- |
@@ -23,7 +23,8 @@ Server 沿用签名回调和补查交付。转写任务结案时在同一 Postgr
 | 查询遇到鉴权或参数错误 | 保留腾讯云错误码并回退。其他临时查询错误记录在 Worker 日志，继续轮询 |
 | 天籁任务状态 0、1、2、3 | 分别表示等待、执行、成功、失败。状态 3 记 `TIANLAI_TASK_FAILED`，缺失或未知状态记 `TIANLAI_INVALID_STATUS` |
 | 超时或提交结果未知 | `TIANLAI_TIMEOUT`、`TIANLAI_SUBMISSION_UNKNOWN` |
-| 音频不符合上传条件 | `TIANLAI_UNSUPPORTED_SIZE`、`TIANLAI_UNSUPPORTED_FORMAT`、`TIANLAI_AUDIO_SIZE_MISMATCH` |
+| 音频不符合 URL 模式条件 | `TIANLAI_UNSUPPORTED_SIZE`、`TIANLAI_UNSUPPORTED_FORMAT`、`TIANLAI_UNSUPPORTED_DURATION` |
+| 公网签名链接生成失败或不可用 | `TIANLAI_URL_UNAVAILABLE` |
 | 任务号或结果异常 | `TIANLAI_INVALID_TASK_ID`、`TIANLAI_INCOMPLETE_RESULT`、`TIANLAI_INVALID_RESULT` |
 | 处理期间关闭天籁 | `TIANLAI_DISABLED` |
 

@@ -5,10 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FunAsrClient, verifyFunAsrCallback } from '../../src/integrations/funasr/client.js';
 import { tianlaiInputError } from '../../src/integrations/funasr/tianlai.js';
 
-it('checks the raw audio size and format before assigning a Tianlai upload', () => {
-  expect(tianlaiInputError(5_000_000, 'audio.wav')).toBeNull();
-  expect(tianlaiInputError(5_000_001, 'audio.wav')).toBe('TIANLAI_UNSUPPORTED_SIZE');
-  expect(tianlaiInputError(32_044, 'video.mp4')).toBe('TIANLAI_UNSUPPORTED_FORMAT');
+it('checks the Tianlai URL limits and accepts audio beyond the direct upload limit', () => {
+  expect(tianlaiInputError(5_000_001, 'audio.wav', null)).toBeNull();
+  expect(tianlaiInputError(1_000_000_000, 'audio.wav', 18_000)).toBeNull();
+  expect(tianlaiInputError(1_000_000_001, 'audio.wav', null)).toBe('TIANLAI_UNSUPPORTED_SIZE');
+  expect(tianlaiInputError(32_044, 'audio.wav', 18_001)).toBe('TIANLAI_UNSUPPORTED_DURATION');
+  expect(tianlaiInputError(32_044, 'video.mp4', null)).toBe('TIANLAI_UNSUPPORTED_FORMAT');
 });
 
 const taskId = 'task_' + 'a'.repeat(32);
