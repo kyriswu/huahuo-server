@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261226-diagnostics-visuals",
-  "baseRevision": "f613ec98685e1322bbb6e1f4091efb581344545e",
+  "id": "20261226-diagnostics-queue-samples",
+  "baseRevision": "2f3e2787c10f9c5d13f9317bbf7b355255c1ebbb",
   "services": [
     "admin"
   ],
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 独立加载排障面板、会话及只读日志和监控工具。API、Worker、Scheduler、H5 无相关入口。",
-    "steps": "更新 Admin，核对健康与排障助手的日志及监控图表、截图鉴权和新对话。",
-    "recovery": "按上次成功回执恢复 Admin，原会话可继续读取。"
+    "impact": "Admin 排障面板暂停创建研发任务，并在录音排查时优先展示转写队列。API、Worker、Scheduler、H5 无此调用。",
+    "steps": "更新 Admin，核对转写队列与 Grafana 采样以及旧对话的任务提交限制。",
+    "recovery": "按上次成功回执恢复 Admin，确认研发任务入口状态。"
   },
   "smoke": "health"
 }

@@ -40,6 +40,25 @@ describe('read-only runtime investigation', () => {
     }
   });
 
+  it('keeps the requested queue when more than four queues have zero waiting tasks', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async input => {
+      const query = new URL(String(input)).searchParams.get('query');
+      const result = query?.includes('task_pending') ?
+        ['documents', 'indexing', 'maintenance', 'voiceprint', 'transcription'].map(queue => ({
+          metric: { queue }, values: [[now - 30, '0'], [now, '0']],
+        })) : [];
+      return Response.json({ status: 'success', data: { resultType: 'matrix', result } });
+    });
+    const chart = vi.fn();
+    const text = await new RuntimeDiagnostics(test, cluster, fetcher)
+      .inspect({ topic: 'queues' }, signal, chart, '录音转写队列有积压吗？');
+    expect(text).toContain('queue=transcription：起点 0，峰值 0');
+    expect(chart).toHaveBeenCalledWith(expect.objectContaining({
+      title: '各队列等待任务数', context: expect.stringContaining('queue=transcription'),
+      points: [expect.objectContaining({ value: 0 }), expect.objectContaining({ value: 0 })],
+    }));
+  });
+
   it('aggregates multiple service logs and K8s events without returning raw text or accepting arbitrary endpoints', async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async input => {
       const url = new URL(String(input)), query = url.searchParams.get('query');
