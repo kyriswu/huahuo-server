@@ -1,3 +1,4 @@
+import { compressLargeJson } from '../../http/compress-json.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
@@ -94,11 +95,11 @@ export function registerKubernetesDashboardRoutes(app: FastifyInstance, guard: A
     terminals.close((req.params as KubernetesTerminalSession).id, guard.scope(req));
     return success({ accepted: true as const }, req.id);
   });
-  app.get(`${prefix}/overview`, { preHandler: read, schema: { response: { 200: Envelope(KubernetesOverview), ...errors } } }, async (req, reply) => {
+  app.get(`${prefix}/overview`, { preHandler: read, onSend: compressLargeJson, schema: { response: { 200: Envelope(KubernetesOverview), ...errors } } }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     return success(await dashboard.overview(), req.id);
   });
-  app.get(`${prefix}/history`, { preHandler: read, schema: { response: { 200: Envelope(KubernetesHistory), ...errors } } }, async (req, reply) => {
+  app.get(`${prefix}/history`, { preHandler: read, onSend: compressLargeJson, schema: { response: { 200: Envelope(KubernetesHistory), ...errors } } }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     return success(await dashboard.history(), req.id);
   });
