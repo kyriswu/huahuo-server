@@ -40,7 +40,7 @@ export function resultBadge(id) {
 export function oneResult(id) {
   const f=samples.features[id],s=representative(id)
   const key=id
-  return `<div class="actualBox"><div class="flex sectionHead"><h3>本次实测</h3><span>${esc(f.evidence)}</span></div>
+  return `<div class="actualBox"><div class="flex sectionHead"><h3>12 月 25 日实测记录</h3><span>${esc(f.evidence)}</span></div>
     ${s?`<p><b class="measureValue">${money(s.avg)}</b> ${esc(condition(id))} · ${s.known} 个样本</p>`:''}
     <p>${esc(f.why)}</p>
     ${f.tasks?`<p>整个入口测试了 ${f.tasks} 次，发出 ${f.calls} 笔请求，共 ${money(f.total)}。包括不同用量的尝试。</p>`:''}
@@ -107,6 +107,7 @@ export function showFeatureSamples(id) {
 export function setupSamples() {
   const {bill}=samples
   $('#experiment').innerHTML=`<p>${samples.day} 用合成材料调用真实模型，按独立项目官方导出核对。相同请求可能出现在多个场景中，请勿把各行相加。</p>
+    <button class="linkBtn" data-audit-link="">12 月 26 日补充的流程和账单，见 20 项核对 →</button>
     <div class="factRow">
       <div>测试总额<b>${money(bill.amount,2)}</b><small>原值 ${money(bill.amount)}</small></div>
       <div>模型请求<b>${fmt(bill.models)}</b><small>独立联网另 ${bill.search+bill.fetch} 笔</small></div>

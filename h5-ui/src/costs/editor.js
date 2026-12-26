@@ -1,6 +1,8 @@
 /* global document, localStorage, setTimeout, clearTimeout, Blob, URL */
 import { data, rates, defaults, resolve, safeEdits, change, clean, primary, llmKeys, routes, agentRates } from './pricing.js'
 
+import { checks } from './checks.js'
+
 export const $ = selector => document.querySelector(selector)
 export const all = selector => [...document.querySelectorAll(selector)]
 export const esc = value => String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -13,7 +15,7 @@ export function fmt(v,d=8,min=0) {
 }
 export const money = (v,d=8) => Number.isFinite(v)?'¥'+fmt(v,d,2):'—'
 export const exact = (v,d=8) => Number.isFinite(v) ? String(Number(v.toFixed(d))) : ''
-export const priced = (id,v) => v==null?'待核算':rates[id].currency==='USD'?'US$'+fmt(v,8,3):money(v)
+export const priced = (id,v) => v==null?'待核算':rates[id].currency==='USD'?'US$'+fmt(v,8,3):money(v,v>0&&v<.001?10:8)
 export const links = ids => [...new Set(ids)].filter(k=>data.refs[k]).map(k=>{
   const [name,url]=data.refs[k]
   return url?`<a target="_blank" rel="noopener noreferrer" href="${esc(url)}">${esc(name)} ↗</a>`:`<span class="muted">${esc(name)}</span>`
@@ -57,7 +59,7 @@ const byType={
   '基建':['H04','H05'], '合同':['G02','G03','G04'],
 }
 const special={B08:llmKeys,F05:['jevPromo','jev','fx'],C03:llmKeys,A04:['A05','A06'],E05:['B02'],H06:llmKeys}
-export const related = item => [...new Set([primary(item.id),...(byType[item.rate]||[]),...(special[item.id]||[])])]
+export const related = item => [...new Set([primary(item.id),...(checks[item.id]?.keys||[]),...(byType[item.rate]||[]),...(special[item.id]||[])])]
 export function toast(text) {
   const box=$('#toast')
   box.textContent=text; box.hidden=false
@@ -79,8 +81,8 @@ function write(k,value) {
 }
 export function saveNotes(){write(noteKey,notes)}
 function priceNote(id) {
-  if (id==='docPage' || id.startsWith('scene')) {
-    if (!hasEdit(id)) return '跟随机时价'
+  if (id==='docPage' || id.startsWith('scene') || checks[id]?.auto) {
+    if (!hasEdit(id)) return checks[id]?.auto?'按场景联动':'跟随机时价'
     const automatic={...edits}
     delete automatic[id]
     return '联动价 '+priced(id,resolve(automatic)[id])

@@ -1,6 +1,8 @@
 import { catalog, rates, defaults, data, model, ragFee, recording, primary, routeCost, gearFee, asrQuote } from './pricing.js'
 import { $, all, esc, money, grid, editor, links, price, csv, priced, hasEdit, isChanged, related } from './editor.js'
 
+import { checks } from './checks.js'
+
 const quant=new Map()
 const examples={
   hit:1,miss:1,out:1,A08:1,docPage:24,C06:.01,rerank:.01,G01:1000,E06:57,
@@ -51,6 +53,7 @@ export function costControls(item) {
     <h3>${esc(r.name)}</h3><p>${esc(r.detail)}</p>${links([item.ref,...r.links])}`
 }
 const hint = id => {
+  if(checks[id])return checks[id].label
   if (id==='docPage'||id.startsWith('scene'))return '可单独改价，恢复后跟随机时价'
   if (id==='B02')return '同时用于录音、纲要组合和链接'
   if (id==='C02')return '只对新生成的纲要计一次'
@@ -60,7 +63,7 @@ const hint = id => {
 
 const rowFor = r => `<div class="unitRow" data-unit-row="${r.id}">
   <div><b>${esc(r.label)}</b><small>${esc((r.currency==='USD'?'美元':'元')+' / '+r.unit)}</small>
-  ${hint(r.id)?`<small>${hint(r.id)}</small>`:''}</div>
+  ${checks[r.id]?`<button class="linkBtn auditRef" data-audit-link="${r.id}">${esc(hint(r.id))} →</button>`:hint(r.id)?`<small>${hint(r.id)}</small>`:''}</div>
   <div class="basePrice"><span class="mobileOnly">默认 </span>${priced(r.id,r.initial)}</div>
   ${editor(r.id,{unit:false})}
   <label class="quantity"><span class="mobileOnly">用量</span>
@@ -120,12 +123,13 @@ export function setupCatalog() {
     ...catalog.map(r=>{
       const k=r.id,value=totalFor(k)
       return [r.group,k,r.label,r.currency,r.unit,defaults[k],price[k],hasEdit(k)?'已修改':isChanged(k)?'自动联动':'默认',
-        countFor(k),value,value==null?null:value*(r.currency==='USD'?price.fx:1),data.rates[sourceOf(r)]?.detail]
+        countFor(k),value,value==null?null:value*(r.currency==='USD'?price.fx:1),
+        checks[k]?[checks[k].label, checks[k].method, checks[k].limit].join(' '):data.rates[sourceOf(r)]?.detail]
     }),
   ])
   $('#evidence').innerHTML=`<div class="sheet"><h2>一笔费用只归到一个任务</h2>
     <p>提问、分派智能体、查资产、联网和写摘要，可能围绕同一次用户操作发生。按原始请求去重，避免预算和组成费用相加。公共采集、常驻服务器和存储按月分摊。</p>
-    <p>默认值来自现有内部预算、采集到的报价和历史样本。单独修改千分钟场景价或每页价后，该项优先使用手填值。恢复默认后重新跟随算力机时价。</p>
+    <p>默认值来自内部预算、报价、账单和场景折算。手填值优先，恢复默认后重新跟随底价。<button class="linkBtn" data-audit-link="">查看 20 项核对 →</button></p>
     ${links(['spec2','asset','spec','logs'])}</div><div class="rategrid">${
     Object.entries(data.rates).map(([key,r])=>{
       const ids=catalog.filter(r=>sourceOf(r)===key).map(r=>r.id)
