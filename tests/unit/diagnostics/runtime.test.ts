@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { KubernetesOverview } from '../../../src/contracts/admin-kubernetes.js';
 import { readDecision } from '../../../src/modules/diagnostics/agent-protocol.js';
+import { addChart } from '../../../src/modules/diagnostics/charts.js';
 import { RuntimeDiagnostics } from '../../../src/modules/diagnostics/runtime.js';
 
 const test = { environment: 'test' as const, lokiOrigin: 'http://localhost:3100' };
@@ -38,6 +39,26 @@ describe('read-only runtime investigation', () => {
       expect(url.searchParams.get('query')).toContain('env="test"');
       expect(init?.method).toBe('GET');
     }
+  });
+
+  it('replaces the initial chart when a second query corrects the window for the same node', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async input => {
+      const url = new URL(String(input));
+      const start = Number(url.searchParams.get('start'));
+      const result = url.searchParams.get('query')?.startsWith('node_load1') ? [{
+        metric: { host: 'node-a' }, values: [[start, '0.01'], [start + 30, start === now - 3600 ? '2.7' : '1.56']],
+      }] : [];
+      return Response.json({ status: 'success', data: { resultType: 'matrix', result } });
+    });
+    const runtime = new RuntimeDiagnostics(test, cluster, fetcher);
+    const charts: Parameters<typeof addChart>[0] = [];
+    for (const offset of [1800, 2700]) {
+      const at = new Date((now - offset) * 1000).toISOString();
+      await runtime.inspect({ topic: 'nodes', at, minutes: 30 }, signal, chart => addChart(charts, chart));
+    }
+    expect(charts).toHaveLength(1);
+    expect(charts[0]?.points[0]?.label).toBe(new Date((now - 3600) * 1000).toISOString());
+    expect(charts[0]?.points[1]?.value).toBe(2.7);
   });
 
   it('keeps the requested queue when more than four queues have zero waiting tasks', async () => {

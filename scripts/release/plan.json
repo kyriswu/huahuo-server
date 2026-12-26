@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261226-diagnostics-queue-samples",
-  "baseRevision": "2f3e2787c10f9c5d13f9317bbf7b355255c1ebbb",
+  "id": "20261226-diagnostics-chart-window",
+  "baseRevision": "ac5b2fc276d4f0c296b799fa95bbdcdce9055f5a",
   "services": [
     "admin"
   ],
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 排障面板暂停创建研发任务，并在录音排查时优先展示转写队列。API、Worker、Scheduler、H5 无此调用。",
-    "steps": "更新 Admin，核对转写队列与 Grafana 采样以及旧对话的任务提交限制。",
-    "recovery": "按上次成功回执恢复 Admin，确认研发任务入口状态。"
+    "impact": "Admin 的排障会话按最新采样更新同一指标图表，面板和导出图标注完整时间范围。API、Worker、Scheduler、H5 无此调用。",
+    "steps": "更新 Admin，核对重复查询同一节点的时间范围与峰值，验证任务入口保持关闭。",
+    "recovery": "按上次成功回执恢复 Admin。"
   },
   "smoke": "health"
 }

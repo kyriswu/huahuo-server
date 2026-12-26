@@ -6,8 +6,9 @@ export type ChartSink = (chart: DiagnosticChart) => void;
 
 export function addChart(charts: DiagnosticChart[], chart: DiagnosticChart) {
   if (!Value.Check(DiagnosticChart, chart)) return;
-  if (charts.some(item => item.title === chart.title && item.context === chart.context)) return;
-  if (charts.length < 2) charts.push(chart);
+  const index = charts.findIndex(item => item.title === chart.title && item.context === chart.context);
+  if (index >= 0) charts[index] = chart;
+  else if (charts.length < 2) charts.push(chart);
 }
 
 export function eventChart(material: number, result: string): DiagnosticChart | undefined {
