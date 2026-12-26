@@ -14,22 +14,16 @@ describe('database cleanup invariants', () => {
   beforeAll(() => migrate(config));
   afterAll(() => pool.end());
 
-  it('starts with the placeholder maintenance schedule disabled', async () => {
-    const { rows } = await pool.query("SELECT enabled FROM public.task_schedules WHERE id='maintenance-check-v1'");
-    expect(rows).toEqual([{ enabled: false }]);
-  });
-
   it('does not retain redundant records or write-only security and scheduler fields', async () => {
     const tables = await pool.query<{ name: string }>(
       `SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND c.relname=ANY($1::text[])`,
-      [['upload_parts', 'resource_delete_requests', 'task_requests']],
+      [['upload_parts', 'resource_delete_requests', 'task_requests', 'content_asset_tag_suggestions', 'task_schedules', 'task_schedule_windows']],
     );
     expect(tables.rows).toEqual([]);
     const columns = await pool.query<{ table_name: string; column_name: string }>(
       `SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public'
-        AND ((table_name='admin_sessions' AND column_name='csrf_hash')
-          OR (table_name='task_schedules' AND column_name IN ('lease_owner','lease_until')))`,
+        AND table_name='admin_sessions' AND column_name='csrf_hash'`,
     );
     expect(columns.rows).toEqual([]);
   });
