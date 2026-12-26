@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DiagnosticChart, InvestigationSource, ThreadView } from '../../../src/contracts/investigation';
-import { chartHeight, drawChart } from './chart';
+import { chartCaption, chartHeight, drawChart } from './chart';
 
 type Turn = ThreadView['turns'][number];
 
@@ -36,7 +36,7 @@ function Chart({ chart }: { chart: DiagnosticChart }) {
     <figure className="diagnostics-chart">
       <figcaption>
         <strong>{chart.title}</strong>
-        <span>{chart.context}</span>
+        <span>{chartCaption(chart)}</span>
       </figcaption>
       {chart.kind === 'line' && (
         <div className="diagnostics-stats">

@@ -181,7 +181,7 @@ export class RuntimeDiagnostics {
           (!recording || (args.topic === 'queues' ? preferred(row.label) : /transcription|funasr|asr/i.test(row.label))));
         if (!item) continue;
         onChart({
-          kind: 'line', title, unit: '', context: 'Prometheus · ' + (item.label || '测试环境') + ' · ' + timestamp(item.points[0]![0] * 1000).slice(0, 10),
+          kind: 'line', title, unit: '', context: 'Prometheus · ' + (item.label || '测试环境'),
           points: item.points.map(([time, value]) => ({ label: timestamp(time * 1000), value: round(value) })),
         });
         break;

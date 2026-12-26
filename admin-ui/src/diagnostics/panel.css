@@ -154,26 +154,62 @@
   margin-top: 12px;
 }
 .diagnostics-share .ant-btn, .diagnostics-share a { color: var(--text-secondary); font-size: 13px; padding-inline: 6px; }
-.diagnostics-share .ant-btn:last-child:not(:first-child), .diagnostics-share a { color: var(--primary); }
 .diagnostics-notice { display: block; color: var(--text-secondary); font-size: 13px; }
 .diagnostics-composer { padding: 12px 16px 16px; display: grid; gap: 8px; }
 .diagnostics-composer .ant-sender {
   border: 1px solid var(--border);
-  border-radius: 16px;
-  box-shadow: 0 2px 8px rgb(16 24 40 / 4%);
+  border-radius: 18px;
+  background: var(--canvas);
+  box-shadow: none;
+  transition: border-color 160ms, box-shadow 160ms, background-color 160ms;
+}
+.diagnostics-composer .ant-sender:focus-within {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.diagnostics-composer .ant-sender-content { gap: 8px; padding: 8px; align-items: flex-end; }
+.diagnostics-composer .ant-sender-prefix { display: flex; }
+.diagnostics-composer .ant-sender .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: none;
+}
+.diagnostics-composer .ant-sender-prefix .ant-btn { color: var(--text-secondary); }
+.diagnostics-composer .ant-sender-prefix .ant-btn:not(:disabled):hover {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.diagnostics-composer .ant-sender textarea {
+  padding: 7px 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--text);
+  caret-color: var(--primary);
 }
 .diagnostics-composer .ant-sender textarea::placeholder { color: var(--text-secondary); }
-.diagnostics-composer .ant-sender:focus-within { border-color: var(--primary); }
-.diagnostics-composer .ant-btn-primary:not(:disabled) { background: var(--primary); }
-.diagnostics-composer .ant-btn-primary:not(:disabled):hover { background: var(--primary-hover); }
+.diagnostics-composer .ant-sender .ant-btn-primary:disabled { background: var(--neutral-soft); color: var(--text-secondary); }
+.diagnostics-composer .ant-sender .ant-btn-primary:not(:disabled) { background: var(--primary); }
+.diagnostics-composer .ant-sender .ant-btn-primary:not(:disabled):hover { background: var(--primary-hover); }
+.diagnostics-composer .ant-sender .ant-btn-primary .anticon { font-size: 16px; }
 .diagnostics-composer [role="alert"], .diagnostics-composer [role="status"] { font-size: 13px; color: var(--text-secondary); }
+@media (width < 1024px) {
+  .diagnostics-composer .ant-sender .ant-btn { width: var(--touch-target); height: var(--touch-target); }
+  .diagnostics-composer .ant-sender textarea { padding-block: 11px; }
+  .diagnostics-composer .ant-sender-content { gap: 6px; }
+}
 @media (max-width: 640px) {
   .diagnostics-panel, .diagnostics-panel[data-edge="left"] { inset: 0; height: 100dvh; width: 100vw; border: none; border-radius: 0; }
   .diagnostics-header { padding: max(12px, env(safe-area-inset-top)) 14px 12px; }
   .diagnostics-header > div { gap: 2px; }
   .diagnostics-history .ant-bubble-list-scroll-content { padding: 16px; }
   .diagnostics-composer { padding: 10px 12px max(12px, env(safe-area-inset-bottom)); }
-  .diagnostics-composer .ant-sender-content { padding: 8px; gap: 6px; }
   .diagnostics-markdown th, .diagnostics-markdown td { padding: 6px; }
 }
 

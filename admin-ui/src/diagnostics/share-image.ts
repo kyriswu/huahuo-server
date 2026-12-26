@@ -1,5 +1,5 @@
 import type { DiagnosticChart } from '../../../src/contracts/investigation';
-import { chartHeight, drawChart } from './chart';
+import { chartCaption, chartHeight, drawChart } from './chart';
 
 const width = 690;
 const padding = 34;
@@ -43,7 +43,7 @@ export async function diagnosticShareImage(answer: string, flow: string[] = [], 
   const flowHeight = boxHeights.reduce((a,b)=>a+b,0)+Math.max(0,boxes.length-1)*28;
   ctx.font = '20px ' + font;
   const plots = charts.map(chart => ({
-    chart, caption: wrap(ctx, chart.context, contentWidth),
+    chart, caption: wrap(ctx, chartCaption(chart), contentWidth),
     title: wrap(ctx, chart.title, contentWidth),
   }));
   const plotHeight = plots.reduce((sum, plot) =>

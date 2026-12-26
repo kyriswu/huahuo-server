@@ -6,6 +6,15 @@ const muted = '#596374';
 const accent = '#8a4b2a';
 const divider = '#e6e9ee';
 
+export function chartCaption(chart: DiagnosticChart) {
+  if (chart.kind !== 'line') return chart.context;
+  const start = chart.points[0]!.label;
+  const end = chart.points.at(-1)!.label;
+  const time = (value: string) => value.slice(0, 19).replace('T', ' ');
+  return chart.context + ' · ' + time(start) + ' 至 ' +
+    (start.slice(0, 10) === end.slice(0, 10) ? end.slice(11, 19) : time(end)) + ' UTC';
+}
+
 export function chartHeight(chart: DiagnosticChart) {
   return chart.kind === 'line' ? 168 : chart.points.length * 24 + 4;
 }
