@@ -13,13 +13,18 @@ function database(activeUser: boolean) {
   const query = vi.fn(async (sql: string, params: unknown[] = []) => {
     // A session can have been checked before an account changes status. The
     // direct business admission lock must still reject a missing active user.
+    if (sql.includes('FROM user_sessions') && sql.includes('JOIN users u ON u.id=$2')) {
+      const found = activeUser && params[0] === scope.sessionId && params[1] === scope.userId;
+      return { rows: found ? [{ displayName: 'User', updatedAt: new Date('2026-11-05T00:00:00Z'),
+        avatarResourceId: null, shouldShowRecorderRedemptionPrompt: false }] : [], rowCount: found ? 1 : 0 };
+    }
     if (sql.includes('FROM user_sessions')) return { rows: [{ id: scope.sessionId }], rowCount: 1 };
     if (sql.includes('FROM users')) { const found=activeUser&&params[0]===scope.userId;return { rows: found ? [sql.includes('storage_used_bytes') ? { storage_used_bytes: '0', storage_reserved_bytes: '0' } : { displayName: 'User', updatedAt: new Date('2026-11-05T00:00:00Z'), avatarResourceId: null, shouldShowRecorderRedemptionPrompt: false }] : [], rowCount: found ? 1 : 0 }; }
     if (sql.includes('FROM workspaces')) return { rows: [{ id: workspaceId }], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   });
   const client = Object.assign(new EventEmitter(), { query, release: vi.fn() });
-  return { query, client: client as unknown as pg.PoolClient, pool: { connect: async () => client } as unknown as pg.Pool };
+  return { query, client: client as unknown as pg.PoolClient, pool: { query, connect: async () => client } as unknown as pg.Pool };
 }
 
 describe('business admission uses the active canonical user', () => {
@@ -42,7 +47,7 @@ describe('business admission uses the active canonical user', () => {
     const db = database(true), service = new WorkspaceService(db.pool, 'test-secret');
     await expect(service.getProfile(scope)).resolves.toEqual({ profile: { displayName: 'User', updatedAt: '2026-11-05T00:00:00.000Z', avatarResourceId: null, shouldShowRecorderRedemptionPrompt: false } });
     const unavailable = database(false);
-    await expect(new WorkspaceService(unavailable.pool, 'test-secret').getProfile(scope)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(new WorkspaceService(unavailable.pool, 'test-secret').getProfile(scope)).rejects.toMatchObject({ code: 'AUTH_SESSION_EXPIRED' });
   });
   it('rejects upload admission before initializing OSS when the active account is unavailable', async () => {
     const db = database(false), storage = { put: vi.fn(), stat: vi.fn(), read: vi.fn(), remove: vi.fn(), head: vi.fn(),
