@@ -1,3 +1,7 @@
+## P08 会话列表读取
+
+只读核对 App `be62372` 的 `CDHuahuoChatApi.threads` 和历史页 `_loadSessions`，本次 Server 调整沿用原接口。[请求字段与隔离验收](acceptance/chat-history-management.md#2026-12-26-会话列表读取)
+
 ## P11 领域精选
 
 App 基线 535fcb2 只读核对。客户端可从 recommendedDomains 的 children 筛选 display.featured 为 true 的二级主题。未修改 App。[精选领域](acceptance/news-feed.md#精选领域)

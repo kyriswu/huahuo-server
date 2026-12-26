@@ -3,7 +3,7 @@ import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import type { ManticoreChatMessages } from '../../integrations/search-index/chat-messages.js';
 import { idempotent } from '../../lib/idempotency.js';
-import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
+import { activeSessionSql, assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { agentReplyKind, maxChatSummaryChars, type ChatSearchMessage } from './model.js';
 import { ownsHuoxThread } from './agent.js';
@@ -151,23 +151,38 @@ export class ChatService {
     });
   }
 
-  conversations(scope: Scope, cursor: string | undefined, limit: number) {
-    return this.authorized(scope, async tx => {
-      // Preserve PostgreSQL's microsecond timestamp in the cursor.
-      const page = cursor?.split('|');
-      if (page && (page.length !== 2 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u.test(page[0]!) ||
-        !Number.isFinite(Date.parse(page[0]!)) || new Date(page[0]!).toISOString().slice(0,19) !== page[0]!.slice(0,19) || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(page[1]!)))
-        throw new DomainError(400, 'CHAT_CURSOR_INVALID');
-      const { rows } = await tx.query<{conversationId:string;title:string;summary:string|null;lastMessageAt:string;pendingRunId:string|null}>(`SELECT id AS "conversationId",title,summary,
+  async conversations(scope: Scope, cursor: string | undefined, limit: number) {
+    // Preserve PostgreSQL's microsecond timestamp in the cursor.
+    const page = cursor?.split('|');
+    if (page && (page.length !== 2 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u.test(page[0]!) ||
+      !Number.isFinite(Date.parse(page[0]!)) || new Date(page[0]!).toISOString().slice(0,19) !== page[0]!.slice(0,19) || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(page[1]!))) {
+      await assertScope(this.pool, scope);
+      throw new DomainError(400, 'CHAT_CURSOR_INVALID');
+    }
+    // A missing session yields no rows. A valid session with an empty page yields one null row.
+    const { rows } = await this.pool.query<{
+      conversationId: string; title: string; summary: string | null; lastMessageAt: string; pendingRunId: string | null;
+    } | { conversationId: null }>(`SELECT history.*
+      FROM (${activeSessionSql}) session
+      LEFT JOIN LATERAL (
+        SELECT id AS "conversationId",title,summary,
         to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "lastMessageAt",
         (SELECT m.run_id FROM chat_turns m JOIN tasks t ON t.id=m.run_id AND t.user_id=m.user_id
-          WHERE m.conversation_id=c.id AND m.user_id=c.user_id AND t.kind=$5
+          WHERE m.conversation_id=c.id AND m.user_id=c.user_id AND t.kind=$6
             AND t.state NOT IN ('succeeded','failed','cancelled') ORDER BY m.turn_no DESC LIMIT 1) AS "pendingRunId"
-        FROM chat_conversations c WHERE user_id=$1 AND deleted_at IS NULL AND ($2::timestamptz IS NULL OR (updated_at,id)<($2,$3::uuid))
-        ORDER BY updated_at DESC,id DESC LIMIT $4`, [scope.userId, page?.[0], page?.[1], limit + 1,agentReplyKind]);
-      const items = rows.slice(0, limit).map(({pendingRunId,...item})=>({...item,...(pendingRunId && {pendingRunId})})),
-        last = items.at(-1);
-      return { items, nextCursor: rows.length > limit && last ? last.lastMessageAt + '|' + last.conversationId : null };
+        FROM chat_conversations c WHERE user_id=$2 AND deleted_at IS NULL
+          AND ($3::timestamptz IS NULL OR (updated_at,id)<($3,$4::uuid))
+        ORDER BY updated_at DESC,id DESC LIMIT $5
+      ) history ON true
+      ORDER BY history."lastMessageAt" DESC,history."conversationId" DESC`,
+      [scope.sessionId, scope.userId, page?.[0], page?.[1], limit + 1, agentReplyKind]);
+    if (!rows.length) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
+    const items = rows.slice(0, limit).flatMap(row => {
+      if (row.conversationId === null) return [];
+      const {pendingRunId,...item} = row;
+      return [{...item,...(pendingRunId && {pendingRunId})}];
     });
+    const last = items.at(-1);
+    return { items, nextCursor: rows.length > limit && last ? last.lastMessageAt + '|' + last.conversationId : null };
   }
 }

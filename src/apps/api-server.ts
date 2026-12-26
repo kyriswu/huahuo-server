@@ -83,6 +83,7 @@ declare module 'fastify' { interface FastifyInstance {
 // These GET handlers read stored state and do not consume a runtime policy snapshot.
 const settingsIndependentReads = new Set([
  '/api/v1/content-assets', '/api/v1/tasks/running', '/api/v1/tasks/:taskId',
+ '/api/v1/chat/conversations',
  '/api/v1/tasks/:taskId/events', '/api/v1/tasks/:taskId/result', '/api/v1/asset-tags',
  '/api/v1/folders', '/api/v1/folders/:folderId', '/api/v1/recorder-bindings',
  '/api/v1/recorder-bindings/status', '/api/v1/media/resources/:resourceId/playback',

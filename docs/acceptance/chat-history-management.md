@@ -117,3 +117,18 @@ HuoX 保存父线程消息后，沿用受信身份和 `POST /internal/v1/chat/co
 在独立 PostgreSQL 上从 0077 升级至 `0078_chat_conversation_summary.sql`，重复执行无新增迁移。验收 SQL 检查两列类型及可空性、API 读写权限、摘要约束和会话历史索引。
 
 使用真实隔离 PostgreSQL 和 Redis，`tests/integration/chat.test.ts` 的 17 项测试通过。旧版 API 登记 SQL 在新表上插入会话时摘要为空，新版补写后旧版再登记也会保留摘要。覆盖延迟回调、重复上报、标题保护、跨账号、删除和长度边界。Agent、OSS 使用替身，真实摘要生成和 App 展示仍需联调。
+
+## 2026-12-26 会话列表读取
+
+只读核对 App `be62372` 的 `lib/features/chat/presentation/cd_huahuo_chat_history.dart:74–81` 和 `lib/features/chat/data/cd_huahuo_chat_api.dart:533–580`，文件 SHA-256 前 16 位分别为 `4b2417ac060da620`、`62cc32ed7b80de3b`。花火主会话请求 `GET /api/v1/chat/conversations?limit=20`，续页传入 `cursor`。客户端解析 `items`、`nextCursor` 和可选的 `pendingRunId`。
+
+列表读取不依赖动态策略，跳过运行配置查询。单条 SQL 复用 `activeSessionSql` 检查账号和会话，再读取该账号的会话和待处理任务。会话失效返回 401，有效会话的空页返回 200 和空数组。查询计划使用 `chat_conversations_history` 和 `chat_turns_conversation_id_turn_no_key`。接口契约未变。
+
+本机隔离 PostgreSQL 17.9、Redis 7.4.8 和 Manticore，基线 `06de65a4`。同一账号数据、同一进程内交替执行新旧 Fastify `inject`，每种实现预热 60 次后采样 500 次，逐条核对响应数据。每次请求的数据库往返由 5 次降为 1 次，原有 5 次包括运行配置、BEGIN、会话校验、列表查询和 COMMIT。
+
+| 会话总数 | 原中位数（毫秒） | 新中位数（毫秒） | 原 P95（毫秒） | 新 P95（毫秒） |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 1.598 | 0.514 | 3.759 | 1.487 |
+| 40 | 1.681 | 0.573 | 2.585 | 1.002 |
+
+耗时只覆盖 Server 请求处理。网关、移动网络、客户端本地恢复与绘制未计入。聊天和运行配置集成测试 51 项通过，公共 API 单元及契约测试 19 项通过。类型检查、改动文件 ESLint 和 `git diff --check` 通过。未部署。
