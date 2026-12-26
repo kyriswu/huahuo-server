@@ -25,8 +25,8 @@ it('rejects coercion, unknown filters, empty tokens, invalid dates and unimpleme
   expect(() => planSearch({...caller,workload:''},{query:'x7'})).toThrow('FORBIDDEN');
 });
 
-it('uses production chunks as the reference corpus and checks durable citation coordinates', () => {
-  const corpus = worldCorpus(0);
+it('uses production chunks as the reference corpus and checks durable citation coordinates', async () => {
+  const corpus = await worldCorpus(0);
   expect(corpus).toHaveLength(6);
   for (const {head, chunks, blocks} of corpus) {
     const text = blocks[0]!.raw_text;

@@ -71,7 +71,7 @@ flowchart TB
 | 对象 | 当前事实 | 第二层所需增量 |
 | --- | --- | --- |
 | [三张表](../infra/manticore/external-world-v1.sql) | `world_articles_v1` 持有作品元数据、材料清单、`active_build_id`、访问范围和撤回记录。`world_source_blocks_v1` 存原文。`world_search_chunks_v1` 的四个全文字段只建索引，带区间、分块哈希、平台和发布时间 | 仅查询。命中后必须从原文块恢复文本 |
-| [材料与切片](../src/modules/external-world/material.ts#L103)、[切割函数](../src/lib/document-processing/cuts.ts) | 原文块上限 4,096 个 Unicode 码点，检索片上限 2,000，回退重叠最多 50。坐标为原文 UTF-16。标题、平台话题、正文走 `worldTerms`，`heading_terms` 当前为空 | 共用 NFKC、小写、中文 ICU 分词和 `indexSpec`。不重切、不重灌 |
+| [材料与切片](../src/modules/external-world/material.ts)、[切割函数](../src/lib/document-processing/source-spans.ts) | 原文块上限 4,096 个 Unicode 码点，检索片上限 2,000，预留 50 个码点重叠。坐标为原文 UTF-16。标题、平台话题、正文走 `worldTerms`，`heading_terms` 当前为空 | 共用 NFKC、小写、中文 ICU 分词和 `indexSpec`。切片规格变更时按[重建流程](acceptance/external-world.md#外部世界统一切片与重建)处理 |
 | [入库与切换](../src/modules/external-world/ingest.ts#L109) | `content_ready` 可以早于索引切换。新旧构建会短时共存。纯元数据作品没有可搜正文 | 只返回当前头指向的构建。事件、采集完成时间、PG 任务状态均不用于判定命中 |
 | [精确读](../src/integrations/search-index/world.ts#L90)、[原文与引用](../src/modules/external-world/read.ts) | `readArticles/readChunks/readBlocks` 支持分批。`readWorldFragment` 校验单片，`readWorldCitation` 可跨索引重建回读 | 抽共享校验函数，加批量取证和带分数的全文查询。保留原精确读的严格完整性规则 |
 | [API 组装](../src/apps/api-server.ts#L145)、[内部入口](../src/http/internal-routes.ts)、[JevService](../src/modules/jev/service.ts) | 现有 API 创建 Jev 服务，已有身份和请求取消机制。现有外部世界运行时主要负责采集写入 | 注入只读检索服务。复用授权过的 Jev 调用。私有资产的 [RAG 召回](../src/modules/rag/recall-window.ts) 只借鉴窗口处理，不混合数据源 |

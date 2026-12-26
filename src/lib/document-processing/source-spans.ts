@@ -5,6 +5,8 @@ export interface ChunkRules {
   version: typeof CHUNK_RULE_VERSION;
   maxChars: number;
   overlapChars: number;
+  /** Reserve space before splitting, even when a core fills its entire budget. */
+  reserveOverlap?: boolean;
 }
 
 /** Original JavaScript string coordinates. Only core ranges participate in reconstruction. */
@@ -69,7 +71,7 @@ export async function splitSourceSpans(
   source: string, rangeStart: number, rangeEnd: number, rules: ChunkRules, signal?: AbortSignal,
 ): Promise<SourceSpan[]> {
   validateChunkRules(rules);
-  const max = rules.maxChars;
+  const max = rules.reserveOverlap ? rules.maxChars - rules.overlapChars : rules.maxChars;
   const splitter = new SourceTextSplitter({ chunkSize:max, chunkOverlap:0, keepSeparator:true,
     separators, lengthFunction:characterCount });
   const cores: Array<{start:number;end:number}> = [];
@@ -108,6 +110,11 @@ export async function splitSourceSpans(
   // Reuse the original core boundaries. Overlap never crosses a structural
   // range and only consumes unused capacity in the current chunk.
   return cores.map((core,index)=>{
+    if (rules.reserveOverlap) {
+      // A short preceding core may need context from earlier cores in the same range.
+      const start = rewindCodePoints(source,core.start,rangeStart,rules.overlapChars);
+      return {start,end:core.end,coreStart:core.start,coreEnd:core.end};
+    }
     const previous = cores[index-1];
     const capacity = max-characterCount(source.slice(core.start,core.end));
     const start = previous ? rewindCodePoints(source,core.start,previous.start,Math.min(capacity,rules.overlapChars)) : core.start;

@@ -83,11 +83,11 @@ const { archive, citation, intervals, replay } = await instance(null, async (sto
     collected_ms:1, material_state:'complete', parts_json:JSON.stringify(parts), active_build_id:7,
     index_spec:indexSpec, access_mode:'public', withdrawn_ms:0};
   head.input_hash = inputHash(head, parts);
-  const old = buildChunks(head, sources, 7, 601);
+  const old = await buildChunks(head, sources, 7, 601);
   await store.insertBlocks(sources.flatMap(s => s.blocks));
   await store.insertChunks(old);
   await store.replaceArticle(head);
-  const cross = old.find(c => c.first_block_id !== c.last_block_id);
+  const cross = old.find(c => c.first_block_id !== c.last_block_id && c.body_terms.includes('x7'));
   assert.ok(cross);
   const { text, ...citation } = await readWorldFragment(store, cross.id);
   assert.equal(text, raw.slice(citation.start, citation.end));
@@ -124,7 +124,7 @@ await instance(archive, async (store, exec) => {
   assert.ok(original.text.includes('🚀 X7'));
   await assert.rejects(readWorldCitation(store, {...citation, hash:'0'.repeat(64)}));
   const readable = Date.now();
-  const fresh = buildChunks(verified.head, restored, 8, 801);
+  const fresh = await buildChunks(verified.head, restored, 8, 801);
   await store.insertChunks(fresh);
   const rows = await store.readChunks(fresh.map(c => c.id));
   assert.deepEqual(rows.map(c => [c.start_utf16,c.end_utf16,c.fragment_hash]), intervals);
@@ -132,7 +132,7 @@ await instance(archive, async (store, exec) => {
   // The term occurs in the overlap. Both fragments must resolve from the restored blocks.
   const matches = exec(mysql, "SELECT id FROM world_search_chunks_v1 WHERE MATCH('x7') ORDER BY id ASC;")
     .toString().trim().split('\n').map(Number);
-  assert.deepEqual(matches, [803, 804]);
+  assert.deepEqual(matches, [804, 805]);
   assert.deepEqual(await readWorldFragment(store, matches[0]), original);
   assert.ok((await readWorldFragment(store, matches[1])).text.includes('🚀 X7'));
   console.log(JSON.stringify({ archiveBytes:archive.length, blocks:restored[0].blocks.length, chunks:rows.length,

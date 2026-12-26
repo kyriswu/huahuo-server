@@ -1,8 +1,7 @@
 import type { WorldArticle, WorldBlock, WorldChunk, WorldStore } from '../../integrations/search-index/world.js';
 import { digest } from '../../lib/crypto.js';
-import { textChunkMaxChars } from '../../lib/document-processing/chunker.js';
-import { advance } from '../../lib/document-processing/cuts.js';
-import { ensure, ids, manifest, maxArticleId, restoreSources, sourceIds, validId, type PartInfo, type Source } from './material.js';
+import { advanceCodePoints } from '../../lib/document-processing/source-spans.js';
+import { ensure, ids, manifest, maxArticleId, restoreSources, sourceIds, validId, worldChunkRules, type PartInfo, type Source } from './material.js';
 
 export type WorldReader = Pick<WorldStore,'readArticles'|'readBlocks'|'readChunks'>;
 
@@ -130,7 +129,7 @@ export function restoreFragment({hit,part,range}:ReturnType<typeof locateFragmen
   const base = blocks[0]!.start_utf16;
   ensure(hit.start_utf16>=base && hit.end_utf16<=blocks.at(-1)!.end_utf16);
   const text = checkedText(blocks.map(b=>b.raw_text).join('').slice(hit.start_utf16-base,hit.end_utf16-base),hit.fragment_hash);
-  ensure(advance(text,0,text.length,textChunkMaxChars)===text.length);
+  ensure(advanceCodePoints(text,0,text.length,worldChunkRules.maxChars)===text.length);
   return {text, articleId:String(hit.article_id), part:hit.part, start:hit.start_utf16,end:hit.end_utf16,hash:hit.fragment_hash};
 }
 

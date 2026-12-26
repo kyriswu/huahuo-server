@@ -815,7 +815,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
     const c=chunks[3]!;
     expect(c.last_block_id).toBe(c.first_block_id+1);
     const citation=await readWorldFragment(reader,c.id);
-    expect(citation).toMatchObject({start:3950,end:4450,text:subtitle.slice(3950,4450)});
+    expect(citation).toMatchObject({start:3948,end:4450,text:subtitle.slice(3948,4450)});
     const query=await new ManticoreClient({url:endpoint!,token:process.env.TEST_MANTICORE_READER!},'WORLD')
       .post('search',JSON.stringify({table:worldTables.chunks,query:{bool:{must:[
         {equals:{id:c.id}},{match:{body_terms:'x7'}},

@@ -18,7 +18,7 @@ it.skipIf(!process.env.TEST_MANTICORE_URL)('serves only verified world clients a
   const {flags,post,close}=await worldTlsFixture();
   const writer=new ManticoreWorldStore({url:flags.WORLD_SEARCH_MANTICORE_URL,token:process.env.TEST_MANTICORE_WRITER!});
   const key=randomInt(2**44,2**45), query='privatewire'+key;
-  const entries=[work(key,query,'抖音可引用原文'),work(key+1,query,'哔哩哔哩限定原文','bilibili')];
+  const entries=await Promise.all([work(key,query,'抖音可引用原文'),work(key+1,query,'哔哩哔哩限定原文','bilibili')]);
   const origin='http://127.0.0.1:'+port;
   const child=spawn(process.execPath,['--import','tsx','src/entrypoints/api-server.ts'],{env:{
     PATH:process.env.PATH,...flags,DATABASE_URL:db.href,REDIS_CACHE_URL:cache,REDIS_QUEUE_URL:queue,

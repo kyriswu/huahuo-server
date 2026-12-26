@@ -6,8 +6,8 @@ import { caller, work } from '../world-search-fixture.js';
 
 const signal=new AbortController().signal;
 const plan=planSearch(caller,{query:'root7 root7'});
-function seed(id:number,text:string,score=1):Verified {
-  const {head,chunks}=work(id,'metadata9',text);
+async function seed(id:number,text:string,score=1):Promise<Verified> {
+  const {head,chunks}=await work(id,'metadata9',text);
   return {head,hit:chunks[0]!,platform:'douyin',rank:id,
     evidence:{firstHop:0,rank:id,evidenceScore:score,text,origin:'platform',
       citation:{articleId:String(id),part:'body',start:50,end:50+text.length,hash:chunks[0]!.fragment_hash}}};
@@ -20,7 +20,7 @@ function index(df:Record<string,number>={}) {
 it('scores local tf, unique shared question terms and normalized seed weight using the best sentence',async()=>{
   const port=index({root7:10});
   const text='😀。root7 root7 Ｘ７。x7。';
-  const rows=[seed(1,'x7。other7',1),seed(2,text,0.5)];
+  const rows=[await seed(1,'x7。other7',1),await seed(2,text,0.5)];
   const picked=await activate(plan,rows,new Set(),new BodyFrequencies(port),signal);
   const idf=(df:number)=>Math.log1p((100-df+0.5)/(df+0.5));
   expect(picked[0]).toMatchObject({term:'x7',seedId:200,start:53,end:50+text.lastIndexOf('x7')});
@@ -33,18 +33,18 @@ it('keeps normalized longest phrases only and excludes question, history, title-
   const port=index({void7:0});
   const text='root7「双目 视觉」。X-7。123。old7。void7。';
   const freq=new BodyFrequencies(port);
-  const result=await activate(plan,[seed(1,text)],new Set(['old7']),freq,signal);
+  const result=await activate(plan,[await seed(1,text)],new Set(['old7']),freq,signal);
   expect(result.map(b=>b.term).sort()).toEqual(['x 7','双目 视觉'].sort());
   expect(port.countBody.mock.calls.map(([t])=>t)).toEqual(expect.arrayContaining(['void7','root7']));
   expect(port.countBody).toHaveBeenCalledTimes(5);
-  expect(await activate(plan,[seed(1,'root7 123')],new Set(),freq,signal)).toEqual([]);
-  expect(await activate(plan,[seed(1,'unused9',0)],new Set(),freq,signal)).toEqual([]);
+  expect(await activate(plan,[await seed(1,'root7 123')],new Set(),freq,signal)).toEqual([]);
+  expect(await activate(plan,[await seed(1,'unused9',0)],new Set(),freq,signal)).toEqual([]);
   expect(port.countBody).toHaveBeenCalledTimes(5);
 });
 
 it('gives cross-body terms priority over singletons, interleaves seeds and caps candidates, terms and counts',async()=>{
   const port=index({rare1:1,rare2:1,rare3:1,rare4:1,link9:5});
-  const rows=[seed(1,'root7 rare1 rare2 rare3 rare4 rare5 rare6 rare7 rare8 rare9'),seed(2,'link9',0.01)];
+  const rows=[await seed(1,'root7 rare1 rare2 rare3 rare4 rare5 rare6 rare7 rare8 rare9'),await seed(2,'link9',0.01)];
   const result=await activate(plan,rows,new Set(),new BodyFrequencies(port),signal);
   expect(result).toHaveLength(4);
   expect(result.some(r=>r.term==='link9')).toBe(true);

@@ -1,3 +1,7 @@
+## 外部世界检索切片（2026-12-26）
+
+只读核对 App 快照 `2644634d`。`lib/features/home/data/cd_external_world_repository.dart` 第 165、245 行通过 `/api/v1/news/` 读取信息流和领域文章。切片在服务端建索引时生成，客户端接口沿用现有契约。[重建与验收](acceptance/external-world.md#外部世界统一切片与重建)
+
 ## App 高频读取（2026-12-26）
 
 只读核对本地 App `be62372`，下列路径相对 `lib/`，括号内为文件 SHA-256 前 16 位。
