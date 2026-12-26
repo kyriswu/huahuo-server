@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261226-response-compression",
-  "baseRevision": "da0ac3df8307787a82d563304cc2bbe64ae3c8fb",
+  "id": "20261226-h5-chat-attachment-guide",
+  "baseRevision": "9b38c1b8bdb199db557e4c91f03df2b42e0e6f04",
   "services": [
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只调整读取请求的 JSON 传输编码，不改业务数据。"
+      "reason": "仅更新帮助页静态文字和示例，沿用已有页面入口，无数据变更。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 API 和管理端选定的 JSON 读取接口复用 gzip 协商，保留响应字段、类型、鉴权、缓存策略。图谱二进制和 SSE 沿用原路径。",
-    "steps": "按顺序滚动 API 和管理端，检查就绪、入口与响应协商。其余服务保持现状。",
-    "recovery": "如发现客户端解码或完整性异常，按上次成功回执恢复 API 和管理端镜像。不涉及数据库或配置回退。"
+    "impact": "仅更新 H5 的 /help 及其别名 /guide。页面结构、原锚点、API、任务、数据库和配置保持兼容。",
+    "steps": "滚动更新 H5，检查服务就绪、聊天附件与回复保存说明、行业动态和帮助页跳转。",
+    "recovery": "若内容或跳转异常，按上一成功的 H5 镜像回执恢复该角色，重新核对帮助页和健康状态。"
   },
   "smoke": "health"
 }
