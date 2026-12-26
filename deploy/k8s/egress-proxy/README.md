@@ -1,12 +1,12 @@
 # Kubernetes 节点出网代理
 
-集群内应用使用 `http://egress-proxy.net-ops:3128` 访问公网 HTTPS 443，供应商域名不用逐个登记。基础清单在 Linux 工作节点运行代理，由同节点的代理建立 HTTPS 隧道。测试 ACK 的节点出网能力不同，Test overlay 只在标记 `egress-proxy=enabled` 且已验证能出网的节点运行代理，由同一个 Service 分流到已就绪的代理副本。
+集群内应用使用 `http://egress-proxy.net-ops:3128` 访问公网 HTTPS 443，供应商域名不用逐个登记。基础清单在 Linux 工作节点运行代理，由同节点的代理建立 HTTPS 隧道。测试和生产 overlay 只在标记 `egress-proxy=enabled` 且已验证能出网的节点运行代理，由同一个 Service 分流到已就绪的代理副本。
 
 使用开源 3proxy 的发布方镜像，固定多架构摘要。它校验来源网段、CONNECT 方法、目标端口和实际连接的 IPv4 地址。默认开放公网 HTTPS 443。各环境可在 `connect-exceptions.txt` 中按行登记精确 DNS 域名和额外端口，仍须通过来源和目的 IP 检查。Test overlay 中已有 Zilliz gRPC 19530 的规则，基础清单与 production overlay 默认无额外规则。每个副本初始调度量为 50m CPU、64 MiB 内存。独立出网配置不会触发 Server 应用部署。
 
 ## 接入一个集群
 
-1. 选定 kubeconfig context。确认 Kubernetes 1.26+、IPv4 主节点地址为私网 InternalIP、业务所在节点能连接公网、端口 3128 空闲，且运维命名空间允许 `hostNetwork`。虚拟节点不适用；带自定义污点的节点按需在集群 overlay 添对应容忍。使用基础清单的本地路由时，业务节点需要自己的就绪代理。Test overlay 使用跨节点路由。
+1. 选定 kubeconfig context。确认 Kubernetes 1.26+、IPv4 主节点地址为私网 InternalIP、业务所在节点能连接公网、端口 3128 空闲，且运维命名空间允许 `hostNetwork`。虚拟节点不适用；带自定义污点的节点按需在集群 overlay 添对应容忍。使用基础清单的本地路由时，业务节点需要自己的就绪代理。测试和生产 overlay 均使用跨节点路由。
 2. 在对应 overlay 的 `clients.txt` 填代理实际看到的业务 Pod 来源网段。Test overlay 已记录测试 ACK 的 Terway Pod 网段，新集群在确认来源前保留默认拒绝的占位值。测试 overlay 使用现有 ACR 私网仓库里的同摘要镜像。Test ACK 的托管 ACR 免密组件需在现有配置中追加 `net-ops` 和 `sa-egress-proxy`。正式环境如需使用私网镜像仓库，根据其环境在对应 overlay 填写已同步的镜像地址和摘要。
 3. 先确认节点的 3128 只对内网授权范围开放。代理按实际连接的 IPv4 地址拦截私网和保留地址，其中包括阿里云元数据地址。若集群在内部使用公网分配的 IP 网段，部署前把这些网段也加入 `proxy.cfg` 的拒绝规则。不要用单独的 Kubernetes NetworkPolicy 代替对 `hostNetwork` 入口的验证。
 
@@ -29,6 +29,23 @@ kubectl --context "$ACK_CONTEXT" -n net-ops rollout status daemonset/egress-prox
 确认并应用来源网段后，从获准的测试 Pod 验证 JustOneAPI 的 TLS 握手及证书，并检查内网目标、其他端口和未授权来源会被拒绝。TLS 验证不需要供应商令牌。
 
 ## Worker 怎么接
+
+### 按节点标签选择下载出口
+
+普通池用 `egress-proxy=enabled`（Node01、Node03），优先下载池用 `egress-proxy=download`（Node02）。两个值互斥，每台节点只运行一份 3proxy。普通服务沿用 `egress-proxy.net-ops:3128`。下载池沿用各环境的 CONNECT 规则和 Pod 来源范围，标签控制 Service 路由，具备来源权限的其他 Pod 也可显式指定该代理。节点自身公网连接和 Nginx 入口由宿主管理。
+
+普通池用 `overlays/<环境>`，下载池用 `download/<环境>`，环境取 `test` 或 `production`。两个清单共享对应环境的基础资源、镜像和 ACL。按环境先应用普通池再应用下载池，配置变更时同步应用两者。每个环境至少保留一个普通节点，按需标记零到多个下载节点，Service 自动选择就绪实例。确认普通池有其他就绪实例，并安排长连接重连后，再切换节点标签。
+
+```sh
+kubectl --context "$ACK_CONTEXT" apply --dry-run=server -k download/test
+kubectl --context "$ACK_CONTEXT" apply -k download/test
+kubectl --context "$ACK_CONTEXT" label node "$DOWNLOAD_NODE" egress-proxy=download --overwrite
+kubectl --context "$ACK_CONTEXT" -n net-ops get endpointslices -o wide
+```
+
+在已包含下载优先逻辑的 Worker 上单独配置 `WORKER_DOWNLOAD_HTTPS_PROXY=http://download-proxy.net-ops:3128`。保留原 `HTTPS_PROXY`、`NO_PROXY`。仅经过代理的公网 IPv4 HTTPS 443 文件下载尝试优先池，连接建立超过 2.5 秒或响应前连接失败时使用普通池。收到源站响应后不切换，后续下载重新尝试优先池。回退配置时先移除 Worker 的专用变量，随后把节点标为 `egress-proxy=enabled`。每次切池都要核对 EndpointSlice 实际就绪地址。
+
+### 通用代理
 
 在 Worker 所在命名空间创建 [代理环境变量 ConfigMap](examples/worker-proxy-env.yaml)，在 Worker 的 Deployment 容器 `envFrom` 中加入：
 

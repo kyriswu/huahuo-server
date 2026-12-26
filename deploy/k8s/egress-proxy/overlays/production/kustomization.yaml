@@ -8,3 +8,5 @@ configMapGenerator:
     behavior: merge
     files:
       - clients.txt
+components:
+  - ../../components/cluster-routing

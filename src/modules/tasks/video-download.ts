@@ -52,14 +52,21 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
   }
   const addresses = await addressesFor(url, signal);
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
-  const proxy = getProxyForUrl(url.href);
+  const shared = getProxyForUrl(url.href);
+  const preferred = process.env.WORKER_DOWNLOAD_HTTPS_PROXY?.trim();
+  const attempts = addresses.map(address => ({ address, proxy: shared, primary: false }));
+  // The test proxy accepts CONNECT to IPv4:443. Preserve NO_PROXY and every original fallback.
+  const ipv4 = addresses.find(address => address.family === 4);
+  if (shared && preferred && preferred !== shared && ipv4 && url.protocol === 'https:' && !url.port) {
+    attempts.unshift({ address: ipv4, proxy: preferred, primary: true });
+  }
   const originalHost = url.hostname.replace(/^\[|\]$/gu, '');
   // Bilibili public playback CDN requests require the site's Referer.
   const playbackHeaders = /\.bilivideo\.(?:com|cn)$/u.test(originalHost)
     ? { referer: 'https://www.bilibili.com/', 'user-agent': 'Huahuo/0.3' }
     : {};
   let lastError = 'VIDEO_DOWNLOAD_FAILED';
-  for (const address of addresses) {
+  for (const { address, proxy, primary } of attempts) {
     const target = new URL(url);
     if (proxy) target.hostname = address.family === 6 ? `[${address.address}]` : address.address;
     const proxyOptions = { keepAlive: false, proxyEnv: { HTTP_PROXY: proxy, HTTPS_PROXY: proxy } };
@@ -74,9 +81,21 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
           lookup: (_host, _options, callback) => callback(null, address.address, address.family),
           ...(proxy && !isIP(originalHost) ? { servername: originalHost } : {}),
           headers: { host: url.host, 'accept-encoding': 'identity', ...playbackHeaders },
-        }, resolve);
+        }, response => {
+          clearTimeout(timer);
+          resolve(response);
+        });
+        // Bound tunnel establishment, not the CDN's response time or body transfer.
+        const timer = primary
+          ? setTimeout(() => outgoing.destroy(downloadError('VIDEO_DOWNLOAD_TIMEOUT')), 2500)
+          : undefined;
+        if (primary) outgoing.once('socket', socket => socket.once('secureConnect', () => clearTimeout(timer)));
+        outgoing.once('close', () => clearTimeout(timer));
         outgoing.once('timeout', () => outgoing.destroy(downloadError('VIDEO_DOWNLOAD_TIMEOUT')));
-        outgoing.once('error', reject);
+        outgoing.once('error', error => {
+          clearTimeout(timer);
+          reject(error);
+        });
         outgoing.end();
       });
     } catch (error) {
