@@ -5,9 +5,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { ClientLogItem } from '../../../src/contracts/client-logs';
 import type { InvestigationSource, ThreadView } from '../../../src/contracts/investigation';
 import { Icon } from '../icons';
+import brandMark from '../brand/brand-mark.svg';
 import { AdminApiError, adminRequest } from '../session';
 import type { DockPosition } from './launcher';
 import { copyDiagnosticShare } from './share-image';
+import { AnswerVisuals, Checks } from './visuals';
 import './panel.css';
 
 interface Props {
@@ -26,24 +28,58 @@ markdown.renderer.rules.link_open = (tokens,index,options,_env,self) => {
   tokens[index]!.attrSet('rel','noopener noreferrer');
   return self.renderToken(tokens,index,options);
 };
-function DiagnosticAnswer({answer,flow}:{answer:string;flow?:string[]}) {
+const suggestions = [
+  { name: '日志与截图', items: [
+    { icon: 'audio', text: '这条录音卡在哪一步？' },
+    { icon: 'workflow', text: '这批任务为什么失败？' },
+    { icon: 'logs', text: '日志里最早的异常是什么？' },
+    { icon: 'server', text: '文件上传成功了，为什么找不到资产？' },
+    { icon: 'search', text: '截图里的报错是怎么触发的？' },
+    { icon: 'phone', text: '录音卡反复断开，在哪一步掉线？' },
+  ] },
+  { name: '运行监控', items: [
+    { icon: 'server', text: '最近 30 分钟哪些接口报错最多？' },
+    { icon: 'cpu', text: '哪个节点负载最高？哪些服务占用最多？' },
+    { icon: 'workflow', text: '哪些队列积压了？最老的任务等了多久？' },
+    { icon: 'database', text: '哪个下游服务变慢了？超时集中在哪一步？' },
+    { icon: 'refresh', text: '最近 1 小时有哪些服务重启？为什么？' },
+    { icon: 'logs', text: '最近 1 小时出现最多的错误码是什么？' },
+  ] },
+] as const;
+
+function DiagnosticAnswer({turn, sources, root, action}: {
+  turn: ThreadView['turns'][number];
+  sources: InvestigationSource[];
+  root: string;
+  action: React.ReactNode;
+}) {
+  const { answer = '', flow, charts } = turn;
   const [sharing,setSharing]=useState(false),[notice,setNotice]=useState('');
   return (
     <div className="diagnostics-answer">
-      <div dangerouslySetInnerHTML={{__html:markdown.render(answer)}} />
+      <div className="diagnostics-markdown" dangerouslySetInnerHTML={{__html:markdown.render(answer)}} />
+      <AnswerVisuals turn={turn} sources={sources} root={root} />
       {!!flow?.length&&<ol className="diagnostics-flow" aria-label="排查流程">
         {flow.map((step,i)=><li key={i}>{step}</li>)}
       </ol>}
+      <Checks checks={turn.checks} />
       <div className="diagnostics-share">
+        <Button type="text" size="small" onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(answer);
+            setNotice('已复制文字');
+          } catch { setNotice('复制失败，请选中回答后复制'); }
+        }}>复制文字</Button>
         <Button type="text" size="small" icon={<Icon name="copy" size={14}/>} disabled={sharing}
           onClick={async()=>{
             setSharing(true);
-            try {setNotice(await copyDiagnosticShare(answer,flow));}
+            try {setNotice(await copyDiagnosticShare(answer, flow, charts));}
             catch {setNotice('暂时无法生成图示');}
             finally {setSharing(false);}
-          }}>复制图示</Button>
-        {notice&&<span role="status">{notice}</span>}
+          }} title={turn.images?.length ? '只复制结论、图表和流程，不含原始截图' : '复制排障结果图片'}>复制图示</Button>
+        {action}
       </div>
+      {notice && <span className="diagnostics-notice" role="status">{notice}</span>}
     </div>
   );
 }
@@ -52,12 +88,12 @@ const roles = {
   user: {
     placement: 'end' as const,
     shape: 'corner' as const,
-    styles: { content: { background: 'var(--primary-soft)', whiteSpace: 'pre-wrap' as const } },
+    styles: { root: { paddingBlock: '4px 12px' }, content: { background: 'var(--primary-soft)', color: 'var(--primary-hover)', whiteSpace: 'pre-wrap' as const } },
   },
   ai: {
     placement: 'start' as const,
     variant: 'borderless' as const,
-    styles: { content: { paddingInline: 0, whiteSpace: 'pre-wrap' as const } },
+    styles: { root: { paddingInlineEnd: 0 }, content: { padding: 0, width: '100%' } },
   },
 };
 const errors: Record<string, string> = {
@@ -113,9 +149,12 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
     [input, setInput] = useState(''),
     [busy, setBusy] = useState(false);
   const [taskLinks, setTaskLinks] = useState<Record<string, string>>({});
+  const [category, setCategory] = useState(0);
   const [ready, setReady] = useState(false),
     [notice, setNotice] = useState(''),
     [drag, setDrag] = useState(false);
+  const inputRef = useRef<React.ComponentRef<typeof Sender>>(null);
+  const history = useRef<React.ComponentRef<typeof Bubble.List>>(null);
   const picker = useRef<HTMLInputElement>(null),
     title = useRef<HTMLHeadingElement>(null),
     depth = useRef(0);
@@ -150,6 +189,7 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
     editing.current = false;
     setBusy(false);
     setTaskLinks({});
+    setCategory(0);
     setReady(false);
     setData(blank);
     setNotice('');
@@ -178,6 +218,14 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
   useEffect(() => {
     if (open) title.current?.focus({ preventScroll: true });
   }, [open]);
+  const lastTurnId = data.turns.at(-1)?.id;
+  useEffect(() => {
+    if (!open || running || !lastTurnId) return;
+    const frame = requestAnimationFrame(() => {
+      history.current?.scrollTo({ key: 'q' + lastTurnId, behavior: 'instant', block: 'start' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, running, lastTurnId]);
   useEffect(() => {
     if (!open || !running) return;
     const c = new AbortController();
@@ -287,18 +335,17 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
       key: 'a' + t.id,
       role: 'ai',
       content: t.answer ? (
-        <>
-          <DiagnosticAnswer answer={t.answer} flow={t.flow} />
-          {devTasks && t.answer !== '已停止。' && (taskLinks[t.id] ? (
+        <DiagnosticAnswer turn={t} root={root} sources={data.sources} action={
+          devTasks && t.answer !== '已停止。' && (taskLinks[t.id] ? (
             <a href={taskLinks[t.id]} target="_blank" rel="noopener noreferrer">查看研发任务并审批</a>
           ) : (
-            <Button size="small" disabled={busy || !ready} onClick={() => createDevTask(t.id)}>
+            <Button type="text" size="small" icon={<Icon name="workflow" size={15}/>} disabled={busy || !ready} onClick={() => createDevTask(t.id)}>
               创建研发任务
             </Button>
-          ))}
-        </>
+          ))
+        } />
       ) : (
-        (t.progress ?? '正在查…')
+        <span className="diagnostics-progress">{t.progress ?? '正在查…'}</span>
       ),
     },
   ]);
@@ -347,6 +394,7 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
     >
       <header className="diagnostics-header">
         <h2 ref={title} tabIndex={-1}>
+          <img src={brandMark} width={26} height={26} alt="" />
           排障助手
         </h2>
         <div>
@@ -363,26 +411,47 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
                 setThread(id);
               }}
             >
-              新对话
+              <Icon name="plus" size={15} />新对话
             </Button>
           )}
           <Button type="text" size="small" onClick={onClose} aria-label="收起排障助手">
-            收起
+            <Icon name="chevron" size={16} />收起
           </Button>
         </div>
       </header>
       {data.sources.length > 0 && (
         <div className="diagnostics-material">
-          <Icon name="logs" />
-          <span title={data.sources.map((s) => s.name).join('、')}>{data.sources.map((s) => s.name).join('、')}</span>
+          {data.sources.map(source => (
+            <span className="diagnostics-file" key={source.id} title={source.name}>
+              <Icon name={source.kind === 'image' ? 'template' : 'logs'} size={16} />
+              <span>{source.name}</span>
+            </span>
+          ))}
         </div>
       )}
       <div className="diagnostics-history" role="log" aria-label="对话记录" aria-busy={running}>
         {items.length ? (
-          <Bubble.List items={items} role={roles} autoScroll styles={{ root: { height: '100%' } }} />
+          <Bubble.List ref={history} items={items} role={roles} autoScroll={running} styles={{ root: { height: '100%' } }} />
         ) : (
           <div className="diagnostics-welcome">
-            {data.sources.length ? '想查什么，直接问。' : '可以直接提问，也可以拖入日志或截图。'}
+            <div>
+              <h3>{data.sources.length ? '想查什么？' : '遇到了什么问题？'}</h3>
+              {!data.sources.length && <p>直接提问，或拖入日志和截图</p>}
+              <div className="diagnostics-categories" role="group" aria-label="常用问题分类">
+                {suggestions.map(({name}, index) => (
+                  <button type="button" key={name} aria-pressed={category === index}
+                    onClick={() => setCategory(index)}>{name}</button>
+                ))}
+              </div>
+              <div className="diagnostics-suggestions">
+                {suggestions[category]!.items.map(({ icon, text }) => (
+                  <button key={text} type="button" disabled={!ready || busy}
+                    onClick={() => { setInput(text); inputRef.current?.focus(); }}>
+                    <Icon name={icon} />{text}<Icon name="right" size={15} />
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -402,11 +471,12 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
           }}
         />
         <Sender
+          ref={inputRef}
           value={input}
           onChange={(v) => setInput(v.slice(0, 1500))}
           onSubmit={submit}
           loading={running}
-          placeholder="输入问题"
+          placeholder="描述现象、时间或错误码"
           aria-label="输入问题"
           onCancel={() =>
             void change(async (signal) => {
@@ -424,7 +494,7 @@ export default function DiagnosticsPanel({ initialLog, open, edge, csrfToken, on
               title="添加日志或截图"
               onClick={() => picker.current?.click()}
             >
-              <Icon name="plus" />
+              <Icon name="plus" size={18} />
             </Button>
           }
           suffix={(_, { components: { SendButton, LoadingButton } }) =>

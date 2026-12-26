@@ -96,6 +96,23 @@ export function registerDiagnosticRoutes(app: FastifyInstance, guard: AdminRoute
         if(!canRead(scope))throw new DomainError(403,'ADMIN_FORBIDDEN');
         return deliver(req,reply,threads.get(scope,req.params.threadId));
       });
+      router.get<{ Params: Params & { imageId: string } }>(path + '/images/:imageId', {
+        onRequest: [guard.auth, admit],
+        schema: { params: Type.Object({ threadId: Type.String({ format: 'uuid' }), imageId: Type.String({ format: 'uuid' }) }, Strict) },
+      }, async (req, reply) => {
+        const { scope, signal } = admitted.get(req)!;
+        const { threadId, imageId } = req.params;
+        const thread = await threads.get(scope, threadId);
+        const source = thread.sources.find(item => item.kind === 'image' && item.id === imageId);
+        const image = source && await service!.attachments?.read(scope, imageId);
+        if (image?.kind !== 'image') throw new DomainError(404, 'DIAGNOSTICS_ATTACHMENT_EXPIRED');
+        await recheck(req, scope);
+        signal.throwIfAborted();
+        return reply.header('Cache-Control', 'private, no-store')
+          .header('X-Content-Type-Options', 'nosniff')
+          .header('Cross-Origin-Resource-Policy', 'same-origin')
+          .type(image.mime).send(Buffer.from(image.data, 'base64'));
+      });
       router.post<{ Params: Params; Body: { turnId: string } }>(path + '/dev-tasks', {
         ...write,
         schema: {

@@ -1,9 +1,8 @@
 {
   "version": 1,
-  "id": "20261226-app-read-performance",
-  "baseRevision": "2a47fbf58b30876763621d292cd4b9cec27a108d",
+  "id": "20261226-diagnostics-visuals",
+  "baseRevision": "f613ec98685e1322bbb6e1f4091efb581344545e",
   "services": [
-    "api-server",
     "admin"
   ],
   "database": {
@@ -11,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用已有表、索引和通知机制。"
+      "reason": "排障会话沿用现有 Redis 存储，新增可选字段。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 优化历史、配置、标签、账户、资讯与资产读取，Admin 在标签和配置写入后标记缓存失效。Worker 仅调用资产写入，Scheduler 和 H5 无相关调用。",
-    "steps": "先更新 API，再更新 Admin。核对入口健康，使用测试账号读取历史、资产列表与搜索。",
-    "recovery": "按上一成功回执恢复 API 和 Admin，短期图片缓存自然过期。"
+    "impact": "Admin 独立加载排障面板、会话及只读日志和监控工具。API、Worker、Scheduler、H5 无相关入口。",
+    "steps": "更新 Admin，核对健康与排障助手的日志及监控图表、截图鉴权和新对话。",
+    "recovery": "按上次成功回执恢复 Admin，原会话可继续读取。"
   },
   "smoke": "health"
 }

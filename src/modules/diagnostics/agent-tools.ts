@@ -9,6 +9,7 @@ import { fields, redact, redactConversation } from './log-text.js';
 import { publicSearchQuery, publicWebUrl } from './public-web-safety.js';
 import { readEvidence } from './search.js';
 import { analyzeEvidence } from './evidence.js';
+import type { ChartSink } from './charts.js';
 import { DomainError } from '../../lib/domain-error.js';
 import type { RuntimeDiagnostics } from './runtime.js';
 
@@ -63,8 +64,9 @@ export class InvestigationTools {
     question: string,
     signal: AbortSignal,
     codePins: CodePins = {},
+    onChart?: ChartSink,
   ): Promise<string> {
-    if (call.tool === 'readRuntime') return this.runtime?.inspect(call.args, signal) ?? '运行监控查询暂未提供。';
+    if (call.tool === 'readRuntime') return this.runtime?.inspect(call.args, signal, onChart, question) ?? '运行监控查询暂未提供。';
     if (call.tool === 'searchCode') {
       const { repo, term, pathPrefix, offset,snapshot } = call.args;
       return this.code.search(repo, term, pathPrefix, offset, codePins, signal,snapshot);
@@ -116,7 +118,7 @@ export class InvestigationTools {
     );
     if (call.tool === 'analyzeEvidence') {
       if (!this.model.evidence || this.service.settings.environment !== 'test') return '证据计算暂不可用。';
-      return analyzeEvidence(call.args, material, this.service.business, this.model.evidence.bind(this.model), signal);
+      return analyzeEvidence(call.args, material, this.service.business, this.model.evidence.bind(this.model), signal, onChart);
     }
     const { summary, registered } = material;
     if (call.tool === 'queryMetadata') {

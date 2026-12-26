@@ -4,6 +4,7 @@ import type { RuntimeQuery } from './agent-protocol.js';
 import type { DiagnosticSettings } from './config.js';
 import { redact } from './log-text.js';
 import { readJsonResponse } from './remote.js';
+import type { ChartSink } from './charts.js';
 
 const testPrometheus = 'http://prometheus.ns-monitoring.svc.cluster.local:9090';
 const visibleLabels = new Set(['service','role','host','node','instance','pod','namespace','route','dependency',
@@ -128,7 +129,7 @@ function timeseries(value: unknown) {
   const first = points[0], last = points.at(-1);
   if (!first || !last) return [];
   const peak = points.reduce((highest, point) => point[1] > highest[1] ? point : highest, first);
-  return [{ peak: peak[1], summary: [labels(row.metric), `起点 ${round(first[1])}，峰值 ${round(peak[1])}` +
+  return [{ peak: peak[1], points, label: labels(row.metric), summary: [labels(row.metric), `起点 ${round(first[1])}，峰值 ${round(peak[1])}` +
     `（${timestamp(peak[0] * 1000)}），最后 ${round(last[1])}，${points.length} 个样本`].filter(Boolean).join('：') }];
 }
 
@@ -139,13 +140,14 @@ export class RuntimeDiagnostics {
     private readonly request = fetch,
   ) {}
 
-  async inspect(args: RuntimeQuery, signal: AbortSignal) {
+  async inspect(args: RuntimeQuery, signal: AbortSignal, onChart?: ChartSink, question = '') {
     if (this.settings.environment !== 'test') return '当前环境没有配置运行监控查询。';
     const window = windowFor(args);
     if (!window) return '没有可用的故障时间窗口。';
     if (args.topic === 'pods') return this.pods(args, signal);
     const scope = `测试环境 ${timestamp(window.start)} 至 ${timestamp(window.end)}`;
-    if (args.topic === 'logs' || args.topic === 'events') return scope + '\n' + await this.aggregate(args, window, signal);
+    if (args.topic === 'logs' || args.topic === 'events')
+      return scope + '\n' + await this.aggregate(args, window, signal, onChart);
     const queries = metricQueries(args);
     if (!queries.length) return '没有给出可查的监控指标名。';
     const step = Math.max(args.topic === 'nodes' ? 15 : 30, Math.ceil((window.end - window.start) / 60_000));
@@ -157,21 +159,36 @@ export class RuntimeDiagnostics {
         url.search = new URLSearchParams({ query: expression, start: String(window.start / 1000), end: String(window.end / 1000),
           step: String(step), timeout: '5s', limit: '20' }).toString();
         const values = await this.query(url, 'matrix', signal);
-        const rows = values.flatMap(timeseries).sort((a, b) => b.peak - a.peak).slice(0, 4).map(item => item.summary);
-        return title + '：' + (rows.length ? '\n' + rows.join('\n') : '该窗口无样本');
+        const series = values.flatMap(timeseries).sort((a, b) => b.peak - a.peak).slice(0, 4);
+        return { title, series, text: title + '：' + (series.length ? '\n' + series.map(item => item.summary).join('\n') : '该窗口无样本') };
       } catch {
         signal.throwIfAborted();
-        return title + '：监控查询暂不可用';
+        return { title, series: [], text: title + '：监控查询暂不可用' };
       }
     }));
     const currentNodes = (await nodeUsage)?.filter(item => !args.node || item.name === args.node) ?? [];
     signal.throwIfAborted();
     const current = currentNodes.length ? ['K8s 节点当前资源样本', ...currentNodes.slice(0,8).map(item =>
       `${item.name} · ${round(item.cpu)} 核 CPU · ${round(item.memory / 1048576)} MiB · ${item.at}`)] : [];
-    return [scope, 'Prometheus（Grafana 看板数据源）', ...findings, ...current].join('\n').slice(0, 4800);
+    if (onChart) {
+      const recording = /录音|转写/.test(question);
+      for (const { title, series } of findings) {
+        const item = series.find(row => row.points.length >= 2 && row.points.length <= 120 &&
+          row.points.every(([time, value]) => time < 8.64e12 && value >= 0 && value <= Number.MAX_SAFE_INTEGER) &&
+          (!recording || /transcription|funasr|asr/i.test(row.label)));
+        if (!item) continue;
+        onChart({
+          kind: 'line', title, unit: '', context: 'Prometheus · ' + (item.label || '测试环境') + ' · ' + timestamp(item.points[0]![0] * 1000).slice(0, 10),
+          points: item.points.map(([time, value]) => ({ label: timestamp(time * 1000), value: round(value) })),
+        });
+        break;
+      }
+    }
+    return [scope, 'Prometheus（Grafana 看板数据源）', ...findings.map(item => item.text), ...current].join('\n').slice(0, 4800);
   }
 
-  private async aggregate({ topic, service, node, term, groupBy = 'service' }: RuntimeQuery, window: Window, signal: AbortSignal) {
+  private async aggregate({ topic, service, node, term, groupBy = 'service' }: RuntimeQuery,
+    window: Window, signal: AbortSignal, onChart?: ChartSink) {
     const events = topic === 'events';
     const selector = events ? '{job="kubernetes-events",namespace=~"ns-applications|ns-monitoring"}' :
       `{env="test",service${service ? '=' + quote(service) : '=~".+"'}${filter('host', node)}}`;
@@ -192,11 +209,22 @@ export class RuntimeDiagnostics {
       const rows = values.flatMap(raw => {
         const row = object(raw), point = numericPoint(row.value);
         const label = labels(row.metric);
-        return point && label ? [`${label} 共 ${point[1]} 条`] : [];
+        if (!point || !label) return [];
+        const keys = events ? ['reason', 'type', 'namespace'] : [streamLabel ? groupBy : 'dimension', 'service'];
+        const fields = new Map(label.split(' ').map(part => [part.split('=')[0], part.split('=')[1]]));
+        const group = [...new Set(keys)].map(key => fields.get(key)).filter(Boolean).join(' · ');
+        return [{ label, group: group || label, value: point[1] }];
       });
       const title = events ? 'Loki 中的 K8s 事件记录（按类型和原因汇总，可能有重复上报）' : `Loki 记录数（按 ${groupBy} 汇总，最多 15 组）`;
       const notes = await details;
-      return title + (rows.length ? '\n' + rows.join('\n') : '：这个窗口没有匹配记录') +
+      if (rows.length > 1) {
+        onChart?.({
+          kind: 'bar', title: events ? 'K8s 事件分布' : '日志记录数 · ' + groupBy,
+          context: 'Loki · ' + timestamp(window.start) + ' 至 ' + timestamp(window.end) + ' · 前 ' + Math.min(8, rows.length) + ' 组',
+          unit: '条', points: rows.slice(0, 8).map(row => ({ label: row.group, value: row.value })),
+        });
+      }
+      return title + (rows.length ? '\n' + rows.map(row => row.label + ' 共 ' + row.value + ' 条').join('\n') : '：这个窗口没有匹配记录') +
         (notes?.length ? '\nK8s 警告事件样本\n' + notes.join('\n') : '');
     } catch {
       const notes = await details;

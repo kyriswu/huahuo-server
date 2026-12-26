@@ -8,6 +8,7 @@ import type { InvestigationTools } from './agent-tools.js';
 import type { ReadCall, StepRecord } from './agent-protocol.js';
 import { conversationUrls, redact, redactConversation } from './log-text.js';
 import type { CodePins } from './code-index.js';
+import { addChart } from './charts.js';
 
 type Owner = Pick<AdminScope, 'adminId' | 'sessionId'>;
 interface Job {
@@ -19,6 +20,8 @@ interface Job {
   failures: number;
   rounds: number;
   codePins?: CodePins;
+  charts?: NonNullable<ThreadView['turns'][number]['charts']>;
+  images?: number[];
 }
 interface Thread extends ThreadView {
   owner: Owner;
@@ -205,6 +208,12 @@ export class InvestigationThreads {
         turn.answer = answer.split('\n').map(line => redactConversation(line,allowedUrls)).join('\n').trim() || '查不到。';
         const steps=flow?.map(step=>redact(step).slice(0,80)).filter(Boolean);
         if(steps&&steps.length>=2)turn.flow=steps;
+        if (job.steps.length && !signal.aborted) {
+          const checks = [...new Set(job.steps.map(step => step.tool))];
+          turn.checks = checks;
+          if (job.images?.length) turn.images = job.images;
+          if (job.charts?.length) turn.charts = job.charts;
+        }
         delete turn.progress;
         delete state.job;
       };
@@ -219,7 +228,8 @@ export class InvestigationThreads {
           let result = previous?.result;
           if (!result) {
             try {
-              result = (await this.tools.execute(next, scope, state.sources, turn.question, signal, job.codePins ??= {})).slice(0, 5100);
+              result = (await this.tools.execute(next, scope, state.sources, turn.question, signal, job.codePins ??= {},
+                chart => addChart(job.charts ??= [], chart))).slice(0, 5100);
             } catch (error) {
               signal.throwIfAborted();
               if (error instanceof DomainError && [401, 403].includes(error.statusCode)) throw error;
@@ -233,7 +243,14 @@ export class InvestigationThreads {
                     : progress[next.tool].replace('正在', '').replace('…', '本次未能完成。');
             }
           }
-          job.steps.push({ tool: next.tool, input: input.slice(0, 1200), result: result || '没有匹配记录。' });
+          const record = { tool: next.tool, input: input.slice(0, 1200), result: result || '没有匹配记录。' };
+          job.steps.push(record);
+          if (next.tool === 'searchFile' && record.result.startsWith('截图可见内容')) {
+            const number = next.args.material;
+            if (state.sources[number - 1]?.kind === 'image' && !job.images?.includes(number)) {
+              (job.images ??= []).push(number);
+            }
+          }
           job.calls.shift();
           turn.progress = job.calls[0] ? progress[job.calls[0].tool] : '正在核对线索…';
         } else {

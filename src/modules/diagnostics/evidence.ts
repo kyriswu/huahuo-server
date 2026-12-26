@@ -3,6 +3,7 @@ import type { LogRow, LogSummary } from './archive.js';
 import type { CaseMaterial, DiagnosticService } from './service.js';
 import type { HarnessComposer } from './remote.js';
 import { redact } from './log-text.js';
+import { eventChart, type ChartSink } from './charts.js';
 
 type Analysis = Extract<ReadCall, { tool: 'analyzeEvidence' }>['args'];
 
@@ -23,7 +24,7 @@ function events(summary: LogSummary, signal: AbortSignal) {
 
 export async function analyzeEvidence(
   args: Analysis, material: CaseMaterial, business: DiagnosticService['business'],
-  compute: HarnessComposer['evidence'], signal: AbortSignal,
+  compute: HarnessComposer['evidence'], signal: AbortSignal, onChart?: ChartSink,
 ) {
   const { summary, registered } = material;
   const label = '附件 ' + args.material + ' ';
@@ -49,6 +50,22 @@ export async function analyzeEvidence(
   if (Buffer.byteLength(JSON.stringify(payload)) > 384 * 1024)
     return label + '超过计算容量，请用 searchFile 全文检索。';
   const result = await compute(payload, signal);
+  if (onChart && result.startsWith('{"metrics":')) {
+    const durations = args.dataset === 'events' && eventChart(args.material, result);
+    if (durations) onChart(durations);
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      if (!('errorCode' in row) || typeof row.errorCode !== 'string' || !row.errorCode) continue;
+      counts.set(row.errorCode, (counts.get(row.errorCode) ?? 0) + 1);
+    }
+    if (counts.size > 1) {
+      const points = [...counts].sort((a,b) => b[1] - a[1]).slice(0, 8).map(([label, value]) => ({ label, value }));
+      onChart({
+        kind: 'bar', title: '错误码分布', unit: '条', points,
+        context: label + (args.dataset === 'tasks' ? '同日任务样本' : '可读事件') + ' · 按记录计数 · 前 ' + points.length + ' 组',
+      });
+    }
+  }
   const count = args.dataset === 'events'
     ? rows.length + ' 条事件。location 是原始文件行号，包含表头及空行。'
     : rows.length + ' 条任务记录。';

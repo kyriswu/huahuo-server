@@ -1,3 +1,6 @@
+import type { DiagnosticChart } from '../../../src/contracts/investigation';
+import { chartHeight, drawChart } from './chart';
+
 const width = 690;
 const padding = 34;
 const contentWidth = width - 2 * padding;
@@ -22,19 +25,30 @@ function plain(text: string) {
   return text.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)').trim();
 }
 
-export async function diagnosticShareImage(answer: string, flow: string[] = []) {
+export async function diagnosticShareImage(answer: string, flow: string[] = [], charts: DiagnosticChart[] = []) {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   if (!ctx) throw Error('CANVAS_UNAVAILABLE');
   ctx.font = '24px ' + font;
-  const lines = wrap(ctx, plain(answer), contentWidth);
+  const text = plain(answer).split('\n')
+    .filter(line => !/^\s*\|?[\s:|-]+\|\s*$/.test(line))
+    .map(line => line.trim().startsWith('|') ? line.trim().slice(1, -1).split('|').map(cell => cell.trim()).join('   ·   ') : line)
+    .join('\n');
+  const lines = wrap(ctx, text, contentWidth);
   ctx.font = '22px ' + font;
   const boxes = flow.map(step => wrap(ctx, plain(step), contentWidth - 40));
   const lineHeight = 36;
   const boxHeights = boxes.map(box => 24 + box.length * 32);
   const bodyTop = 120;
   const flowHeight = boxHeights.reduce((a,b)=>a+b,0)+Math.max(0,boxes.length-1)*28;
-  const height = bodyTop + lines.length * lineHeight + (boxes.length ? 34 + flowHeight : 0) + padding;
+  ctx.font = '20px ' + font;
+  const plots = charts.map(chart => ({
+    chart, caption: wrap(ctx, chart.context, contentWidth),
+    title: wrap(ctx, chart.title, contentWidth),
+  }));
+  const plotHeight = plots.reduce((sum, plot) =>
+    sum + 44 + (plot.title.length + plot.caption.length) * 30 + chartHeight(plot.chart) * 1.4, 0);
+  const height = bodyTop + lines.length * lineHeight + plotHeight + (boxes.length ? 34 + flowHeight : 0) + padding;
   const scale = Math.min(2, 12000 / height, Math.sqrt(12_000_000 / (width * height)));
   canvas.width = Math.ceil(width * scale);
   canvas.height = Math.ceil(height * scale);
@@ -55,6 +69,28 @@ export async function diagnosticShareImage(answer: string, flow: string[] = []) 
   for (const line of lines) {
     ctx.fillText(line, padding, top + 25);
     top += lineHeight;
+  }
+  for (const {chart, title, caption} of plots) {
+    top += 26;
+    ctx.font = '600 22px ' + font;
+    ctx.fillStyle = '#19202b';
+    for (const line of title) {
+      ctx.fillText(line, padding, top + 22);
+      top += 30;
+    }
+    ctx.fillStyle = '#596374';
+    ctx.font = '20px ' + font;
+    for (const line of caption) {
+      ctx.fillText(line, padding, top + 20);
+      top += 30;
+    }
+    top += 18;
+    ctx.save();
+    ctx.translate(padding, top);
+    ctx.scale(1.4, 1.4);
+    drawChart(ctx, chart, contentWidth / 1.4);
+    ctx.restore();
+    top += chartHeight(chart) * 1.4;
   }
   if (boxes.length) {
     top += 34;
@@ -85,8 +121,8 @@ export async function diagnosticShareImage(answer: string, flow: string[] = []) 
   return blob;
 }
 
-export async function copyDiagnosticShare(answer:string,flow?:string[]) {
-  const rendered = diagnosticShareImage(answer,flow);
+export async function copyDiagnosticShare(answer: string, flow?: string[], charts?: DiagnosticChart[]) {
+  const rendered = diagnosticShareImage(answer, flow, charts);
   if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
     try {
       await navigator.clipboard.write([new ClipboardItem({'image/png':rendered})]);
