@@ -6,6 +6,9 @@ import { setupSamples, updateSamples, representative, condition, oneResult, resu
 import { renderAgents } from './agents.js'
 import { calculator, presetKeys, refreshCalculator, setupCalculator } from './calculator.js'
 
+import { auditBadge, auditDetail, auditHeaders, auditColumns, setupAudit, refreshAudit, focusAudit } from './audit.js'
+import { checks } from './checks.js'
+
 const {items,groups}=data
 const byID=Object.fromEntries(items.map(item=>[item.id,item]))
 const box=$('#item')
@@ -45,6 +48,7 @@ function totals() {
 }
 const kind = item => {
   if(item.id==='A03')return '多种预算'
+  if(checks[item.id]?.auto)return '场景参考'
   const k=primary(item.id)
   if (['常用预算','其他功能预算'].includes(rates[k].group))return '暂定'
   if(item.id==='H03')return '本期账单'
@@ -59,13 +63,13 @@ function renderList(){
   const pool=items.filter(i=>(!$('#pending').checked||!notes[i.id].done)&&
     (!$('#mode').value||i.mode===$('#mode').value)&&(!$('#status').value||i.status===$('#status').value)&&
     (!term||[...Object.values(i),groups[i.group],data.rates[i.rate].name,notes[i.id].text,
-      rates[primary(i.id)].label,samples.features[i.id].why].join(' ').toLowerCase().includes(term)))
+      rates[primary(i.id)].label,samples.features[i.id].why,checks[i.id]?.finding,checks[i.id]?.label].join(' ').toLowerCase().includes(term)))
   visible=pool.filter(i=>!group||i.group===group)
   $('#shown').textContent=visible.length+' 个环节'
   $('#side').innerHTML=[['','全部环节'],...Object.entries(groups)].map(([g,title])=>
     `<button data-group="${g}" aria-pressed="${group===g}"><span>${g||'＋'}</span>${title}<span class="push">${pool.filter(x=>!g||x.group===g).length}</span></button>`
   ).join('')+'<p class="hint">点功能看详细用量、相关单价和依据。<br>绿色输入框可编辑，蓝色金额为实测原值。<br>已有预算和底层供应商费用分别核算。</p>'
-  let html='<div class="labelrow"><span>功能与消耗</span><span>暂定 / 参考单价</span><span>本次实测 · 原值</span><span></span></div>',last=''
+  let html='<div class="labelrow"><span>功能与消耗</span><span>暂定 / 参考单价</span><span>实测原值 / 核对依据</span><span></span></div>',last=''
   for(const item of visible) {
     const {id,name,work,mode,status}=item, note=notes[id],key=primary(id)
     if(item.group!==last){last=item.group;html+=`<h2 class="group">${last} ${groups[last]}</h2>`}
@@ -76,7 +80,7 @@ function renderList(){
         <span class="meta">${mode} · ${status} · ${item.rate}${note.text?' · 有备注':''}${note.done?' <span class="mark">✓ 已核对</span>':''}</span>
       </button>
       <div class="itemCost"><small>${kind(item)}</small>${cost}</div>
-      <button class="itemResult" data-row="${id}"><span class="mobileOnly">实测</span>${resultBadge(id)}</button>
+      <button class="itemResult" data-row="${id}"><span class="mobileOnly">${checks[id]?"核对":"实测"}</span>${auditBadge(id)||resultBadge(id)}</button>
       <button class="arrow" data-row="${id}" aria-label="查看${name}">›</button>
     </article>`
   }
@@ -90,7 +94,7 @@ function detail(id) {
   box.innerHTML=`<div class="dhead flex"><h2 id="dtitle"><span class="num">${id}</span>${i.name}</h2>
     <button class="close push" aria-label="关闭" data-close>×</button></div>
     <div class="body"><p class="muted">${groups[i.group]} / ${i.mode} · ${status[i.status]}</p>
-      <h3>记录单位 · ${i.unit}</h3><p>${i.work}。</p>${oneResult(id)}
+      <h3>记录单位 · ${i.unit}</h3><p>${i.work}。</p>${auditDetail(id)}${oneResult(id)}
       ${costControls(i)}
       <h3 class="blockTitle">核对要点</h3><p>${esc(i.detail)}</p>
       <label><b>核对备注</b><textarea rows="2" placeholder="记录实际用量、账单或待确认的问题">${esc(note.text)}</textarea></label>
@@ -118,7 +122,7 @@ function twinStatus(){
   $('#twinState').textContent='已填 '+n+' / 3 项 · '+(n===3?'按当前填写的成本核对':'未填项不作零元计算')
 }
 function refresh(){
-  totals();twinStatus();updateCatalog()
+  totals();twinStatus();updateCatalog();refreshAudit()
   if (active==='agents')renderAgents()
   if (active==='calc')refreshCalculator()
   if (active==='actual')updateSamples()
@@ -151,7 +155,7 @@ function navigate(){
 function download(){
   csv('花火App持续成本核对',[
     ['序号','分组','功能','触发','依据','消耗','单位','核算项目','当前单价与参考','价格条件','核对说明','核对状态','备注','来源','单价依据',
-      '金额类型','计价单位','币种','默认单价','当前单价','已修改或联动','实测原值（元）','实测范围','有金额样本','实测依据','按现价复算（元）','本入口测试合计（元）'],
+      '金额类型','计价单位','币种','默认单价','当前单价','已修改或联动','实测原值（元）','实测范围','有金额样本','实测依据','按现价复算（元）','本入口测试合计（元）',...auditHeaders],
     ...items.map(i=>{
       const note=notes[i.id],r=data.rates[i.rate],s=representative(i.id),f=samples.features[i.id]
       const id=i.id==='A03'?null:primary(i.id)
@@ -159,7 +163,7 @@ function download(){
       return [i.id,groups[i.group],i.name,i.mode,i.status,i.work,i.unit,i.rate,fields.join('，'),r.detail,i.detail,
         note.done?'已核对':'待核对',note.text,data.refs[i.ref][1]||data.refs[i.ref][0],r.links.map(k=>data.refs[k][1]||data.refs[k][0]).join(' '),
         kind(i),rates[id]?.unit,rates[id]?.currency,defaults[id],price[id],related(i).some(isChanged)?'是':'否',s?.avg,condition(i.id),s?.known,f.evidence,
-        s?reprice(price,s):null,f.total]
+        s?reprice(price,s):null,f.total,...auditColumns(i.id)]
     }),
   ])
 }
@@ -168,6 +172,8 @@ document.addEventListener('click',event=>{
   if (!button)return
   const d=button.dataset
   if (d.tab)go(d.tab)
+  if ('auditLink'in d){go('audit');focusAudit(d.auditLink)}
+  if ('showActual'in d)go('actual')
   if ('calc'in d)go('calc',Number(d.calc))
   if ('observe'in d){go('actual');showFeatureSamples(d.observe)}
   if ('priceLink'in d){go('price');focusPrices(false,d.priceLink)}
@@ -187,6 +193,7 @@ document.addEventListener('click',event=>{
 $('#export').onclick=download
 $('#list .opt').oninput=renderList
 setupCatalog()
+setupAudit()
 setupSamples()
 setupCalculator()
 bindPrices(refresh,changed=>{go('price');focusPrices(changed)})

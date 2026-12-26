@@ -6,6 +6,7 @@
 <header><div class="shell bar"><div class="logo"><img src="/src/demo-logo.png" alt="">无限花火</div>
 <nav aria-label="成本核对">
   <button data-tab="list" aria-selected="true">消耗清单</button>
+  <button data-tab="audit">20 项核对</button>
   <button data-tab="price">单价与依据</button>
   <button data-tab="actual">实测对照</button>
   <button data-tab="agents">智能体</button>
@@ -15,8 +16,8 @@
 <button class="outline push" id="export">导出清单 ↓</button></div></header>
 <main class="shell">
 <div class="hero">
-  <div><p class="eyebrow">会员方案研究　/　2026.12.25</p><h1>App 持续成本清单</h1>
-  <p class="muted">修改单价，相关金额自动更新。蓝色是本次实测原值。</p></div>
+  <div><p class="eyebrow">会员方案研究　/　2026.12.26</p><h1>App 持续成本清单</h1>
+  <p class="muted">改价后金额自动重算。修改仅存本浏览器，无共享编辑历史，可导出留档。</p></div>
   <div class="progress"><div class="flex"><span>已核对</span><b id="count"></b></div><div class="track"><div id="fill"></div></div></div>
 </div>
 <div class="priceTools">
@@ -29,6 +30,7 @@
 <div class="opt"><input type="search" id="search" placeholder="查找功能、服务或消耗" aria-label="搜索消耗清单"><select id="mode" aria-label="触发方式"><option value="">全部触发方式</option><option>主动</option><option>按需</option><option>自动</option><option>共享</option></select><select id="status" aria-label="证据范围"><option value="">全部依据</option><option>代码</option><option>需求</option><option>条件</option></select><label><input type="checkbox" id="pending">仅待核对</label><span class="push muted" id="shown" aria-live="polite"></span></div>
 <div class="layout"><aside id="side"></aside><div id="rows" class="panel"></div></div>
 </section>
+<section id="audit" hidden></section>
 <section id="price" hidden>
   <div class="sheet catalogTop">
     <div class="flex sectionHead"><h2>单价与依据</h2><button class="outline" id="exportRates">导出单价 ↓</button></div>
