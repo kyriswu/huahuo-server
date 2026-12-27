@@ -20,9 +20,9 @@ export function reconcileFocus(page, focus, overview) {
   // 有首屏总数时直接使用。只在普通分页结束后仍有差额时核对全景。
   if (page.relatedAssetCount !== undefined && (page.hasMore || page.relatedAssetCount===page.edges.length)) return page;
   const { topology, indexes } = overview ?? {};
-  if (topology?.totalEdges > topology.priorities.length) return page;
+  if (!topology?.ends || topology.totalEdges > topology.priorities.length) return page;
   const at = indexes?.get(focus);
-  if (at === undefined || !topology?.ends || (!page.hasMore && !page.edgesTruncated)) return page;
+  if (at === undefined || (!page.hasMore && !page.edgesTruncated)) return page;
   const available = new Set(page.nodes.map(n => n.assetId));
   const { ends, ids, priorities } = topology;
   const missing = [];

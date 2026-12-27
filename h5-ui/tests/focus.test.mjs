@@ -25,6 +25,14 @@ it('关联图的实线起止于真实端点，命中路径跟随弧度',()=>{
   expect(focusPositions(33).slice(0,21)).toEqual(focusPositions(21));
 });
 
+it('没有全景时直接展示接口的关联页，允许缺少总数或总数与本页有差异', () => {
+  const overview = { nodes: ids.map(node), edges: [edge('b')] };
+  expect(reconcileFocus(second, 'a', overview)).toBe(second);
+  const partial = { ...second, relatedAssetCount: 2 };
+  expect(reconcileFocus(partial, 'a', overview)).toBe(partial);
+  expect(reconcileFocus(second, 'a', null)).toBe(second);
+});
+
 it('首屏总数跨页保留，重叠资产去重，差额只按真实关系补查',async()=>{
   const merged=appendFocusPage(first,{...second,nodes:[...second.nodes,node('b')],edges:[...second.edges,edge('b')]});
   expect(merged.nodes.map(n=>n.assetId)).toEqual(['a','b','c']);
