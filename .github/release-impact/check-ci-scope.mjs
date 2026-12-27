@@ -45,7 +45,7 @@ export function ciScope(paths, exists = existsSync, backfillReference = null) {
 
 export function h5LayoutRequired(paths, packageChanged = () => true) {
   if (!paths?.length) return true;
-  return paths.some(path => (path.startsWith('h5-ui/src/graph/') && !/\.(?:css|md)$/.test(path))
+  return paths.some(path => (/^(?:h5-ui\/src\/graph|shared-ui\/asset-graph)\//.test(path) && !/\.(?:css|md)$/.test(path))
     || path === 'h5-ui/tests/layout-scale.test.mjs'
     || ['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'h5-ui/package.json'].includes(path)
     || /^(?:h5-ui\/)?(?:vite|vitest)\.config\.[^/]+$/.test(path)
@@ -69,7 +69,7 @@ function packageAffectsH5Layout(base) {
 }
 
 export function reviewTestChanges(paths) {
-  const application = paths.some(path => (/^(?:admin-ui|h5-ui|web-ui|migrations)\//.test(path)
+  const application = paths.some(path => (/^(?:admin-ui|h5-ui|web-ui|shared-ui|migrations)\//.test(path)
       && !/^h5-ui\/tests\/[^/]+\.test\.mjs$/.test(path))
     || (path.startsWith('src/') && path !== 'src/release/plan.ts')
     || (path.startsWith('services/') && !path.startsWith('services/voiceprint/'))

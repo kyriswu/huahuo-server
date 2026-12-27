@@ -1,5 +1,5 @@
 import { makeDemo } from './demo.js';
-import { buildGraph } from './model.js';
+import { buildGraph } from '../../../shared-ui/asset-graph/model.js';
 
 const { Response } = globalThis;
 const kinds = ['creative', 'file', 'audio', 'image', 'link'];

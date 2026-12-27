@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildGraph, sliceGraph } from '../../h5-ui/src/graph/model.js';
+import { buildGraph, sliceGraph } from '../../shared-ui/asset-graph/model.js';
 import { makeDemo } from '../../h5-ui/src/graph/demo.js';
-import { createLayout, createOverviewLayout, radius } from '../../h5-ui/src/graph/layout.js';
-import { createCanvas } from '../../h5-ui/src/graph/canvas.js';
+import { createLayout, createOverviewLayout, radius } from '../../shared-ui/asset-graph/layout.js';
+import { createCanvas } from '../../shared-ui/asset-graph/canvas.js';
 
 describe('H5 知识图谱', () => {
   it('空图允许挂载，并返回零节点、零条关系', () => {

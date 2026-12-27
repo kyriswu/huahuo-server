@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest';
 import {encodeGraphTopology} from '../../src/modules/asset-graph/topology.js';
-import {decodeTopology} from '../../h5-ui/src/graph/topology.js';
+import {decodeTopology} from '../../shared-ui/asset-graph/topology.js';
 
 it('encodes isolated IDs, canonical edges and both priority bits in the binary topology',()=>{
   const ids=[1,2,3].map(i=>'00000000-0000-4000-8000-'+String(i).padStart(12,'0'));

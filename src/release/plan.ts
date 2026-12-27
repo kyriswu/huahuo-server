@@ -219,7 +219,8 @@ export async function reviewReleasePlan(input: ReleasePlan, root = process.cwd()
   for (const path of changed) {
     const role = /^(admin|h5|web)-ui\/(?:src\/|public\/|index\.html$|vite\.config\.ts$)/.exec(path)?.[1];
     if (role === 'admin' && !plan.services.includes('admin')) fail('RELEASE_PLAN_ADMIN_REQUIRED');
-    if (role === 'h5' && !plan.services.includes('h5')) fail('RELEASE_PLAN_H5_REQUIRED');
+    // H5 currently bundles the graph. Add Web when a shipped Web page imports it.
+    if ((role === 'h5' || path.startsWith('shared-ui/')) && !plan.services.includes('h5')) fail('RELEASE_PLAN_H5_REQUIRED');
     if ((role === 'web' || path === 'src/entrypoints/web.ts' || path === 'src/apps/web.ts') && !plan.services.includes('web')) fail('RELEASE_PLAN_WEB_REQUIRED');
   }
   const [before, after] = await Promise.all([migrationsAt(root, plan.baseRevision), migrationsAt(root, revision)]);

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { alignedFlatEnds, detailOpacity, flatDetail } from '../src/graph/flat-detail.js';
-import { completeFlatLayout, prepareFlatLayout } from '../src/graph/flat-layout.js';
+import { alignedFlatEnds, detailOpacity, flatDetail } from '../../shared-ui/asset-graph/flat-detail.js';
+import { completeFlatLayout, prepareFlatLayout } from '../../shared-ui/asset-graph/flat-layout.js';
 
 it('keeps one stable set of real points and reveals the 50,000 edges only after their endpoints', () => {
   const count = 10_000;

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { createPlaneStep, settlePlane } from '../src/graph/flat-fast-force.js';
-import { createSpacing } from '../src/graph/flat-spacing.js';
+import { createPlaneStep, settlePlane } from '../../shared-ui/asset-graph/flat-fast-force.js';
+import { createSpacing } from '../../shared-ui/asset-graph/flat-spacing.js';
 
 it('settles arbitrary data and keeps the connected hub bounded during a drag', () => {
   const count = 2200;

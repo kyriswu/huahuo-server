@@ -158,9 +158,11 @@ test('keeps a static H5 page change within the H5 release plan', t => {
   const base = commit();
   write('h5-ui/index.html', '<p>Privacy policy</p>');
   write('h5-ui/src/style.css', 'body { color: black; }');
+  write('shared-ui/asset-graph/remote.js', 'export const graph = {};');
   write('scripts/release/plan.json', JSON.stringify({ baseRevision: base, services: ['h5'] }));
   commit();
   const output = run(base, 'test');
   assert.match(output, /页面与客户端调用.*复核角色 <code>h5<\/code>。/);
+  assert.match(output, /共享前端组件.*复核角色 <code>h5<\/code>。/);
   assert.doesNotMatch(output, /发布角色复核|文件未归类/);
 });

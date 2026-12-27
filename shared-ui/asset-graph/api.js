@@ -6,8 +6,7 @@ const maxBytes = 256 * 1024;
 const expired = Symbol('AUTH_SESSION_EXPIRED');
 const edgeKey = edge => edge.sourceId + '/' + edge.targetId;
 
-// The response has already passed the API's authentication checks. Use the
-// subject only to scope reusable coordinates, never to authorize a read.
+// 只用 sub 隔离布局缓存和续期前后的会话。读取权限始终由服务端验证。
 function layoutOwner(jwt) {
   try {
     const payload = jwt.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
@@ -98,7 +97,7 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
   const mediaType = operation === 'topology' ? 'application/octet-stream' : 'application/json';
   const headers = {
     Accept: operation === 'topology' && details?.fullTopology ? mediaType : mediaType + '; profile="sphere"',
-    Authorization: 'Bearer ' + auth.jwt, clienttype: 'app', devicename: '',
+    Authorization: 'Bearer ' + auth.jwt, clienttype: auth.clientType, devicename: '',
   };
   for (const key of ['clientversion', 'timezone', 'devicename']) {
     const value = auth.clientHeaders?.[key];
@@ -147,8 +146,8 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
   const code = body?.error?.code;
   if (status === 401) {
     if (code === 'AUTH_SESSION_REPLACED') throw new Error(code);
-    // JWT 到期或已被 App 刷新时，认证网关可能只返回通用的 UNAUTHORIZED。
-    // 交给 App 更新凭证一次，仍被拒绝时沿用现有登录失效处理。
+    // JWT 到期或已被宿主刷新时，认证网关可能只返回通用的 UNAUTHORIZED。
+    // 交给宿主更新凭证一次，仍被拒绝时沿用现有登录失效处理。
     if (code === 'AUTH_SESSION_EXPIRED' || code === 'AUTH_TOKEN_INVALID' || code === 'UNAUTHORIZED') return expired;
     throw new Error('AUTH_REQUIRED');
   }
@@ -166,7 +165,10 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
   return page;
 }
 
-export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch }) {
+export function createGraphApi({ getCredentials, clientType = 'web', fetch: fetchImpl = globalThis.fetch }) {
+  if (typeof getCredentials !== 'function' || !['app', 'web'].includes(clientType)) {
+    throw new TypeError('INVALID_GRAPH_HOST');
+  }
   let credentials = null;
   const active = new Set();
 
@@ -178,7 +180,7 @@ export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch })
   async function readAuth(expiredJwt) {
     let auth;
     try {
-      auth = expiredJwt ? await callApp(1, { reason: 'expired' }) : await callApp(1);
+      auth = await getCredentials(expiredJwt ? 'expired' : 'initial');
     } catch (error) {
       if (!expiredJwt || error.message === 'AUTH_SESSION_REPLACED') throw error;
       throw new Error('AUTH_REQUIRED', { cause: error });
@@ -186,7 +188,10 @@ export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch })
     if (typeof auth?.jwt !== 'string' || !/^[\x21-\x7e]+$/.test(auth.jwt) || auth.jwt === expiredJwt) {
       throw new Error('AUTH_REQUIRED');
     }
-    return { jwt: auth.jwt, clientHeaders: auth.clientHeaders };
+    // 在并发请求取得新凭证前检查账号，避免新账号的数据补到旧图上。
+    const previousOwner = expiredJwt && layoutOwner(expiredJwt);
+    if (previousOwner && previousOwner !== layoutOwner(auth.jwt)) throw new Error('AUTH_REQUIRED');
+    return { jwt: auth.jwt, clientType, clientHeaders: auth.clientHeaders };
   }
 
   // 缓存正在申请的 Promise。较晚到达的 401 也复用其他请求刚更新的凭证。

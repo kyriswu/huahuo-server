@@ -58,6 +58,7 @@ COPY scripts/clean-build.mjs ./scripts/clean-build.mjs
 COPY src ./src
 COPY resources ./resources
 COPY admin-ui ./admin-ui
+COPY shared-ui ./shared-ui
 COPY h5-ui ./h5-ui
 COPY web-ui ./web-ui
 RUN --mount=type=cache,id=huahuo-server-pnpm,target=/pnpm-store,sharing=locked \
