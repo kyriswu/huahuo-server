@@ -48,6 +48,24 @@ main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求
 
 ## main 的自动准备与生产门禁
 
+### 从通过验收的 test 准备主线 PR
+
+任何有提案权限的成员都可以手动向 main 提 PR。自动化只代为准备普通 Server 变更。**仅 owner 在 PR 页面手动合并**。核对 PR 的提交、累计差异、迁移和配置、最新 Server CI 与目标测试版本后，选择 Create a merge commit，保留 test 的祖先关系。PR 过期时关闭旧提案，核对新版本。不要启用 main 自动合并。
+
+[准备 test 到 main 的 PR](../../.github/workflows/promote-test.yml) 默认关闭。合入 main 后可随时从 Actions 选 main 手动运行，手动入口只有只读预览，不会取用 App 密钥。自动入口仅接受受保护 main 的「发布到测试环境」成功事件。执行器复核当前 test 头、同一次 push CI、测试集群回执、镜像摘要和公网验收。用 main 的脚本和 Git 对象生成双亲候选，不执行 test 代码。通过 GitHub App 创建提案分支与 PR，后续由现有 PR CI 检查。
+
+- `already-synced` 表示已覆盖。`no-current-deployment` 表示当前 test 缺少本次 Server 部署证据。仅文档、跳过部署、手动维护和仅声纹服务不走自动晋级。
+- `main-moved`、`release-control-moved`、冲突、发布控制文件变化、未验证的业务差异或回执异常都停止自动提案。确认原因后走人工 PR 或等待下一次正常测试发布。不要为开 PR 重跑有写入的部署。
+- 同一对 test/main 提交固定一个分支。已开或关闭的同名 PR 不重开。若创建分支后网络中断，可重跑原自动提案任务，仅当提交树和两个父提交完全匹配才复用。不同版本各自保留，不覆盖原 PR。
+
+### Owner 启用与停用
+
+1. 在 main 合入控制变更后，先运行一次手动预览。确认 `main-owner-merge` 仍限制更新，只给 owner 保留通过 PR 更新的资格，strict Server CI 仍必需。保留生产环境审批。
+2. 使用仅安装到本仓库的专用 GitHub App。除默认元数据读取外仅给 Contents 与 Pull requests 读写。禁止给它分支规则例外、管理、工作流写入或生产权限。使用 [App 临时安装令牌](https://github.com/actions/create-github-app-token) 让 [PR 事件正常触发检查](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)。
+3. 建立独立的 `server-promotion` 环境，只允许 main 分支，禁止标签。环境变量 `SERVER_PROMOTION_CLIENT_ID` 和环境 Secret `SERVER_PROMOTION_PRIVATE_KEY` 由 owner 安全配置。不要把私钥放在仓库级 Secret、代码、PR 或日志中。
+4. 最后才将仓库 Actions 变量 `SERVER_PROMOTION_ENABLED` 设为小写 `true`。下一次普通 Server 测试验收通过后，核对只出现一个提案、PR CI 启动、main 仍未变化。owner 点击合并后核对主线 CI 及摘要。不会自动部署生产。
+5. 停用时删除开关或设为 `false`，核对并取消在途的提案任务，必要时撤销专用 App 授权。已创建的 PR 留给 owner 处理。现有测试发布和主线摘要独立运行。
+
 owner 合入 main 后，main push CI 成功自动触发「生成主分支发布摘要」。只复核准确 CI/main SHA 并生成 plan id、角色、迁移数量和配置键摘要，不输出真实配置值。生产尚未接入：基准仍未初始化，不取得生产身份、执行生产迁移或更新容器。
 
 后续接入生产时，真实发布执行器仍须经过 production 环境的 owner 审批。
