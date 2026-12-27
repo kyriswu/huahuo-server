@@ -1,12 +1,12 @@
 import {expect,it} from 'vitest';
-import {reuseGraphLayout,sameGraph} from '../src/graph/topology.js';
-import {adjacency,computeLayout,linkStrength} from '../src/graph/layout-core.js';
-import {baseRadius,createRegionIndex,detailLevels,firstLevel,includeNeighbors,regionEdges,visibility} from '../src/graph/regions.js';
-import {layoutRecord,restorePositions} from '../src/graph/layout-cache.js';
+import {reuseGraphLayout,sameGraph} from '../../shared-ui/asset-graph/topology.js';
+import {adjacency,computeLayout,linkStrength} from '../../shared-ui/asset-graph/layout-core.js';
+import {baseRadius,createRegionIndex,detailLevels,firstLevel,includeNeighbors,regionEdges,visibility} from '../../shared-ui/asset-graph/regions.js';
+import {layoutRecord,restorePositions} from '../../shared-ui/asset-graph/layout-cache.js';
 import { createMockFixture, graphPage } from '../src/graph/mock-data.js';
-import { buildGraph } from '../src/graph/model.js';
-import { createOverviewLayout } from '../src/graph/layout.js';
-import { overviewDisplay } from '../src/graph/overview-display.js';
+import { buildGraph } from '../../shared-ui/asset-graph/model.js';
+import { createOverviewLayout } from '../../shared-ui/asset-graph/layout.js';
+import { overviewDisplay } from '../../shared-ui/asset-graph/overview-display.js';
 
 it('密集全景按实际点群整理外缘，保留原始布局，并能从缓存坐标复现', () => {
   const small = new Float32Array([3, 4, 1, 9]);

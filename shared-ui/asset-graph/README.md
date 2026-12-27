@@ -1,13 +1,40 @@
 # 公共资产图谱组件
 
-`component.js` 导出 `mountAssetGraph`，可以在网站的普通页面或 React/Vue 组件内挂载。使用项目现有的 Vite 构建，组件本身没有第三方 UI 框架依赖。H5 的 App 会话、分页和 v2 导航由 `page.js` 接入共用展示层 `view.js`。
+H5 与 Web 复用同一套渲染、搜索、布局和关联展示。下面的导入路径以 `web-ui/src/` 为起点。使用项目现有的 Vite 构建，无需引入 UI 框架。
+
+## 从当前账号读取图谱
+
+`mountRemoteAssetGraph` 负责概览、全景、搜索、分页和刷新。宿主提供凭证和可选的资产详情回调。Web 默认使用 `clienttype: web`，登录失效时只向宿主请求一次续期。示例中的 `session` 和 `openAsset` 由接入页面提供。
+
+```js
+import { mountRemoteAssetGraph } from '../../shared-ui/asset-graph/remote.js';
+
+const graph = mountRemoteAssetGraph(container, {
+  async getCredentials(reason) {
+    if (reason === 'expired') await session.renew();
+    return { jwt: session.accessToken };
+  },
+  async onAssetOpen(assetId) {
+    const changed = await openAsset(assetId);
+    return { refresh: changed };
+  },
+});
+```
+
+组件通过同源 `GET /api/v1/asset-graph` 访问数据。凭证只在当前实例内存中复用。退出登录、切换账号或卸载组件时调用 `graph.destroy()`，登录新账号后重新挂载。外部编辑数据后可调用 `await graph.refresh()`。容器需有明确宽高。
+
+[H5 页面](../../h5-ui/src/graph/page.js) 管理全屏、安全区和导航。[App 适配器](../../h5-ui/src/graph/host.js) 通过原生动作 1 获取凭证，通过动作 10 打开原件。独立网页无需注册原生通道。
+
+## 直接传入已有数据
+
+只有页面已持有完整节点和边时才使用 `mountAssetGraph`。此模式在本地搜索和分页，不会请求图谱接口。
 
 ```html
 <div id="asset-graph" style="width: 100%; height: 480px;"></div>
 ```
 
 ```js
-import { mountAssetGraph } from './graph/component.js';
+import { mountAssetGraph } from '../../shared-ui/asset-graph/component.js';
 
 const graph = mountAssetGraph(document.getElementById('asset-graph'), {
   nodes: [
@@ -35,6 +62,8 @@ graph.destroy();
 - `onBack()`、`onRefresh()` 均为可选回调。独立全屏 H5 通过 `modal: true` 使用原生模态弹层，嵌入页面默认使用组件内的搜索与详情面板。
 - `setData(data)` 重建视图，大图按稳定资产 ID 复用已知坐标，标题、摘录和关系说明使用新数据。`destroy()` 释放实例的动画帧、尺寸监听、缩放计时器和手势，并移除组件。
 - `initialLayout` 是可选的初始布局快照，格式与 `layout.js` 的 `createOverviewLayout(buildGraph(data)).snapshot` 一致。组件按数据拓扑匹配快照。
+
+## 本地 H5 验收
 
 生产 H5 使用 App 通道及真实资产图谱接口。本地开发可用 `/knowledge-graph?mock=1` 或 `?mock=sample`，Vite 为固定的模拟首屏生成初始布局。模拟资产与布局数据仅在开发模式加载。
 

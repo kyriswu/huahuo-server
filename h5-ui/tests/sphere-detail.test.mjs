@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { overviewArcs, endpointWeight, focusGradient, localTitles, titleLimit, selectionGuide } from '../src/graph/sphere-detail.js';
+import { overviewArcs, endpointWeight, focusGradient, localTitles, titleLimit, selectionGuide } from '../../shared-ui/asset-graph/sphere-detail.js';
 
 function point(id, x, y, degree = 3, z = 1) {
   return { id, x, y, degree, view:[0,0,z] };

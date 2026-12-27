@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
-import { identity, matrix, rotate, surface, turn } from '../src/graph/sphere.js';
-import { entrance, enlarge, flightProgress, flyTo, focusScale, returnFlight, isSlowMotionFrame } from '../src/graph/sphere-motion.js';
-import { createLights } from '../src/graph/sphere-lights.js';
+import { identity, matrix, rotate, surface, turn } from '../../shared-ui/asset-graph/sphere.js';
+import { entrance, enlarge, flightProgress, flyTo, focusScale, returnFlight, isSlowMotionFrame } from '../../shared-ui/asset-graph/sphere-motion.js';
+import { createLights } from '../../shared-ui/asset-graph/sphere-lights.js';
 
 const home = { orientation:identity, scale:1, weight:0 };
 const front = [0,0,1];

@@ -1,29 +1,16 @@
 {
   "version": 1,
-  "id": "20261226-retire-suggestions-schedules",
-  "baseRevision": "254bbb1a4b1831a4a0c204ce4b6a173251d60998",
+  "id": "20261227-shared-asset-graph",
+  "baseRevision": "0238d1aa9971e9180ec4bd1e75f83621765a1737",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0092_clear_retired_schedule_seed.sql",
-      "0093_retire_content_asset_tag_suggestions.sql",
-      "0094_retire_task_schedule_windows.sql",
-      "0095_retire_task_schedules.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261226-retire-suggestions-schedules/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261226-retire-suggestions-schedules/preflight-db.sql",
-    "preflightThrough": "0092_clear_retired_schedule_seed.sql",
-    "compatibilityEvidence": {
-      "retiredCallers": "cd8af9be retired asset tag suggestions and f6c8b417 retired schedule polling. The only subsequent SQL reference to the window table is scoped to the historical 0052 maintenance upgrade."
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "Remove the single known inactive schedule seed after checking windows, configuration and outstanding work. Each DROP locks and verifies its target is empty."
+      "mode": "none",
+      "reason": "图谱组件与请求逻辑移到共享前端目录，继续使用原接口。"
     }
   },
   "configuration": {
@@ -44,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "已退役的自动标签建议和旧定时计划退出最终表结构。迁移按四个数据库角色验收。",
-    "steps": "按编号执行迁移并核对三张表均已移除。按现有流程滚动四个角色并检查健康。",
-    "recovery": "如果预检失败，调查新记录和任务。只从账本的下一版本恢复。需要恢复历史功能时先用相应备份和新的迁移恢复旧结构。"
+    "impact": "H5 图谱改用共享组件。App 通道和 API 契约保持不变，Web 首页未引入图谱。",
+    "steps": "更新 H5 后验收图谱首屏、搜索、关联翻页、打开原件与返回。",
+    "recovery": "将 H5 恢复到上一版镜像并复查图谱入口。"
   },
   "smoke": "health"
 }

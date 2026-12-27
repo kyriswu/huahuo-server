@@ -15,7 +15,7 @@
     "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && pnpm build:admin-ui && pnpm build:h5-ui && pnpm build:web-ui",
     "build:admin-ui": "vite build admin-ui",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p admin-ui/tsconfig.json && tsc -p web-ui/tsconfig.json",
-    "lint": "eslint src tests scripts/*.mjs scripts/release/*.mjs admin-ui h5-ui web-ui",
+    "lint": "eslint src tests scripts/*.mjs scripts/release/*.mjs admin-ui h5-ui web-ui shared-ui",
     "release:smoke": "node scripts/release/smoke.mjs",
     "release:check": "node dist/entrypoints/release-plan.js",
     "release:review": "node dist/entrypoints/release-plan.js --review",

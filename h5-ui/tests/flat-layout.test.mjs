@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { adjacency } from '../src/graph/layout-core.js';
-import { dotScale, layerOpacity, overviewRadius, prepareFlatLayout } from '../src/graph/flat-layout.js';
+import { adjacency } from '../../shared-ui/asset-graph/layout-core.js';
+import { dotScale, layerOpacity, overviewRadius, prepareFlatLayout } from '../../shared-ui/asset-graph/flat-layout.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -33,7 +33,7 @@ it('projects the shared layout off-thread and keeps all 1,500 points and 3,000 d
   const before = globalThis.structuredClone(input);
   vi.stubGlobal('onmessage', null);
   vi.stubGlobal('postMessage', vi.fn());
-  await import('../src/graph/flat-worker.js');
+  await import('../../shared-ui/asset-graph/flat-worker.js');
   vi.stubGlobal('Worker', class {
     postMessage(data) {
       globalThis.onmessage({ data });
