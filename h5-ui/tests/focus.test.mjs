@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { appendFocusPage, reconcileFocus, supplementFocus } from '../src/graph/focus-pages.js';
-import { focusPositions, focusArc } from '../src/graph/focus-art.js';
-import { pathDistance } from '../src/graph/sphere.js';
-import { createGraphSession } from '../src/graph/session.js';
+import { appendFocusPage, reconcileFocus, supplementFocus } from '../../shared-ui/asset-graph/focus-pages.js';
+import { focusPositions, focusArc } from '../../shared-ui/asset-graph/focus-art.js';
+import { pathDistance } from '../../shared-ui/asset-graph/sphere.js';
+import { createGraphSession } from '../../shared-ui/asset-graph/session.js';
 
 const node = assetId => ({assetId, title:assetId});
 const edge = (targetId,displayPriority=2) => ({sourceId:'a',targetId,displayPriority});
@@ -23,6 +23,14 @@ it('关联图的实线起止于真实端点，命中路径跟随弧度',()=>{
   expect(pathDistance(path,path[28],path[29])).toBe(0);
   expect(pathDistance(path,95.5,64.5)).toBeGreaterThan(6);
   expect(focusPositions(33).slice(0,21)).toEqual(focusPositions(21));
+});
+
+it('没有全景时直接展示接口的关联页，允许缺少总数或总数与本页有差异', () => {
+  const overview = { nodes: ids.map(node), edges: [edge('b')] };
+  expect(reconcileFocus(second, 'a', overview)).toBe(second);
+  const partial = { ...second, relatedAssetCount: 2 };
+  expect(reconcileFocus(partial, 'a', overview)).toBe(partial);
+  expect(reconcileFocus(second, 'a', null)).toBe(second);
 });
 
 it('首屏总数跨页保留，重叠资产去重，差额只按真实关系补查',async()=>{

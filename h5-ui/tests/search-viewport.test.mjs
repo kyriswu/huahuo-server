@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {createSearchViewport} from '../src/graph/search-viewport.js';
+import {createSearchViewport} from '../../shared-ui/asset-graph/search-viewport.js';
 
 describe('search viewport',()=>{
   let win, viewport, host, released, controller;

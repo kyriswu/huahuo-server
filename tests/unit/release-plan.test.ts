@@ -51,6 +51,14 @@ describe('reviewed release plan', () => {
     expect(await validateReleasePlan(await readReleasePlan(root), root)).toEqual({ id: plan.id, baseRevision: base, revision,
       migrationCount: 0, changedFileCount: 1, serviceCount: 4, smoke: 'authenticated', automaticReleaseReady: true });
   });
+  it('includes H5 when only the shared graph changes', async () => {
+    await put('shared-ui/asset-graph/api.js', 'export const api = {};');
+    commit();
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_H5_REQUIRED');
+    plan.services = ['h5'];
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ serviceCount: 1 });
+  });
+
   it('accepts an H5-only release without backend configuration', async () => {
     plan.services = ['h5']; await save();
     expect(await readReleasePlan(root)).toMatchObject({ services: ['h5'] });

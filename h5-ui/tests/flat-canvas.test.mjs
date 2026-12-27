@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { adjacency } from '../src/graph/layout-core.js';
-import { prepareFlatLayout, completeFlatLayout } from '../src/graph/flat-layout.js';
-import { createFlatCanvas } from '../src/graph/flat-canvas.js';
+import { adjacency } from '../../shared-ui/asset-graph/layout-core.js';
+import { prepareFlatLayout, completeFlatLayout } from '../../shared-ui/asset-graph/flat-layout.js';
+import { createFlatCanvas } from '../../shared-ui/asset-graph/flat-canvas.js';
 
 afterEach(() => vi.unstubAllGlobals());
 

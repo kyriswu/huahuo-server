@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createGraphApi } from '../src/graph/api.js';
+import { createAppGraphHost } from '../src/graph/host.js';
+import { createGraphApi } from '../../shared-ui/asset-graph/api.js';
 import { mockTopology } from '../src/graph/mock-data.js';
 
 const { Response, AbortController } = globalThis;
@@ -22,8 +23,39 @@ const renewed = { jwt: 'MOCK_RENEWED_TOKEN' };
 function setup() {
   const callApp = vi.fn().mockResolvedValue(ticket);
   const fetch = vi.fn(async () => success());
-  return { callApp, fetch, ...createGraphApi({ callApp, fetch }) };
+  return { callApp, fetch, ...createGraphApi({ ...createAppGraphHost({ callApp }), fetch }) };
 }
+
+describe('图谱接口 · Web 宿主', () => {
+  it('同源读取、续期和搜索只用宿主凭证，不依赖 App 通道', async () => {
+    const getCredentials = vi.fn(reason => reason === 'expired' ? renewed : ticket);
+    const fetch = vi.fn().mockResolvedValueOnce(expired()).mockResolvedValueOnce(success())
+      .mockResolvedValueOnce(Response.json({ success: true, data: [a] }));
+    const graph = createGraphApi({ getCredentials, fetch });
+    expect((await graph.load()).nodes).toEqual(page.nodes);
+    expect(await graph.search('a + b')).toEqual([a]);
+    expect(getCredentials.mock.calls).toEqual([['initial'], ['expired']]);
+    expect(fetch.mock.calls.map(([url, { headers }]) => [url, headers.clienttype, headers.Authorization])).toEqual([
+      ['/api/v1/asset-graph', 'web', 'Bearer ' + ticket.jwt],
+      ['/api/v1/asset-graph', 'web', 'Bearer ' + renewed.jwt],
+      ['/api/v1/asset-graph?view=assets&q=a+%2B+b', 'web', 'Bearer ' + renewed.jwt],
+    ]);
+  });
+
+  it('账号切换时不拿新凭证重放旧账号的请求', async () => {
+    const token = node => ({ jwt: 'test.' + globalThis.btoa(JSON.stringify({ sub: node.assetId })) + '.test' });
+    const renewal = Promise.withResolvers();
+    const getCredentials = vi.fn().mockResolvedValueOnce(token(a)).mockReturnValueOnce(renewal.promise);
+    const fetch = vi.fn().mockResolvedValueOnce(expired());
+    const graph = createGraphApi({ getCredentials, fetch });
+    const loading = graph.assets([a.assetId]);
+    await vi.waitFor(() => expect(getCredentials).toHaveBeenCalledTimes(2));
+    const searching = graph.search('访谈');
+    renewal.resolve(token(b));
+    await Promise.all([loading, searching].map(request => expect(request).rejects.toThrow('AUTH_REQUIRED')));
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});
 
 describe('图谱接口 · 凭证与请求', () => {
   it('仅平面视图补齐全量关系时省略 sphere，复用凭证且不改变后续球面请求', async () => {

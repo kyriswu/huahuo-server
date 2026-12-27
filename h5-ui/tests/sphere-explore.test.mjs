@@ -1,7 +1,7 @@
 import { expect,it } from 'vitest';
-import { nextBrowsePosition, browseFlight, browsePlan, paintExploreLabels } from '../src/graph/sphere-explore.js';
-import { adjacency } from '../src/graph/layout-core.js';
-import { matrix,rotate,identity,lens } from '../src/graph/sphere.js';
+import { nextBrowsePosition, browseFlight, browsePlan, paintExploreLabels } from '../../shared-ui/asset-graph/sphere-explore.js';
+import { adjacency } from '../../shared-ui/asset-graph/layout-core.js';
+import { matrix,rotate,identity,lens } from '../../shared-ui/asset-graph/sphere.js';
 
 it('逐条浏览按资产创建顺序前进，到最早一条后回到最新，跳过已隐藏资产',()=>{
   const order=[2,0,3,1];

@@ -1,15 +1,13 @@
 import './page.css';
 import { createAppBridge } from '../app-bridge.js';
-import { createGraphApi } from './api.js';
-import { createGraphSession } from './session.js';
+import { createAppGraphHost } from './host.js';
 import { applyPageSafeArea, createPageNavigation } from '../page-nav.js';
-import { chronologicalNodes } from './model.js';
-import { createAssetGraphView } from './view.js';
+import { mountRemoteAssetGraph } from '../../../shared-ui/asset-graph/remote.js';
 
 const { document, location } = globalThis;
 
 export async function renderGraph() {
-  let mock, initialLayout, bridge, session, navigation, ui;
+  let mock, initialLayout, bridge, graph, navigation;
   let disposed = false;
   const theme = document.querySelector('meta[name="theme-color"]');
   const initialColor = theme?.content || '#090a10';
@@ -31,10 +29,9 @@ export async function renderGraph() {
     globalThis.removeEventListener('pagehide', dispose);
     document.removeEventListener('visibilitychange', windowVisible);
     navigation?.dispose();
-    if (session) session.dispose();
+    if (graph) graph.destroy();
     else bridge?.dispose();
     mock?.dispose();
-    ui?.destroy();
     setProjectionColor(false);
     document.body.replaceChildren();
   }
@@ -60,62 +57,37 @@ export async function renderGraph() {
     container.className = 'app-fullscreen';
     document.body.replaceChildren(container);
     bridge = createAppBridge();
-    const api = createGraphApi({ callApp: bridge.callApp, fetch: mock?.fetch });
-    ui = createAssetGraphView(container, {
+    graph = mountRemoteAssetGraph(container, {
+      ...createAppGraphHost(bridge),
+      fetch: mock?.fetch,
       modal: true,
       appNavigation: true,
       simulation: Boolean(mock),
       initialLayout,
-      onFocus: assetId => session.focus(assetId),
-      onOverview: () => session.back(),
-      onMore: () => session.more(),
-      onRefresh: () => session.refresh(),
-      onAssetOpen: assetId => session.open(assetId),
-      onSearch: (query,signal)=>api.search(query,signal),
-      onFlatTopology: signal => api.fullTopology(signal),
-      onMetadata: (ids,signal)=>api.assets(ids,signal),
       onTitleChange: title => navigation?.setTitle(title),
       onProjectionChange: setProjectionColor,
-    });
-    navigation = createPageNavigation(bridge, ui.backButton, ui.notice,
-      safeArea => applyPageSafeArea(container, safeArea), height => ui.setVisibleHeight(height));
-    session = createGraphSession(api, bridge, {
-      ...ui,
-      waiting(pending) {
-        ui.waiting(pending);
-        if (!pending) void navigation.refreshViewport();
-      },
-      prepareOverview: page => ui.prepareOverview(chronologicalNodes(page.nodes)),
-      present(page, focusAssetId, saved) {
-        // 概览按时间布局，关联保留接口的稳定顺序，追加时旧下标不变。
-        if (focusAssetId) return ui.presentDrawer(page,focusAssetId,saved);
-        const nodes = chronologicalNodes(page.nodes);
-        // 全图接口按创建时间、资产 ID 升序返回。以全图快照为准，避免首屏之后有新增或删除。
-        const ids = page.topology?.ids;
-        const latestAssetId = ids?.[ids.length-1] ?? nodes[nodes.length-1]?.assetId;
-        const visible={ ...page, nodes, latestAssetId };
-        ui.present(visible, null, saved);
-        if (page.topology) {
-          page.metadata=visible.metadata;
-          page.topology=visible.topology;
-        }
+      onWaiting(pending) {
+        if (!pending && !disposed) void navigation?.refreshViewport();
       },
     });
+    const { backButton, notice, setVisibleHeight, simulationButton } = graph.navigation;
+    navigation = createPageNavigation(bridge, backButton, notice,
+      safeArea => applyPageSafeArea(container, safeArea), setVisibleHeight);
     globalThis.addEventListener('pagehide', dispose, { once: true });
     document.addEventListener('visibilitychange', windowVisible);
     // 从浏览器往返缓存恢复也应重新核对当前账号。
     globalThis.addEventListener('pageshow', event => {
       if (event.persisted) location.reload();
     });
-    mock?.bindNavigation(navigation.setVisible, ui.simulationButton);
+    mock?.bindNavigation(navigation.setVisible, simulationButton);
     // 网页返回键在样式加载后可用，再交接 App 原生顶栏。
-    const styled = ui.ready.then(ready => {
+    const styled = graph.stylesReady.then(ready => {
       if (disposed) return;
       if (!ready) throw new Error('GRAPH_STYLE_UNAVAILABLE');
       void navigation.setVisible(false);
     });
     navigation.setTitle('知识图谱');
-    await Promise.all([styled,session.refresh()]);
+    await Promise.all([styled, graph.ready]);
   } catch (error) {
     dispose();
     throw error;

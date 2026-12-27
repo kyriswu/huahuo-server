@@ -34,6 +34,7 @@ const rules = [
   ['部署配置', deploymentPaths,
     '核对镜像入口、环境变量、服务地址和权限。Server CI 校验 Compose 模板和 ACK 工作负载渲染。'],
   ['管理端页面', /^admin-ui\//, '核对后台 HTTP 契约和构建产物。', ['admin']],
+  ['共享前端组件', /^shared-ui\//, '核对 H5 构建产物及 Web 嵌入行为。', ['h5']],
   ['页面与客户端调用', /^(?:h5-ui\/|src\/(?:apps|entrypoints)\/h5\.ts$)/,
     '核对 H5 构建产物。涉及页面请求时复核 API 路径和响应契约。', ['h5']],
   ['Web 页面与客户端调用', /^(?:web-ui\/|src\/(?:apps|entrypoints)\/web\.ts$)/, '核对 Web 构建产物、路由和 API 契约。', ['web']],

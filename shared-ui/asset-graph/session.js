@@ -1,10 +1,9 @@
 import { reuseGraphLayout } from './topology.js';
 import { appendFocusPage, reconcileFocus, supplementFocus } from './focus-pages.js';
 
-const errors = new Map([
-  ['AUTH_REQUIRED', '请返回 App 确认登录'],
-  ['AUTH_SESSION_REPLACED', '账号已在其他设备登录，请返回 App 重新登录'],
-  ['NO_BRIDGE', '请在花火 App 内打开'],
+const defaultErrors = new Map([
+  ['AUTH_REQUIRED', '请先登录'],
+  ['AUTH_SESSION_REPLACED', '账号已在其他设备登录，请重新登录'],
   ['FORBIDDEN', '暂无权限'],
   ['ASSET_GRAPH_DISABLED', '知识图谱暂未开放'],
   ['CONTENT_ASSET_NOT_FOUND', '资产已不可见'],
@@ -34,7 +33,8 @@ export function addedAssets(previous,page) {
 }
 
 // 概览只记住当前页。切换关联中心时，始终保留最初的概览和视角。
-export function createGraphSession(api, bridge, ui) {
+export function createGraphSession(api, host, ui) {
+  const errors = new Map([...defaultErrors, ...Object.entries(host.errorMessages ?? {})]);
   let current = null, overview = null;
   let request = null, opening = null, topologyRequest = null;
   let refreshing = null, lastSuccess = -Infinity;
@@ -98,7 +98,7 @@ export function createGraphSession(api, bridge, ui) {
   function cancelOpen() {
     if (!opening) return;
     opening = null;
-    bridge.cancelOpen();
+    host.cancelOpen?.();
     ui.waiting(false);
   }
 
@@ -156,7 +156,7 @@ export function createGraphSession(api, bridge, ui) {
       const code = error.message;
       const retry = () => load({ focusAssetId, cursor, append, refresh, restore });
       if (!errors.has(code)) {
-        const message = code === 'BRIDGE_TIMEOUT' || code === 'AUTH_UNAVAILABLE'
+        const message = code === 'AUTH_UNAVAILABLE'
           ? '暂时无法获取登录信息，请重试' : focusAssetId ? '关联资产加载失败，请重试' : '图谱加载失败，请重试';
         if (overview || (current && !(current.deferred && !topologyRequest))) ui.notice(message, retry);
         else ui.error(message, retry);
@@ -259,16 +259,15 @@ export function createGraphSession(api, bridge, ui) {
   }
 
   async function open(assetId) {
-    if (opening || !current || !assetId) return;
+    if (!host.onAssetOpen || opening || !current || !assetId) return;
     if (!current.page.nodes.some(node => node.assetId === assetId) && !current.page.metadata?.has(assetId) &&
         ui.searchResultId?.() !== assetId) return;
-    const task = opening = bridge.callApp(10, { assetId });
+    const task = opening = {};
     ui.waiting(true);
     try {
-      const result = await task;
+      const result = await host.onAssetOpen(assetId);
       if (task !== opening) return;
-      if (typeof result?.refresh !== 'boolean') throw new Error('OPEN_FAILED');
-      if (result.refresh) {
+      if (result?.refresh) {
         opening = null;
         ui.waiting(false);
         return refresh({force:true});
@@ -297,7 +296,7 @@ export function createGraphSession(api, bridge, ui) {
       cancelOpen();
       current = overview = null;
       api.clear();
-      bridge.dispose();
+      host.dispose?.();
     },
   };
 }

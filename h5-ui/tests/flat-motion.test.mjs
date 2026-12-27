@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import { overviewRadius } from '../src/graph/flat-layout.js';
-import { createDragStep } from '../src/graph/flat-motion.js';
-import { adjacency } from '../src/graph/layout-core.js';
+import { overviewRadius } from '../../shared-ui/asset-graph/flat-layout.js';
+import { createDragStep } from '../../shared-ui/asset-graph/flat-motion.js';
+import { adjacency } from '../../shared-ui/asset-graph/layout-core.js';
 
 function fixture(positions, pairs) {
   const ends = Uint32Array.from(pairs);
