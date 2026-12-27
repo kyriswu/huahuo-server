@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createFlatLabels } from '../src/graph/flat-labels.js';
+import { createFlatLabels } from '../../shared-ui/asset-graph/flat-labels.js';
 
 const area = { width: 390, height: 600, fitScale: .09, scale: 1, dt: 170, titlesVisible: true };
 const point = (id, sx, sy) => ({ id, sx, sy, alpha: 1, r: 2 });

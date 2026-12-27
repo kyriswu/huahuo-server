@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createAppBridge } from '../src/app-bridge.js';
-import { createGraphApi } from '../src/graph/api.js';
+import { createAppGraphHost } from '../src/graph/host.js';
+import { createGraphApi } from '../../shared-ui/asset-graph/api.js';
 import { installMock } from '../src/graph/mock.js';
 
 let mock, bridge;
@@ -19,7 +20,7 @@ afterEach(() => {
 function start(mode, onBack) {
   mock = installMock(mode, onBack);
   bridge = createAppBridge();
-  return createGraphApi({ callApp: bridge.callApp, fetch: mock.fetch });
+  return createGraphApi({ ...createAppGraphHost(bridge), fetch: mock.fetch });
 }
 
 it('只有显式开启的本机开发模拟才能安装，不覆盖真实通道', () => {

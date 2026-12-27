@@ -1,10 +1,10 @@
 import { expect, it, vi } from 'vitest';
-import { bindGestures } from '../src/graph/gestures.js';
+import { bindGestures } from '../../shared-ui/asset-graph/gestures.js';
 import { arcPath, compose, crowding, fromTo, identity, interpolate, lens, matrix, overviewOrientation, pathDistance,
-  rotate, sphereLayout, sphereStyle, surface, surfaceField, turn } from '../src/graph/sphere.js';
-import { chronologicalNodes } from '../src/graph/model.js';
-import { createLargeCanvas, prepareLayout, smallTopology } from '../src/graph/large-canvas.js';
-import { createCanvasSky } from '../src/graph/sphere-canvas.js';
+  rotate, sphereLayout, sphereStyle, surface, surfaceField, turn } from '../../shared-ui/asset-graph/sphere.js';
+import { chronologicalNodes } from '../../shared-ui/asset-graph/model.js';
+import { createLargeCanvas, prepareLayout, smallTopology } from '../../shared-ui/asset-graph/large-canvas.js';
+import { createCanvasSky } from '../../shared-ui/asset-graph/sphere-canvas.js';
 
 it('uses the same projected point coordinates and depth without WebGL, independent of asset count', () => {
   const painted = [];

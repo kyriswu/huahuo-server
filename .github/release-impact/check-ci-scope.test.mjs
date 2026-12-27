@@ -58,11 +58,12 @@ test('requires a fresh plan for runtime files and configuration templates', () =
   }
   assert.doesNotThrow(() => reviewTestChanges([docs, releaseScript, 'services/voiceprint/app.py']));
   assert.doesNotThrow(() => reviewTestChanges(['h5-ui/tests/layout.test.mjs', 'h5-ui/tests/layout-scale.test.mjs']));
+  assert.throws(() => reviewTestChanges(['shared-ui/asset-graph/api.js']), /须更新/);
   assert.throws(() => reviewTestChanges(['h5-ui/tests/layout.test.mjs', 'h5-ui/src/graph/layout-core.js']), /须更新/);
 });
 
 test('runs full-capacity H5 layout checks for graph behavior and relevant dependencies', () => {
-  for (const path of ['h5-ui/src/graph/layout-core.js', 'h5-ui/src/graph/layout-cache.js',
+  for (const path of ['shared-ui/asset-graph/layout-core.js', 'h5-ui/src/graph/layout-core.js', 'h5-ui/src/graph/layout-cache.js',
     'h5-ui/src/graph/topology.js', 'h5-ui/src/graph/regions.js', 'h5-ui/tests/layout-scale.test.mjs',
     'pnpm-lock.yaml', 'package.json', 'h5-ui/package.json', 'h5-ui/vite.config.ts', 'vitest.config.mts', '.npmrc']) {
     assert.equal(h5LayoutRequired([path]), true, path);

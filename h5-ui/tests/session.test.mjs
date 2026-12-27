@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { createGraphSession } from '../src/graph/session.js';
+import { createAppGraphHost } from '../src/graph/host.js';
+import { createGraphSession } from '../../shared-ui/asset-graph/session.js';
 
 const [a, b, c] = [1, 2, 3].map(n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0'));
 
@@ -21,11 +22,31 @@ async function setup(first = page([a, b], 'overview+/=')) {
     present: vi.fn(), notice: vi.fn(), error: vi.fn(), busy: vi.fn(), waiting: vi.fn(),
     snapshot: vi.fn(() => ({ scale: 1.7, cx: 23, cy: 19 })),
   };
-  const session = createGraphSession(api, bridge, ui);
+  const session = createGraphSession(api, createAppGraphHost(bridge), ui);
   await session.refresh();
   expect(api.load).toHaveBeenCalledOnce();
   return { api, bridge, ui, session };
 }
+
+it('Web 详情支持同步打开与编辑后刷新，不显示 App 专属提示', async () => {
+  const api = { load: vi.fn().mockResolvedValue(page([a])), clear: vi.fn() };
+  const host = { onAssetOpen: vi.fn().mockReturnValueOnce(undefined).mockResolvedValueOnce({ refresh: true }) };
+  const ui = {
+    present: vi.fn(), notice: vi.fn(), error: vi.fn(), busy: vi.fn(), waiting: vi.fn(), snapshot: vi.fn(),
+  };
+  const session = createGraphSession(api, host, ui);
+  await session.refresh();
+  await session.open(a);
+  expect(ui.notice).not.toHaveBeenCalled();
+  expect(api.load).toHaveBeenCalledOnce();
+  await session.open(a);
+  expect(host.onAssetOpen.mock.calls).toEqual([[a], [a]]);
+  expect(api.load).toHaveBeenCalledTimes(2);
+  api.load.mockRejectedValueOnce(new Error('AUTH_REQUIRED'));
+  await session.refresh();
+  expect(ui.error).toHaveBeenCalledWith('请先登录');
+  session.dispose();
+});
 
 it.each([[[]], [[b]]])('全景只保留最新可见的首屏资产 %j', async ids => {
   const {api,bridge,ui,session}=await setup();

@@ -1,8 +1,8 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { createMockFixture, graphPage } from './src/graph/mock-data.js';
-import { buildGraph, chronologicalNodes } from './src/graph/model.js';
-import { createOverviewLayout } from './src/graph/layout.js';
+import { buildGraph, chronologicalNodes } from '../shared-ui/asset-graph/model.js';
+import { createOverviewLayout } from '../shared-ui/asset-graph/layout.js';
 
 const demoLayoutModule = 'virtual:asset-graph-demo-layout';
 
@@ -15,7 +15,8 @@ export default defineConfig({
       if (path !== '/knowledge-graph.html') return;
       const css = Object.values(bundle ?? {}).find(file =>
         file.type === 'asset' && file.names.includes('component.css'));
-      const href = css ? '/' + css.fileName : '/src/graph/component.css';
+      if (!css) return;
+      const href = '/' + css.fileName;
       return [{ tag: 'link', attrs: { rel: 'preload', as: 'style', href } }];
     },
   }, {

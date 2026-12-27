@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { appendFocusPage, reconcileFocus, supplementFocus } from '../src/graph/focus-pages.js';
-import { focusPositions, focusArc } from '../src/graph/focus-art.js';
-import { pathDistance } from '../src/graph/sphere.js';
-import { createGraphSession } from '../src/graph/session.js';
+import { appendFocusPage, reconcileFocus, supplementFocus } from '../../shared-ui/asset-graph/focus-pages.js';
+import { focusPositions, focusArc } from '../../shared-ui/asset-graph/focus-art.js';
+import { pathDistance } from '../../shared-ui/asset-graph/sphere.js';
+import { createGraphSession } from '../../shared-ui/asset-graph/session.js';
 
 const node = assetId => ({assetId, title:assetId});
 const edge = (targetId,displayPriority=2) => ({sourceId:'a',targetId,displayPriority});
