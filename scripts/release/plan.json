@@ -1,22 +1,40 @@
 {
   "version": 1,
-  "id": "20261228-voiceprint-enrollment-60s",
-  "baseRevision": "ef60ba1e2a780c476f784e11bbb0422e773c8a25",
+  "id": "20261228-dataxapi-link-import",
+  "baseRevision": "246c7b1c3703bafe5fabdefe2540e6fbfa6f5445",
   "services": [
-    "worker"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "App 声纹录入任务复核推理服务返回的解码时长，沿用现有任务、模板和资源结构，无迁移或回填。"
+      "reason": "沿用现有配置、任务、计费预留和资产表。视频号逐字稿按任务保存续查凭证，不修改历史记录，无迁移或回填。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "DATAXAPI_KEY",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/config.ts"
+    ],
+    "verifyFile": "scripts/release/changes/20261228-dataxapi-link-import/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +49,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Worker 的 voiceprint.enroll 新增和重录任务复核 10 至 60 秒的 App 样本。API 受理任务及内部登记沿用原接口，只有 Worker 传入 App 样本标记。既有模板、任务和短样本可继续使用。",
-    "steps": "核对独立声纹推理服务已部署 60 秒校验后更新测试环境 Worker。确认集群回执和公网就绪，使用独立测试账号提交 60 秒单人音频，核对任务成功、名单可见并清理本次测试模板。验收后再推送 App。",
-    "recovery": "如录入异常，暂停长样本验收，核对在途任务后按测试服恢复流程恢复上一版 Worker，复查短样本录入与名单。无需恢复数据库或配置。"
+    "impact": "链接导入支持微信视频号、公众号和按来源选用 DataXAPI。Worker 处理逐字稿和既有转写队列，API 增加可选任务字段并兼容原请求，Scheduler 同步识别供应商配置，Admin 提供手动切换。保留原选择，H5 和 Web 不变。",
+    "steps": "测试环境已在 Worker 私密配置新增 DATAXAPI_KEY。发布前校验仅 Worker 注入且格式有效，核对账本后按 Worker、Scheduler、API、Admin 顺序更新，检查就绪与公开入口。确认 Worker 上报 DataXAPI 后，可由超级管理员按来源手动切换。",
+    "recovery": "异常时暂停切换并核对角色镜像。若已选用 DataXAPI，先切回各来源原选择，保留凭据和兼容 Worker 直至在途逐字稿任务完成或取消并释放预留，再按回执恢复或向前修复。"
   },
   "smoke": "health"
 }

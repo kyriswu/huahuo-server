@@ -1,7 +1,7 @@
 import { assetSources, isLinkSource, type SourceFor } from '../../contracts/asset-source.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { identifyPlatform, linkFailureMessage, LinkExtractor, LinkError } from '../../lib/link-extraction/index.js';
+import { identifyPlatform, linkFailureMessage, LinkExtractor, LinkError, LinkTranscriptPending } from '../../lib/link-extraction/index.js';
 import { idempotent } from '../../lib/idempotency.js';
 import { resolveTraceId } from '../../lib/trace.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
@@ -13,6 +13,7 @@ import { enqueueLinkOutline } from '../funasr/recording-outline.js';
 import { validateRunVariables } from '../ai-templates/model.js';
 import type { ContentAssetService } from './service.js';
 import type { LinkMediaJobs } from './link-media.js';
+import { linkResolutionRun, parkLinkTranscript } from './link-transcript.js';
 
 export interface LinkExtractionInput {
   sourceKind: SourceFor<'link'>;
@@ -29,6 +30,7 @@ export async function submitLink(assets: ContentAssetService, scope: Scope, key:
   // The old header is a session UUID. New headers length-prefix the URL so both fields may contain newlines.
   const funAsr = assets.config?.funAsr;
   const header = JSON.stringify({sourceKind,sessionId:scope.sessionId,authMethod:scope.authMethod,urlLength:url.length,
+    transcriptCredits:assets.config?.linkTranscriptCredits,
     ...(funAsr?.role === 'api-server' && {asrCredits:funAsr.taskCredits,waitForVoiceprint:true})});
   return transaction(assets.pool, async tx => {
     await assertScope(tx,scope);
@@ -107,9 +109,9 @@ export class LinkExtractionJobs {
     const header = input.body.slice(0,boundary);
     // Already queued imports store only the session UUID on the first line.
     const payload = input.body.slice(boundary+1);
-    const {sessionId,authMethod,urlLength,asrCredits,waitForVoiceprint,sourceKind: savedSource} = header.startsWith('{')
-      ? JSON.parse(header) as {sourceKind?:string;sessionId:string;authMethod?:Scope['authMethod'];urlLength:number;asrCredits?:number;waitForVoiceprint?:boolean}
-      : {sessionId:header,authMethod:undefined,urlLength:payload.length,asrCredits:undefined,waitForVoiceprint:undefined,sourceKind:undefined};
+    const {sessionId,authMethod,urlLength,asrCredits,transcriptCredits,waitForVoiceprint,sourceKind: savedSource} = header.startsWith('{')
+      ? JSON.parse(header) as {sourceKind?:string;sessionId:string;authMethod?:Scope['authMethod'];urlLength:number;asrCredits?:number;transcriptCredits?:number;waitForVoiceprint?:boolean}
+      : {sessionId:header,authMethod:undefined,urlLength:payload.length,asrCredits:undefined,transcriptCredits:undefined,waitForVoiceprint:undefined,sourceKind:undefined};
     // Older tasks were submitted by the home link importer.
     const sourceKind = savedSource === undefined || savedSource === 'link' ? assetSources.home : savedSource;
     if (!isLinkSource(sourceKind)) return engine.fail(attempt,'LINK_INPUT_UNAVAILABLE',false);
@@ -129,14 +131,16 @@ export class LinkExtractionJobs {
       }
     };
     try {
+      const run = linkResolutionRun(this.assets,attempt,transcriptCredits ?? asrCredits ?? 0);
       const body = this.media
-        ? await this.media.step(attempt,part => resolveMetadata(signal => this.extractor.resolve(url,signal,part)),asrCredits,waitForVoiceprint === true)
-        : await resolveMetadata(signal => this.extractor.extract(url,signal));
+        ? await this.media.step(attempt,part => resolveMetadata(signal => this.extractor.resolve(url,signal,part,run)),asrCredits,waitForVoiceprint === true)
+        : await resolveMetadata(signal => this.extractor.extract(url,signal,run));
       if (!body || attempt.signal?.aborted) return false;
       const scope = {userId:task.user_id,sessionId,authMethod,traceId:task.trace_id};
       return await engine.finish(attempt,hash(body.markdown),Buffer.byteLength(body.markdown),async tx => {
         const asset = await this.assets.saveExtractedLink(tx,scope,sourceKind,url,body);
         const outlineTaskId = await enqueueLinkOutline(tx,scope,asset,thoughts);
+        if (body.platform==='wechat_channels') await tx.query('UPDATE tasks SET external_reference=NULL WHERE id=$1 AND external_reference IS NOT NULL',[task.id]);
         await tx.query(`INSERT INTO content_jobs
           (task_id,content_asset_id,content_asset_revision_id,operation,source_platform,source_content_type,outline_task_id)
           VALUES ($1,$2,$3,'import',$4,$5,$6)`,
@@ -144,6 +148,7 @@ export class LinkExtractionJobs {
       });
     } catch (error) {
       if (attempt.signal?.aborted) return false;
+      if (error instanceof LinkTranscriptPending) return parkLinkTranscript(this.assets.pool,attempt,error);
       if (error instanceof DomainError) {
         return engine.fail(attempt,error.code,['LINK_PROVIDER_UNAVAILABLE','LINK_EXTRACTION_TIMEOUT','LINK_MEDIA_PREPARATION_TIMEOUT',
           'UPLOAD_BUSY','UPLOAD_COORDINATION_UNAVAILABLE'].includes(error.code));

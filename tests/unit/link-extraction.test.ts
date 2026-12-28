@@ -327,3 +327,44 @@ describe('link extraction', () => {
     expect(provider.resolve).not.toHaveBeenCalled();
   });
 });
+
+describe('WeChat imports', () => {
+  const share = 'https://weixin.qq.com/sph/AbC123';
+  const id = '18446744073709551610';
+  it('distinguishes articles from video shares and rejects unrelated pages', () => {
+    expect(identifyPlatform('https://mp.weixin.qq.com/s?__biz=abc&mid=12&idx=1&sn=x')).toBe('wechat');
+    expect(identifyPlatform('https://channels.weixin.qq.com/finder-preview/pages/feed?id=123')).toBe('wechat_channels');
+    for (const url of ['https://weixin.qq.com/sph/', 'https://weixin.qq.com/download',
+      'https://channels.weixin.qq.com/platform', 'https://weixin.qq.com.evil.example/sph/a',
+      'https://user@weixin.qq.com/sph/a']) {
+      expect(() => identifyPlatform(url)).toThrow('LINK_UNSUPPORTED');
+    }
+  });
+  it('preserves share parameters and opaque identifiers through download and transcription', async () => {
+    const original = share + '?a=b%2Bc&from=share';
+    const url = 'https://cdn.example/v.mp4?sig=a%2Bb';
+    const {extractor,fetchImpl} = adapter({object_id:id,object_nonce_id:'0+a=',title:'片段'}, {object_id:id,download_url:url});
+    const result = await extractor.resolve(original,signal());
+    const requests = fetchImpl.mock.calls.map(call => new URL((call as unknown as [URL])[0]));
+    expect(requests[0]?.pathname).toBe('/api/weixin-channels/get-video-basic-info/v1');
+    expect(requests[0]?.searchParams.get('feedInfo')).toBe(original);
+    expect(requests[1]?.pathname).toBe('/api/weixin-channels/get-video-download-url/v1');
+    expect(requests[1]?.searchParams.get('objectId')).toBe(id);
+    expect(requests[1]?.searchParams.get('objectNonceId')).toBe('0+a=');
+    expect(result.nodes).toEqual([{kind:'media',id,format:'video',url}]);
+    expect(renderLink(result,new Map([[0,'正文']]))).toEqual({
+      title:'片段',platform:'wechat_channels',contentType:'video',markdown:'正文',
+    });
+  });
+  it('stops on restricted, mismatched or unavailable videos', async () => {
+    const paid = adapter({object_id:id,is_paid:1});
+    await expect(paid.extractor.resolve(share,signal())).rejects.toThrow('LINK_PAID_CONTENT');
+    expect(paid.fetchImpl).toHaveBeenCalledTimes(1);
+    for (const [data,code] of [
+      [{is_private:true},'LINK_PRIVATE'], [{object_id:'other'},'LINK_ACCESS_UNKNOWN'],
+      [{download_url:null},'LINK_MEDIA_URL_UNAVAILABLE'], [{download_url:'file:///foo'},'LINK_MEDIA_URL_UNAVAILABLE'],
+    ] as const) {
+      await expect(adapter({object_id:id},data).extractor.resolve(share,signal())).rejects.toThrow(code);
+    }
+  });
+});

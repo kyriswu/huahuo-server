@@ -88,9 +88,11 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect((await change(revision,'tikhub',{...headers(),'x-csrf-token':'invalid'})).statusCode).toBe(403);
   expect((await change(revision,'tikhub')).statusCode).toBe(503);
   await status.publishConfigured(['justone','tikhub']);
+  expect((await change(revision,'dataxapi')).statusCode).toBe(503);
+  await status.publishConfigured(['justone','tikhub','dataxapi']);
   expect((await change(revision,'arbitrary')).statusCode).toBe(400);
   const cfg=loadConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
-   JUSTONE_API_TOKEN:'fixture-justone',TIKHUB_API_TOKEN:'fixture-tikhub'});
+   JUSTONE_API_TOKEN:'fixture-justone',TIKHUB_API_TOKEN:'fixture-tikhub',DATAXAPI_KEY:'fixture-dataxapi'});
   let release!:()=>void,entered!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
   const started=new Promise<void>(resolve=>{entered=resolve;});
@@ -122,15 +124,25 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect(info.statusCode,info.body).toBe(200);
   expect(info.body).not.toContain('fixture-');
   expect(info.json().data.platformHealth.tikhub).toEqual({level:'DEGRADED',checked:expect.any(Number)});
-  expect(probe).toHaveBeenCalledTimes(9);
+  expect(probe).toHaveBeenCalledTimes(11);
+  expect(info.json().data.sources).toContainEqual(expect.objectContaining({id:'wechat_channels',selected:'justone'}));
   expect(info.json().data.endpoints.filter((e:{provider:string;level:string|null})=>e.provider==='tikhub'&&e.level===null)).toHaveLength(6);
   expect(info.json().data.sources).toContainEqual(expect.objectContaining({id:'douyin',selected:'tikhub'}));
   expect(info.json().data.endpoints).toContainEqual(expect.objectContaining({provider:'tikhub',outcome:'failed'}));
   const audit=await root.query("SELECT reason FROM admin_audit_events WHERE action='configuration.update' AND trace_id=$1",[switched.json().traceId]);
   expect(JSON.parse(audit.rows[0].reason)).toMatchObject({before:{'linkProvider.douyin':'justone'},after:{'linkProvider.douyin':'tikhub'}});
-  expect((await change(switched.json().data.revision,'justone')).statusCode).toBe(200);
+  expect(info.json().data.providers.dataxapi).toBe('DataXAPI');
+  expect(info.json().data.sources.filter((s:{available:string[]})=>s.available.includes('dataxapi'))).toHaveLength(5);
+  const third=await change(switched.json().data.revision,'dataxapi');
+  expect(third.statusCode,third.body).toBe(200);
+  fetchImpl.mockResolvedValueOnce(Response.json({code:'ok',meta:{result_status:'complete'},
+   data:{item:{type:'image',id:'123',text:'新请求',images:['https://img.example/new.jpg']}}}));
+  await expect(settings.run(execute)).resolves.toMatchObject({title:'新请求'});
+  expect((await app.inject({url:route,headers:op})).json().data.endpoints).toContainEqual(
+   expect.objectContaining({provider:'dataxapi',source:'douyin',outcome:'success'}));
+  expect((await change(third.json().data.revision,'justone')).statusCode).toBe(200);
   await expect(settings.run(execute)).rejects.toMatchObject({code:'LINK_PROVIDER_UNAVAILABLE'});
-  expect(fetchImpl.mock.calls.map(([url])=>new URL(String(url)).hostname)).toEqual(['api.justoneapi.com','api.tikhub.io','api.justoneapi.com']);
+  expect(fetchImpl.mock.calls.map(([url])=>new URL(String(url)).hostname)).toEqual(['api.justoneapi.com','api.tikhub.io','api.dataxapi.com','api.justoneapi.com']);
  });
  it('applies Admin recall updates to public and internal RAG with one stable snapshot per request',async()=>{
   const cfg=loadConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL});

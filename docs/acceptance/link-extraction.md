@@ -4,7 +4,7 @@
 
 ## HTTP 契约
 
-创作页用现有鉴权和 `X-Idempotency-Key` 调用 `POST /api/v1/link-extractions`，请求体为 `{"url":"https://mp.weixin.qq.com/s/example","thoughts":"提取文章开头两句"}`。thoughts 为选填字符串，最多 1000 字符。省略、空串或纯空白均使用已发布的 smart_outline；有内容时按用户要求整理。HTTP 202 的 `data.taskId` 标识已持久化的任务。无效 URL 或未支持域名在受理前返回 400。
+创作页用现有鉴权和 `X-Idempotency-Key` 调用 `POST /api/v1/link-extractions`，请求体为 `{"sourceKind":"home_upload","url":"https://mp.weixin.qq.com/s/example","thoughts":"提取文章开头两句"}`。thoughts 为选填字符串，最多 1000 字符。省略、空串或纯空白均使用已发布的 smart_outline；有内容时按用户要求整理。HTTP 202 的 `data.taskId` 标识已持久化的任务。无效 URL 或未支持域名在受理前返回 400。
 
 `GET /api/v1/link-extractions/{taskId}` 使用同一账号的登录态。处理中返回 HTTP 200 和 `data.state`；成功后从 `data.result` 读取 title、platform、contentType、markdown、contentAssetId，失败后从 `data.error` 读取 code、userMessage、retryable。终态为 succeeded、failed 或 cancelled。其它用户、非链接任务或不可见的结果资产返回 404。创作页保存 taskId，断线后继续查询。
 
@@ -18,13 +18,14 @@
 
 生成队列的 Worker 校验租约、账号和资产归属后，通过共享的 HUAHUO_AGENT_BASE_URL 调用手动纲要使用的 Agent 接口。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，原文版本变更时任务结束为 AI_TEMPLATE_SOURCE_CHANGED。仅纲要被修改时保留成功结果和用户当前选择。旧导入任务可以继续保存原文。已受理的链接纲要在原会话失效或旧输入缺少鉴权方式时仍可继续。Agent 的执行结果未知时，Worker 保留原文并停止重试。
 
-按完整 hostname 在本地识别平台。四个来源默认使用 JustOneAPI，可在后台逐个切换到 TikHub。[供应商选型、在途请求与分 P 恢复验收](../link-resolution.md)记录了切换边界及两家供应商的差异。Worker 按路径提取作品 ID。对 xhslink.cn、xhslink.com、www.xhslink.com、v.douyin.com 和 b23.tv，只读短链首个跳转响应的 Location。同平台长链含 ID 时直接请求详情。没有取得 ID 时仅使用已选供应商支持的分享解析，TikHub 的 B 站路径要求先取得 BV 号。跨平台或未收录目标停止处理。仅 Worker 读取所选供应商的 JUSTONE_API_TOKEN 或 TIKHUB_API_TOKEN，缺少令牌时任务记录 LINK_PROVIDER_UNAVAILABLE。下表记录默认供应商的行为。设计与后续确认见[评审稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)。
+按完整 hostname 在本地识别平台。五个三方来源默认使用 JustOneAPI，均可手动切换到 DataXAPI。抖音、小红书、B 站和公众号还可选择 TikHub。[供应商选型、在途请求与分 P 恢复验收](../link-resolution.md)记录了切换边界及各供应商的差异。Worker 按路径提取作品 ID。对 xhslink.cn、xhslink.com、www.xhslink.com、v.douyin.com 和 b23.tv，只读短链首个跳转响应的 Location。同平台长链含 ID 时直接请求详情。没有取得 ID 时仅使用已选供应商支持的分享解析，TikHub 的 B 站路径要求先取得 BV 号。跨平台或未收录目标停止处理。仅 Worker 读取所选供应商的 JUSTONE_API_TOKEN、TIKHUB_API_TOKEN 或 DATAXAPI_KEY，缺少令牌时任务记录 LINK_PROVIDER_UNAVAILABLE。下表记录默认供应商的行为。设计与后续确认见[评审稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)。
 
 | 来源 | 当前行为 | 联调关注点 |
 | --- | --- | --- |
 | 小红书 | V1 提取笔记与有序图片。视频缺少直链时用 V6 查同一笔记的 MP4 媒体地址 | 需供应商返回可访问且有 AAC 音轨的媒体。[笔记详情](https://docs.justoneapi.com/zh/api/xiaohongshu-rednote/note-details-v1) |
 | 抖音 | 普通视频优先取供应商明确标为 MP4 且声明体积较小的一档。作者关闭下载时仅尝试播放地址，缺少有效播放地址时返回 `LINK_MEDIA_URL_UNAVAILABLE`。私密或禁止访问的作品返回 `LINK_PRIVATE`。图集沿用图片导入 | 同作品的不同版本可共用资源标识；按文件摘要和实际地址去重。[视频详情](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2) |
 | 哔哩哔哩 | 公开免费视频关闭下载时仍尝试提取。逐 P 核对稿件、当前 CID 与页码，优先使用 DASH 独立音轨，可使用对应分 P 的完整媒体文件 | 多 P 缺少任一集的地址时在转写前返回 `LINK_PART_MEDIA_UNAVAILABLE`；单 P 缺地址返回 `LINK_MEDIA_URL_UNAVAILABLE`。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
+| 微信视频号 | 识别 `weixin.qq.com/sph/{id}` 和 `channels.weixin.qq.com` 的视频分享页。使用字符串作品 ID 获取临时直链，转写后保存正文并提交纲要任务。返回 `wechat_channels` 和 `video` | [基本信息](https://docs.justoneapi.com/zh/api/wechat-channels/video-basic-info-v1)、[下载链接](https://docs.justoneapi.com/zh/api/wechat-channels/video-download-url-v1)。需用真实分享样本验证直链可用性 |
 | 微信公众号 | 解析 HTML 正文，原位置保留图片。混排文章以封面替换播放器，缺封面跳过。纯视频进入媒体分支 | 用实际图文和付费试读样例核实播放器属性与访问标志。[文章详情](https://docs.justoneapi.com/zh/api/wechat-official-accounts/article-details-v6) |
 | 小宇宙 | 从公开免费单集分享页取得音频直链，再使用现有转写链路。节目标题用于资产命名，正文只来自转写结果 | 支持 `/episode/{id}`。节目主页、付费或私密单集、缺少音频直链的单集会结束导入任务并返回对应业务错误 |
 | 花火 | 预留独立适配器。缺少实现时返回 `LINK_SOURCE_UNAVAILABLE` | `HUAHUO_SHARE_HOST` 可指定分享主机。仍需核对分享标识的有效性与分享范围 |
@@ -94,3 +95,88 @@ Apifox「花火AI」主分支已通过新版 MCP 回读核对提交接口的 tho
 B 站单 P 和双 P 的真实详情均包含当前 P 的三档 AAC-LC。双 P 的响应只提供 P1 音轨，P2 只有目录项。本机网络读取主地址得到 HTTP 403；即使能取得媒体元数据，也须分别验证实际 Worker 的 CDN 可读性和逐 P 交付。客户端继续向 `POST /api/v1/link-extractions` 提交链接，并从原任务的 `data.error` 读取错误。已核对 App 的 `CDContentAssetRepository` 提交、轮询及错误显示路径。
 
 本地回归使用一条公开单 P 视频。修改前四个候选地址均被 B 站 CDN 拒绝。下载器现在只对 `bilivideo.com` 和 `bilivideo.cn` 的媒体子域发送 B 站公开站点的 Referer 与花火 User-Agent，每次跳转重新判断。本地 HTTP API 受理短链，Worker 从真实 CDN 下载并用原生提取器生成 10,347,634 字节的 16 kHz WAV，随后在隔离数据库中创建转写任务。详情接口使用 B 站公开数据模拟 JustOneAPI 响应，WAV 使用本地存储替身，真实 JustOneAPI 与 FunASR 链路待联调。
+
+## 微信链接验收
+
+App 的 `cd_paste_asset_link_sheet.dart` 提取 HTTP(S) 链接，提示文案已包含公众号，尚未列出视频号。公众号沿用 `wechat`，覆盖 `mp.weixin.qq.com/s/{id}` 和 `/s?__biz=…`。视频号独立识别，资产卡复用微信图标。
+
+[单元测试](../../tests/unit/link-extraction.test.ts)覆盖分享参数、长 ID、受限内容和无效直链。[媒体恢复测试](../../tests/integration/link-media-recovery.test.ts)在独立 PostgreSQL 和 Redis 上验证转写完成后只写入一份视频资产，且恢复时不重复查询供应商。供应商、媒体转换、对象存储和转写结果使用替身，未调用付费服务。
+
+### 2026-12-28 两条真实微信链接联调
+
+仅用开发联调凭据验证下列两个样本。使用本机隔离 PostgreSQL、Redis、BullMQ、Fastify 和 Worker。任务及资产数据随临时库回收，未修改已有实例的供应商配置。以下 ID 只用于核对本次执行。
+
+| 样本 | 导入和回读结果 |
+| --- | --- |
+| [如何用《玉树芝兰》入门数据科学？](https://mp.weixin.qq.com/s/LmWJGCLyddA9sAM7arYpag) | 默认 JustOneAPI 文章详情两次返回业务码 301。在隔离库选择 TikHub 后，导入任务 `c558fe08-2e79-41fa-9cbc-1edccb111eb4` 与纲要任务 `28ed6dca-01e6-49ef-9780-482d1b847cd4` 均成功。资产 `40624b29-5a99-444a-b1c7-0fad718bb20e` 为 link。资产原文 9,731 字符，纲要 4,666 字符，分别与导入查询中的正文和纲要逐字一致。 |
+| [阳光明明是白的，天空为什么偏偏是蓝色？](https://weixin.qq.com/sph/AXwsQHdvu9) | 默认视频号详情接口对短链和微信跳转页均返回业务码 301。独立诊断用 TikHub 取得同一作品 ID，交给 JustOneAPI 下载地址接口，带及不带可选参数均返回 301。末次诊断任务 `ab76d64d-cbbe-458e-84e1-a10e6e6e5382` 停在 `retry_scheduled`，错误为 `LINK_PROVIDER_UNAVAILABLE`，关联资产记录为 0。TikHub 的媒体单独交给项目原生提取器，退出码 3，输出 0 字节。未进入转写或纲要生成。 |
+
+公众号正文和图片来自真实链接，临时对象存储使用本地 OSS 替身。未配置花火 Agent，联调通过本机协议适配服务把模板和图文输入发送给真实 DeepSeek Flash，生成一次，模型报告 13,136 tokens。未验证部署环境的 Agent、OSS 及其网络。视频号的跨供应商诊断仅在测试工具执行，应用未增加自动切换。两条样本的默认配置均未通过本次端到端验收。
+
+### JustOneAPI 视频号单独复测
+
+2026-12-28 20:02（北京时间），仅使用开发联调 JustOneAPI 凭据复测 [同一条视频](https://weixin.qq.com/sph/AXwsQHdvu9)。微信短链正常跳转，分享页的 id 与短链末段相同。先通过当前 `createLinkExtractor` 和 `JustOneApiAdapter` 原样请求，再在测试传输层仅替换 `feedInfo`，核对[官方基本信息接口](https://docs.justoneapi.com/zh/api/wechat-channels/video-basic-info-v1)支持的另外两种输入。
+
+| feedInfo | HTTP | 业务码 | JustOneAPI requestId |
+| --- | --- | --- | --- |
+| 原始分享链接 | 200 | 301 | `899cd2a79141402d813c826fab1327ca` |
+| 短 ID `AXwsQHdvu9` | 200 | 301 | `5624e14d8a83428f803fb414b3c4b249` |
+| 微信跳转后的 finder-preview 链接 | 200 | 301 | `5f0207d9d105480f82af94a96841f28e` |
+
+三次均返回 `COLLECT FAILED, SEND REQUEST AGAIN`，无 data。服务端映射为 `LINK_PROVIDER_UNAVAILABLE`。未取得 object_id，本轮未调用付费下载接口，未进入转写、资产写入或纲要生成。同期查询 JustOneAPI [详情健康报告](https://api.justoneapi.com/status/api-health/detail?api=%2Fapi%2Fweixin-channels%2Fget-video-basic-info%2Fv1)和[下载健康报告](https://api.justoneapi.com/status/api-health/detail?api=%2Fapi%2Fweixin-channels%2Fget-video-download-url%2Fv1)，两者均为 `UNHEALTHY_ZERO`，`successRate24h=0`。报告随时间变化。
+
+### TikHub 视频号完整详情与音轨复测
+
+仍使用 [同一条视频](https://weixin.qq.com/sph/AXwsQHdvu9)，通过开发联调凭据向 `POST /api/v1/wechat_channels/v2/fetch_video_detail` 提交 `share_url` 和 `raw=true`。HTTP 与业务码均为 200。视频时长 70 秒，两档视频均标有音频码率，但 `audioSpec`、`hlsSpec.hlsList` 和 `subtitleInfo` 均为空。媒体带加密信息，返回值中没有独立可读音轨或字幕。
+
+使用仓库的 `downloadVideo` 通过 HTTPS 下载该次返回的媒体，取得 2,317,898 字节。隔离容器中运行花火原生 `audio-extract`，退出码 3，提示无法从 MP4/MOV 提取 AAC，WAV 为 0 字节。未提交空音频、未使用标题代替转写，未调用 AI 生成。此轮是供应商与提取器的分段诊断，未创建链接资产或纲要，未将 TikHub 设为视频号可用供应商。
+
+### TikHub 官方接口与 SDK 核对
+
+核对 [TikHub OpenAPI V5.3.2](https://api.tikhub.io/openapi.json)、[Python SDK 视频号模块](https://github.com/TikHub/TikHub-API-Python-SDK/blob/main/src/tikhub/resources/wechat_channels_v2.py)及[官方示例](https://github.com/TikHub/TikHub-API-Python-SDK/blob/main/examples/wechat_channels_v2.py)。公开的 12 个视频号接口中未发现直接返回音轨、字幕或转写正文的接口。`fetch_video_detail` 封装作品详情请求，返回媒体信息，SDK 本身不生成可播放文件或 WAV。接口说明提及外部工具，未发现 TikHub 发布的视频号媒体解码 SDK。
+
+`/api/v1/hybrid/video_data` 的说明限定抖音与 TikTok。[下载器模块](https://github.com/TikHub/TikHub-API-Python-SDK/blob/main/src/tikhub/resources/tikhub_downloader.py)的 `redirect_download` 指向下载器软件版本。以上均未提供这条视频的音轨。此次只核对公开资料，未再次请求付费作品详情。若取得获授权的可读原视频，可单独验收音频提取、转写及纲要写入，仍需独立验证分享链接到可读媒体的步骤。
+
+### DataXAPI 微信原样本三轮验证
+
+2026-12-28 20:28:41 至 20:30:16（北京时间），同一台开发机按视频、文章的顺序串行发起请求，轮间等待 20 秒。使用原[视频号分享短链](https://weixin.qq.com/sph/AXwsQHdvu9)和[公众号文章](https://mp.weixin.qq.com/s/LmWJGCLyddA9sAM7arYpag)，每次均指定 `view=full` 和独立幂等键。6 个请求 ID 各不相同，HTTP 200、`code=ok`、`result_status=complete`，供应商均报告 `cached=false` 和 `replayed=false`。没有客户端重试或轮询。耗时从发出请求起算，包含读取并解析响应。费用取自各次响应的 `meta.billing.amount`。
+
+| 接口 | 第 1 轮 | 第 2 轮 | 第 3 轮 | 平均 | 可用结果 | 三轮合计 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [视频号逐字稿](https://dataxapi.com/zh/apis/wechat_channels/videos/transcript/get/) | 12.565 s | 18.548 s | 9.991 s | 13.701 s | 3/3 | $0.0828 |
+| [公众号文章详情](https://dataxapi.com/zh/apis/wechat_mp/articles/get/) | 6.456 s | 3.789 s | 3.081 s | 4.442 s | 3/3 | $0.0600 |
+
+- 视频时长 70.132 秒，逐字稿 333 字符，13 个非空片段从 0.36 秒到 70.09 秒，依次排列、无重叠，拼接后与全文相同。文案、逐字稿及分段数据三轮一致，内容涉及阳光散射与天空颜色。每轮都有 SRT 字段（778 字符）和 `fields_unparsed` 警告。日志未保留该警告的具体字段，未逐字听校。使用的是 DataXAPI 返回的成稿，未测本地音轨提取或 FunASR。
+- 公众号三轮标题、纯文本（5,536 字符）和 Markdown（13,657 字符）逐字相同，包含 9 个一级标题和 26 个不同的图片地址。对每个地址读取一次文件头，均为 HTTP 200，25 个 JPEG、1 个 PNG。未逐张检查画面。
+- 合计 $0.1428。两条链接在约 95 秒内的重复测试可以验证本次结果一致性，无法据此估计不同作品、时段或长视频的成功率。未修改供应商配置，未创建资产或调用纲要模型。
+- 同期 [JustOneAPI 详情](https://api.justoneapi.com/status/api-health/detail?api=%2Fapi%2Fweixin-channels%2Fget-video-basic-info%2Fv1)、[下载](https://api.justoneapi.com/status/api-health/detail?api=%2Fapi%2Fweixin-channels%2Fget-video-download-url%2Fv1)、[公众号](https://api.justoneapi.com/status/api-health/detail?api=%2Fapi%2Fweixin%2Fget-article-detail%2Fv6)的 24 小时成功率分别为 0%、0%、63%。[TikHub 深度健康检查](https://api.tikhub.io/api/v1/health/deep)返回 ok，只反映平台组件状态。[DataXAPI 状态页](https://dataxapi.com/zh/status/)统计可接收调用的时间占比，两项接口页面近 30 天分别为 98.3%、100%。这些口径不能直接排名。两家旧供应商的业务结果沿用上文同样本记录，本轮未重新付费测试。
+
+### DataXAPI 后台接入和转写分流
+
+2026-12-28，在[原视频号链接](https://weixin.qq.com/sph/AXwsQHdvu9)上单独调用一次[媒体接口](https://dataxapi.com/zh/apis/wechat_channels/videos/media/get/)。HTTP 200，实扣 0.0200 美元。相同幂等键重放扣费为零。70 秒的作品返回视频和封面，无单独音轨。将源地址升级到 HTTPS 后，项目下载器拿到 2,317,898 字节。使用本机花火提取器镜像、断网运行、预建空输出文件后，原文件提取退出码为 3，WAV 为 0 字节。临时文件已清理。此测试仅验证原文件直接读取能力。正常导入使用已验证的逐字稿接口，跳过收费媒体探测。
+
+[三平台三轮实测](dataxapi-three-platforms.md)含独立的逐字稿试验，其单价不能直接当作接入后的导入单价。当前代码对抖音、小红书和 B 站只取作品或媒体，沿用内部转写。B 站多 P 需要继续使用能按分集取流的原供应商。
+
+- 后台构建产物搭配本机内存响应，核对了视频号手动切换、回读、其他来源不变和 B 站单 P 限制提示。未切换实际环境。
+- [配置集成用例](../../tests/integration/runtime-configuration.test.ts)用隔离的 PostgreSQL 和 Redis 验证凭据就绪、切换、审计、乐观锁和切回。[链接任务用例](../../tests/integration/link-media-recovery.test.ts)验证视频号凭证续查、切换中恢复、单次预留和结算、取消与空稿释放。另三平台各生成一个内部转写子任务，原文使用子任务结果，写入视频资产并排入纲要任务。
+- 上述自动化测试使用供应商、媒体转换、存储和转写替身。本轮未调用真实纲要模型。客户端提交与轮询契约不变，无需同步 Apifox。
+
+### 2026-12-28 DataXAPI 五条真实链接完整导入
+
+在独立的本机开发环境（`APP_ENV=development`）从空库应用迁移到 0097，业务 Schema 物理外键数为 0。原开发库停在 0014，保留原状。通过管理端 `PUT /admin/api/v1/link-providers/:source` 切换五个来源，回读和审计记录均确认选中 DataXAPI。任务结束后再次查询配置，版本为 7。此次切换只作用于联调库。
+
+使用 Fastify 注入请求提交原链接，通过 PostgreSQL、Redis、BullMQ、Scheduler 和 Worker 执行任务。按 App 的 `CDContentAssetRepository` 调用路径轮询导入结果，再分别读取资产详情、`parts/raw` 与 `parts/outline`。5 个导入任务、3 个转写任务、5 个纲要任务均成功。每条链接生成一份可读的 link 资产，资产原文和纲要与导入结果、数据库正文逐字一致，纲要还与模型输出一致。
+
+| 原链接 | 获取正文的方式 | 资产原文字符数 | 纲要字符数 | DataXAPI 费用（美元） |
+| --- | --- | ---: | ---: | ---: |
+| [视频号](https://weixin.qq.com/sph/AXwsQHdvu9) | 70.132 秒，DataXAPI 直接返回 13 段逐字稿 | 333 | 635 | 0.0276 |
+| [公众号](https://mp.weixin.qq.com/s/LmWJGCLyddA9sAM7arYpag) | 文章 Markdown，26 张不同的配图全部送入模型 | 13,657 | 5,461 | 0.0200 |
+| [抖音](https://www.douyin.com/video/7721651154601446694) | 提取 89.188 秒音频，FunASR 转写 | 417 | 970 | 0.0020 |
+| [小红书](https://www.xiaohongshu.com/explore/6b043504000000001f016668) | 提取 92.648 秒音频，FunASR 转写 | 406 | 1,177 | 0.0400 |
+| [B 站单 P](https://www.bilibili.com/video/BV1CzUWzCEGP) | 公开目录确认仅一 P，CID 44611995254。独立音轨 58.432 秒，FunASR 转写 243 字符，另含分 P 标题 | 280 | 523 | 0.0020 |
+
+DataXAPI 六次响应均为 `complete`，没有缓存命中或幂等重放。`meta.billing.amount` 合计 0.0916 美元。小红书原链接缺少视频类型参数，笔记详情未给出视频地址，追加一次视频详情，两次各 0.0200 美元。只有视频号访问逐字稿接口。没有调用 JustOneAPI 或 TikHub。
+
+三个视频从真实 CDN 取得媒体，项目原生提取器在断网容器内生成 16 kHz 单声道 PCM16 WAV，逐个核对输出与转写上传的文件摘要。固定节点默认检查 GPU，本机另接 CPU 算力适配器，在同一队列续跑等待中的任务。每条音频均由本机 FunASR Paraformer ONNX CPU 实际识别一次，签名回调均返回 204。协议适配将每份全文按实际音频时长封装为单段，未验收逐词时间戳、说话人或部署环境的算力调度。
+
+本地对象存储替身承接临时文件。通过本机 Agent 协议适配器将模板和实际图文送给 DeepSeek Flash，5 次生成共 19,048 tokens。模型费用未计入 DataXAPI 金额。未调用部署版花火 Agent 和云端 OSS。此次仅验证后端工作流和结果一致性，未做逐句听校。小红书上次三轮逐字稿中的“光滑无毛刺”本轮识别为“芳华无毛事”，纲要将其误作品牌名。B 站的“水伺服”也出现同音识别差异。

@@ -6,7 +6,7 @@ export function object(value: unknown): Record<string, unknown> {
 export const string = (value: unknown) => typeof value === 'string' ? value : '';
 export const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const text = (value: string): LinkNode => ({ kind: 'markdown', value });
-function gallery(description: string, urls: string[]) {
+export function gallery(description: string, urls: string[]) {
   const images = urls.map(src => imageMarkdown(src));
   if (!images.length || images.some(image => !image)) throw new LinkError('LINK_ACCESS_UNKNOWN');
   return [text(plainText(description)), ...images.map(text)];

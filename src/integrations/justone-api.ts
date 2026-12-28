@@ -16,11 +16,11 @@ export class JustOneApiAdapter implements LinkProvider {
   constructor(private readonly token?: string, private readonly fetchImpl: typeof fetch = fetch, private readonly record?: RecordCall) {
     this.http = new ServiceHttpClient({fetchImpl});
   }
-  private async get(path: string, key: string, value: string, signal: AbortSignal) {
+  private async get(path: string, params: Record<string,string>, signal: AbortSignal) {
     if (!this.token) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
     const url = new URL('/api/' + path, 'https://api.justoneapi.com');
     url.searchParams.set('token',this.token);
-    url.searchParams.set(key,value);
+    for (const [key,value] of Object.entries(params)) url.searchParams.set(key,value);
     try {
       return await this.http.request(url,{signal},{timeoutMs:60_000},async response => {
         if (!response.ok) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
@@ -40,7 +40,7 @@ export class JustOneApiAdapter implements LinkProvider {
     const local = await localWorkId(platform, original, signal, this.fetchImpl);
     if (local) return local;
     signal.throwIfAborted();
-    const result = object(await this.get(platform + '/share-url-transfer/v1','shareUrl',original,signal));
+    const result = object(await this.get(platform + '/share-url-transfer/v1',{shareUrl:original},signal));
     const target = string(result.redirect_url);
     const url = URL.parse(target);
     const id = url && redirectWorkId(platform,url);
@@ -49,8 +49,23 @@ export class JustOneApiAdapter implements LinkProvider {
   }
 
   async resolve(platform: Platform, original: string, signal: AbortSignal) {
+    if (platform === 'wechat_channels') {
+      const info = object(await this.get(justOnePaths.wechat_channels,{feedInfo:original},signal));
+      access(info);
+      const objectId = string(info.object_id);
+      if (!objectId.trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
+      const objectNonceId = string(info.object_nonce_id);
+      signal.throwIfAborted();
+      const download = object(await this.get(justOnePaths.channelDownload,{
+        objectId, ...(objectNonceId && {objectNonceId}),
+      },signal));
+      access(download);
+      if (download.object_id != null && download.object_id !== objectId) throw new LinkError('LINK_ACCESS_UNKNOWN');
+      const title = string(info.title).trim() || string(download.title).trim() || '微信视频号视频';
+      return {title,nodes:[{kind:'media' as const,format:'video' as const,id:objectId,url:string(download.download_url)}]};
+    }
     if (platform === 'wechat') {
-      const article = object(await this.get(justOnePaths.wechat,'articleUrl',original,signal));
+      const article = object(await this.get(justOnePaths.wechat,{articleUrl:original},signal));
       access(article);
       if (!string(article.html).trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
       return {title:string(article.title),nodes:articleNodes(string(article.html))};
@@ -59,9 +74,9 @@ export class JustOneApiAdapter implements LinkProvider {
     if (!this.token) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
     const endpoint = endpoints[platform];
     const id = await this.workId(platform,original,signal);
-    const data = await this.get(endpoint.path, endpoint.key, id, signal);
+    const data = await this.get(endpoint.path, {[endpoint.key]:id}, signal);
     if (platform === 'bilibili') return mapBilibili(data,id);
     if (platform === 'douyin') return mapDouyin(data,id);
-    return mapNote(data,id,() => this.get(justOnePaths.noteVideo,'noteId',id,signal));
+    return mapNote(data,id,() => this.get(justOnePaths.noteVideo,{noteId:id},signal));
   }
 }

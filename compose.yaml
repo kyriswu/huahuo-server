@@ -307,6 +307,7 @@ services:
       <<: [*app-env, *processing-nodes-env, *voiceprint-env, *jev-env]
       JUSTONE_API_TOKEN: ${JUSTONE_API_TOKEN:-}
       TIKHUB_API_TOKEN: ${TIKHUB_API_TOKEN:-}
+      DATAXAPI_KEY: ${DATAXAPI_KEY:-}
       HUAHUO_SHARE_HOST: ${HUAHUO_SHARE_HOST:-}
       WORKER_QUEUES: ${WORKER_QUEUES:-indexing,transcription,extraction,generation,maintenance}
       FUNASR_COMPUTE_PROVIDER: ${FUNASR_COMPUTE_PROVIDER:-disabled}

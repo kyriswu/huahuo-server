@@ -27,6 +27,7 @@ export interface AppConfig {
   telemetry: TelemetryConfig;
   processingNodes: ProcessingNodesConfig;
   funAsr?: FunAsrWorkflowConfig;
+  linkTranscriptCredits?: number;
   voiceprint?: VoiceprintConfig;
   jev?: JevConfig;
   speech?: SpeechConfig;
@@ -43,7 +44,7 @@ export interface AppConfig {
   schemaMinVersion: number; instanceId: string; logLevel: string;
   connectDeadlineMs: number; migrationLockTimeoutMs: number;
   linkProviders?: Record<Source,ProviderId>;
-  justOneApiToken?: string; tikHubApiToken?: string; huahuoShareHost?: string;
+  justOneApiToken?: string; tikHubApiToken?: string; dataXApiKey?: string; huahuoShareHost?: string;
   appTokenSecret?: string; adminSessionSecret?: string;
   jwt: { issuer:string; audience:string[]; serverAudience:string; keyId:string; accessTtlSeconds:number; refreshTtlSeconds:number; privateKeyPem?:string; publicKeyPem?:string };
   gatewayStudio: { enabled: boolean; origin: string; publicPath: string };
@@ -314,6 +315,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     telemetry: loadTelemetryConfig(env, packageVersion),
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,
     funAsr,
+    ...(role==='api-server' && {linkTranscriptCredits:funAsr?.role==='api-server' ? funAsr.taskCredits :
+      integer('FUNASR_TASK_CREDITS',0,0,1_000_000)}),
     taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{...defaultTaskConcurrency}},
     queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',DEFAULT_SCHEDULER_INTERVAL_MS,MIN_SCHEDULER_INTERVAL_MS,MAX_SCHEDULER_INTERVAL_MS),
     demoTasks:env.ENABLE_DEMO_TASKS==='true',testTaskDelayMs:integer('TEST_TASK_DELAY_MS',0,0,5000),
@@ -330,7 +333,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     schemaMinVersion: integer('DB_SCHEMA_MIN_VERSION', 1, 1, 99999), instanceId: randomUUID(), logLevel,
     connectDeadlineMs: integer('DATABASE_CONNECT_DEADLINE_MS', 60000, 1000, 120000),
     migrationLockTimeoutMs: integer('MIGRATION_LOCK_TIMEOUT_MS', 10000, 100, 60000),
-    ...(role === 'worker' ? {justOneApiToken:env.JUSTONE_API_TOKEN?.trim(),tikHubApiToken:env.TIKHUB_API_TOKEN?.trim()} : {}),
+    ...(role === 'worker' ? {justOneApiToken:env.JUSTONE_API_TOKEN?.trim(),tikHubApiToken:env.TIKHUB_API_TOKEN?.trim(),
+      dataXApiKey:env.DATAXAPI_KEY?.trim()} : {}),
     ...(role === 'api-server' || role === 'worker' ? {huahuoShareHost:env.HUAHUO_SHARE_HOST?.trim().toLowerCase()} : {}),
     appTokenSecret: env.APP_TOKEN_SECRET,
     adminSessionSecret: env.ADMIN_SESSION_SECRET,
