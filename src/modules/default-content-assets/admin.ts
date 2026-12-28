@@ -1,3 +1,4 @@
+import { saveOriginal, type OriginalStore } from './originals.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { Type, type Static } from '@sinclair/typebox';
@@ -29,7 +30,7 @@ interface TemplateRow {
   updated_at: Date;
 }
 
-const fieldsSql = 'v.title,v.asset_kind,v.content_markdown,v.source_url,v.enabled,v.file_id,f.file_name,f.mime_type,f.size_bytes,v.id AS version_id';
+const fieldsSql = 'v.title,v.asset_kind,v.content_markdown,v.source_url,v.enabled,v.file_id,f.file_name,f.mime_type,coalesce(f.oss_size_bytes,f.size_bytes) AS size_bytes,v.id AS version_id';
 const columns = `t.id,${fieldsSql},v.created_at AS updated_at`;
 const from = `FROM default_content_assets t JOIN default_content_asset_versions v ON v.id=t.current_version_id
   AND v.default_content_asset_id=t.id LEFT JOIN default_content_asset_files f ON f.id=v.file_id`;
@@ -75,20 +76,13 @@ function validate(input: DefaultAssetInput) {
   return { title, markdown, sourceUrl, media: { fileName: media.fileName, mimeType: mime, bytes } };
 }
 
-async function saveOriginal(tx: pg.PoolClient, fileName: string, mimeType: string, bytes: Buffer) {
-  const id = randomUUID();
-  await tx.query('INSERT INTO default_content_asset_files(id,file_name,mime_type,file_bytes) VALUES($1,$2,$3,$4)',
-    [id, fileName, mimeType, bytes]);
-  return id;
-}
-
 async function audit(tx: pg.PoolClient, scope: AdminScope, action: string, id: string, traceId: string) {
   await tx.query('INSERT INTO admin_audit_events(id,admin_id,action,target_id,trace_id) VALUES($1,$2,$3,$4,$5)',
     [randomUUID(), scope.adminId, action, id, traceId]);
 }
 
 export class DefaultAssetAdmin {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: pg.Pool, private readonly store: OriginalStore | undefined) {}
 
   list(scope: AdminScope) {
     return transaction(this.pool, async tx => {
@@ -125,10 +119,10 @@ export class DefaultAssetAdmin {
           fileId = current.file_id;
         } else {
           const name = [...prepared.title.replace(/[\\/\p{Cc}]/gu, '_').replace(/\.md$/iu, '')].slice(0, 116).join('') + '.md';
-          fileId = await saveOriginal(tx, name, 'text/markdown', Buffer.from(prepared.markdown, 'utf8'));
+          fileId = await saveOriginal(tx, this.store, name, 'text/markdown', Buffer.from(prepared.markdown, 'utf8'));
         }
       } else if (prepared.media) {
-        fileId = await saveOriginal(tx, prepared.media.fileName, prepared.media.mimeType, prepared.media.bytes);
+        fileId = await saveOriginal(tx, this.store, prepared.media.fileName, prepared.media.mimeType, prepared.media.bytes);
       } else if (keepMedia) {
         fileId = current!.file_id;
       }

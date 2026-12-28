@@ -227,7 +227,7 @@ export class StorageService {
    }else await this.authorize(tx,scope,workspaceId);
    const rows=(await tx.query<{resource_id:string;mime_type:string;file_name:string;size_bytes:string|number;object_key:string;object_version:string;default_asset_file_id:string|null}>(`SELECT r.resource_id,r.mime_type,r.file_name,r.size_bytes,r.object_key,r.object_version,r.default_asset_file_id FROM resources r
     WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready'
-      AND (r.storage_driver='postgres' OR (r.storage_driver='aliyun-oss' AND r.storage_bucket=$3))
+      AND (r.default_asset_file_id IS NOT NULL OR (r.storage_driver='aliyun-oss' AND r.storage_bucket=$3))
       AND r.meta->>'purpose' IS DISTINCT FROM 'voiceprint'`,[unique,scope.userId,bucket])).rows;
    // A deleting/deleted resource must never become readable through an old Redis receipt.
    const permanent=claimedOnly?unique:(await tx.query<{resource_id:string}>('SELECT resource_id FROM storage_upload_claims WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
@@ -235,7 +235,7 @@ export class StorageService {
   },budget);
   budget?.signal.throwIfAborted();
   if (!direct) {
-   // PG-backed default originals work even on an installation without OSS.
+   // Shared originals use the signed application route.
    const defaults = new Set(rows.filter(row=>row.default_asset_file_id).map(row=>row.resource_id));
    if (unique.some(id=>!defaults.has(id))) throw new DomainError(503,'DIRECT_READ_NOT_CONFIGURED');
   }

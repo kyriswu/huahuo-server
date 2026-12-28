@@ -1,10 +1,11 @@
 import type pg from 'pg';
 
 /** The first login transaction also publishes the default assets to the normal account list.
- * Both the body and original file reference shared immutable PostgreSQL content. */
+ * Both the body and original file reference shared immutable content. */
 export async function createDefaultContentAssets(tx: pg.PoolClient, userId: string) {
   await tx.query(`WITH templates AS MATERIALIZED (
-    SELECT v.id AS version_id,v.title,v.asset_kind,v.content_sha256 AS body_sha256,v.source_url,v.file_id,f.file_name,f.mime_type,f.size_bytes,f.content_sha256,
+    SELECT v.id AS version_id,v.title,v.asset_kind,v.content_sha256 AS body_sha256,v.source_url,v.file_id,f.oss_key,f.file_name,f.mime_type,coalesce(f.oss_size_bytes,f.size_bytes) AS size_bytes,
+      coalesce(f.oss_sha256,f.content_sha256) AS content_sha256,
       gen_random_uuid() AS asset_id,gen_random_uuid() AS revision_id,gen_random_uuid() AS resource_id,
       row_number() OVER (ORDER BY t.created_at,t.id) AS position
     FROM default_content_assets t JOIN default_content_asset_versions v ON v.id=t.current_version_id AND v.default_content_asset_id=t.id
@@ -23,7 +24,7 @@ export async function createDefaultContentAssets(tx: pg.PoolClient, userId: stri
   ), originals AS (
     INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,
       status,reference_count,meta,default_asset_file_id)
-    SELECT t.resource_id,$1,t.file_name,t.mime_type,t.size_bytes,t.content_sha256,t.resource_id,t.content_sha256,'postgres',
+    SELECT t.resource_id,$1,t.file_name,t.mime_type,t.size_bytes,t.content_sha256,t.resource_id,t.content_sha256,CASE WHEN t.oss_key IS NULL THEN 'postgres' ELSE 'shared-oss' END,
       'ready',1,'{"sourceKind":"home_upload"}'::jsonb,t.file_id FROM templates t JOIN assets a ON a.content_asset_id=t.asset_id
     WHERE t.file_id IS NOT NULL RETURNING resource_id
   ), asset_refs AS (

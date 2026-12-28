@@ -1,3 +1,4 @@
+import { originalStore } from '../default-content-assets/originals.js';
 import type { InvestigationThreads } from '../diagnostics/threads.js';
 import { businessRoles, catalogAuthorized, FeishuLoginError, flowCookie, redeemFeishuLogin, startFeishuLogin } from '../../integrations/feishu-login.js';
 import { TaskService } from '../tasks/service.js';
@@ -70,7 +71,7 @@ export function registerAdminRoutes(
  const scope=(req:FastifyRequest)=>{if(!req.adminScope)throw new DomainError(401,'ADMIN_UNAUTHORIZED');return req.adminScope;};
  registerAiTemplateAdminRoutes(app,configuration.aiTemplates,{auth,csrf,scope});
  registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
- registerDefaultAssetAdminRoutes(app,new DefaultAssetAdmin(tasks.pool),{auth,csrf,scope});
+ registerDefaultAssetAdminRoutes(app,new DefaultAssetAdmin(tasks.pool, originalStore(config)),{auth,csrf,scope});
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
  registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool,configuration.tagFiles),{auth,csrf,scope});
  registerCollectionConfigRoutes(app,new CollectionConfig(tasks.pool),{auth,csrf,scope});

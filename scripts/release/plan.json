@@ -1,27 +1,38 @@
 {
   "version": 1,
-  "id": "20261227-shared-asset-graph",
-  "baseRevision": "0238d1aa9971e9180ec4bd1e75f83621765a1737",
+  "id": "20261228-default-asset-oss",
+  "baseRevision": "efbdd4f19c80800262cd36f610d2c881aad6e76f",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0096_default_asset_oss.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261228-default-asset-oss/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/identity.test.ts",
+      "caseName": "independent admin identity, CSRF and RBAC admin manages multiple default asset types and copies only enabled templates for each new user"
+    },
     "dataChange": {
-      "mode": "none",
-      "reason": "图谱组件与请求逻辑移到共享前端目录，继续使用原接口。"
+      "mode": "separate",
+      "reason": "测试库 1 份原件共 4543 字节，8 条资源引用。旧 API 依赖数据库字节，待新服务全部就绪后单独上传、校验和切换。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
-    "required": false,
-    "reference": null
+    "required": true,
+    "reference": "docs/runbooks/default-asset-oss.md"
   },
   "compatibility": {
     "database": true,
@@ -31,9 +42,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 图谱改用共享组件。App 通道和 API 契约保持不变，Web 首页未引入图谱。",
-    "steps": "更新 H5 后验收图谱首屏、搜索、关联翻页、打开原件与返回。",
-    "recovery": "将 H5 恢复到上一版镜像并复查图谱入口。"
+    "impact": "默认资产原文件改用私有 OSS。保留旧版后台写入、首次发放、签名预览和分段读取。个人删除任务不清理共享原件。",
+    "steps": "0096 扩展结构后依次更新 Worker、Scheduler、API、Admin。核对成功回执和旧实例退出后单独回填。",
+    "recovery": "新原件写入或回填前可恢复旧镜像并保留扩展结构。出现 OSS 原件后保留新版读取和清理逻辑，暂停后台写入和回填，向前修复并复核。"
   },
   "smoke": "health"
 }

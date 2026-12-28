@@ -1,3 +1,6 @@
+import { Readable } from 'node:stream';
+import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/aliyun-oss.js';
+import { backfillDefaultOriginals } from '../../src/modules/default-content-assets/backfill.js';
 import { beforeAll,afterAll,describe,it,expect,vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
@@ -31,6 +34,8 @@ const common={...process.env,STORAGE_DRIVER:'local',APP_ENV:'test',LOG_LEVEL:'si
 // Exercise live ticket isolation with an injected transport and an isolated database.
 const apiConfig={...loadConfig('api-server',{...common,...testJwtEnv,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'}),smsAliyun:loadAliyunOtpConfig(smsEnv)};
 const adminConfig=loadConfig('admin',{...common,APP_ENV:'development',ADMIN_LAN_HOST:'192.168.1.5',DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL});
+const testOss = { endpoint: 'https://oss-cn-beijing.aliyuncs.com', region: 'oss-cn-beijing', bucket: 'fixture-originals',
+ accessKeyId: 'fixture', accessKeySecret: 'fixture', secure: true, timeoutMs: 1000, maxBytes: 8388608 };
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl}));
 const adminPool=poolFor(adminConfig);
 let api:FastifyInstance,admin:FastifyInstance;
@@ -65,8 +70,8 @@ async function login(body?:LoginBody):Promise<Session>{const r=await send(api,'/
 beforeAll(async () => {
  await migrate(loadConfig('migrate', { DATABASE_URL: migrationUrl }));
  dependencies = createDependencies(apiConfig);
- api = await buildApiServer({ config: apiConfig, sms: transport.sms, dependencies });
- admin = await buildAdminServer({ config: adminConfig });
+ api = await buildApiServer({ config: {...apiConfig,storageAliyunOss:testOss}, sms: transport.sms, dependencies });
+ admin = await buildAdminServer({ config: {...adminConfig,storageAliyunOss:testOss} });
  // Redis can be up while the Bearer cache's own connection is still opening.
  await vi.waitFor(async () => {
   expect(await dependencies.bearerCache!.ping()).toBe('PONG');
@@ -618,9 +623,33 @@ describe('independent admin identity, CSRF and RBAC',()=>{
   const playback=await send(api,`/api/v1/media/resources/${resource.resourceId}/playback`,undefined,auth(existing),'GET');
   expect(playback.statusCode).toBe(200);
   const fileUrl=new URL(playback.json().data.url);
+  // A previous Admin may still insert while the new worker and API roll out.
+  const legacy = await adminPool.query(`INSERT INTO default_content_asset_files(id,file_name,mime_type,file_bytes)
+   VALUES(gen_random_uuid(),'legacy.md','text/markdown',$1) RETURNING size_bytes,content_sha256`,[Buffer.from('legacy')]);
+  expect(legacy.rows[0]).toEqual({size_bytes:6,content_sha256:digest('legacy')});
+  const objects = new Map<string,Buffer>();
+  const store = new AliyunOssStorageAdapter(testOss);
+  const put = vi.spyOn(AliyunOssStorageAdapter.prototype,'putBuffer').mockImplementation(async(key,bytes,_mime,_disposition,immutable)=>{
+   expect(immutable).toBe(true);
+   if(objects.has(key)) throw Object.assign(new Error(),{code:'FileAlreadyExists'});
+   objects.set(key,Buffer.from(bytes));
+  });
+  const read = vi.spyOn(AliyunOssStorageAdapter.prototype,'read').mockImplementation(async(key,range)=>{
+   const bytes=objects.get(key)!;
+   return Readable.from([range ? bytes.subarray(range.start,range.end+1) : bytes]);
+  });
+  read.mockResolvedValueOnce(Readable.from([Buffer.from('corrupt')]));
+  await expect(backfillDefaultOriginals(root,store)).rejects.toThrow('DEFAULT_ORIGINAL_');
+  expect((await api.inject({url:fileUrl.pathname+fileUrl.search})).body).toBe(welcome.contentMarkdown);
+  expect((await backfillDefaultOriginals(root,store)).migrated).toBeGreaterThan(0);
+  expect(await backfillDefaultOriginals(root,store)).toEqual({migrated:0,resources:0});
+  expect((await root.query('SELECT count(*) FROM default_content_asset_files WHERE file_bytes IS NOT NULL')).rows[0].count).toBe('0');
   const download=await api.inject({url:fileUrl.pathname+fileUrl.search});
   expect(download.statusCode).toBe(200);expect(download.body).toBe(welcome.contentMarkdown);
-  expect((await api.inject({url:fileUrl.pathname+fileUrl.search,headers:{range:'bytes=0-9'}})).statusCode).toBe(206);
+  const partial=await api.inject({url:fileUrl.pathname+fileUrl.search,headers:{range:'bytes=0-9'}});
+  expect(partial.statusCode).toBe(206);
+  expect(partial.rawPayload).toEqual(Buffer.from(welcome.contentMarkdown).subarray(0,10));
+  expect((await api.inject({url:fileUrl.pathname+fileUrl.search,headers:{range:'bytes=999999-'}})).statusCode).toBe(416);
   fileUrl.searchParams.set('signature','0'.repeat(64));
   expect((await api.inject({url:fileUrl.pathname+fileUrl.search})).statusCode).toBe(403);
   expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[existing.user.userId])).rows[0].storage_used_bytes).toBe('0');
@@ -677,7 +706,9 @@ describe('independent admin identity, CSRF and RBAC',()=>{
    expect(seededMedia.map(row=>row.asset_kind)).toEqual(['audio','file','image']);
    expect(seededMedia.every(row=>row.reference_count==='1')).toBe(true);
    const audio=seededMedia.find(row=>row.asset_kind==='audio')!;
-   expect((await root.query('SELECT file_bytes FROM default_content_asset_files WHERE id=$1',[audio.default_asset_file_id])).rows[0].file_bytes).toEqual(wav);
+   const stored = (await root.query('SELECT file_bytes,oss_key,oss_bucket FROM default_content_asset_files WHERE id=$1',[audio.default_asset_file_id])).rows[0];
+   expect(stored).toMatchObject({file_bytes:null,oss_bucket:testOss.bucket});
+   expect(objects.get(stored.oss_key)).toEqual(wav);
    const seededFile=seededMedia.find(row=>row.asset_kind==='file')!;
    expect(seededFile.resource_id).not.toBe(resource.resourceId);
    expect(seededFile.default_asset_file_id).toBe((await root.query('SELECT default_asset_file_id FROM resources WHERE resource_id=$1',[resource.resourceId])).rows[0].default_asset_file_id);
@@ -730,6 +761,7 @@ describe('independent admin identity, CSRF and RBAC',()=>{
    expect(await list(relogin)).toEqual([]);
   } finally {
    for(const item of created.filter(item=>item.enabled)) await saveVersion(item,{enabled:false});
+   put.mockRestore();read.mockRestore();
   }
  });
  it('bootstrap is one-time; normal App token has no admin authority',async()=>{
