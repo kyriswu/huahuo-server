@@ -60,7 +60,7 @@ export class StorageJobs {
   if(!locked||locked.status!=='deleting'||BigInt(locked.reference_count)!==0n||(await tx.query('SELECT 1 FROM resource_refs WHERE resource_id=$1',[s.resource_id])).rowCount)throw new StorageDeleteError('RESOURCE_REFERENCED');
   if(locked.object_version!==s.object_version)throw new StorageDeleteError('RESOURCE_STORAGE_MISMATCH');
  });
-  const defaultOriginal=s.storage_driver==='postgres' && s.default_asset_file_id!==null;
+  const defaultOriginal=s.default_asset_file_id!=null;
   const bucket=this.config.storageDriver==='aliyun-oss'?this.config.storageAliyunOss?.bucket:this.config.storageDriver==='s3'?this.config.storageS3?.bucket:null;
   if(!defaultOriginal&&(s.storage_driver!==this.config.storageDriver||s.storage_bucket!==bucket))throw new StorageDeleteError('RESOURCE_STORAGE_MISMATCH');
   // A deleting resource cannot acquire new references. No transaction or task

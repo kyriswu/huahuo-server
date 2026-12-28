@@ -143,11 +143,11 @@ export class AliyunOssStorageAdapter implements StoragePort {
   objectUrl(key: string): string {
     return this.signer.generateObjectUrl(objectKey(this.config.keyPrefix, key));
   }
-  async putBuffer(key: string, bytes: Buffer, mime: string, contentDisposition: string) {
+  async putBuffer(key: string, bytes: Buffer, mime: string, contentDisposition: string, immutable = false) {
     await this.client.put(objectKey(this.config.keyPrefix, key), bytes, {
       mime,
       timeout: this.controlTimeoutMs,
-      headers: { 'Content-Disposition': contentDisposition },
+      headers: { 'Content-Disposition': contentDisposition, ...(immutable && { 'x-oss-forbid-overwrite': 'true' }) },
     });
   }
   async beginMultipart(key: string, mime: string, disposition: string): Promise<string> {

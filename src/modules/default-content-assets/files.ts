@@ -1,3 +1,4 @@
+import { originalStore } from './originals.js';
 import type pg from 'pg';
 import type { FastifyInstance } from 'fastify';
 import { Type } from '@sinclair/typebox';
@@ -30,6 +31,7 @@ function byteRange(header: string, size: number) {
 }
 
 export function registerDefaultAssetFileRoutes(app: FastifyInstance, pool: pg.Pool, config: AppConfig) {
+  const store = originalStore(config);
   app.get<{ Params: { resourceId: string }; Querystring: { expires: number; signature: string } }>(`${filePath}/:resourceId`, {
     schema: {
       params: Type.Object({ resourceId: Id }, Strict),
@@ -41,20 +43,23 @@ export function registerDefaultAssetFileRoutes(app: FastifyInstance, pool: pg.Po
     if (expires <= Date.now() || !constantEqual(supplied, signature(config, resourceId, expires))) {
       throw new DomainError(403, 'RESOURCE_LINK_EXPIRED');
     }
-    const { rows: [file] } = await pool.query<{ file_name: string; mime_type: string; file_bytes: Buffer }>(`SELECT f.file_name,f.mime_type,f.file_bytes
+    const { rows: [file] } = await pool.query<{ file_name: string; mime_type: string; file_bytes: Buffer | null; size_bytes: number; oss_key: string; oss_bucket: string }>(`SELECT f.file_name,f.mime_type,f.file_bytes,coalesce(f.oss_size_bytes,f.size_bytes) AS size_bytes,f.oss_key,f.oss_bucket
       FROM resources r JOIN default_content_asset_files f ON f.id=r.default_asset_file_id
       JOIN users u ON u.id=r.user_id AND u.status='active' AND u.deleted_at IS NULL
-      WHERE r.resource_id=$1 AND r.storage_driver='postgres' AND r.status='ready' AND r.reference_count>0`, [resourceId]);
+      WHERE r.resource_id=$1 AND r.status='ready' AND r.reference_count>0`, [resourceId]);
     if (!file) throw new DomainError(404, 'RESOURCE_NOT_FOUND');
-    const bytes = file.file_bytes;
+    const size = file.size_bytes;
     reply.type(file.mime_type).header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff')
       .header('Accept-Ranges', 'bytes').header('Content-Disposition', `inline; filename="${file.file_name.replace(/[^A-Za-z0-9._-]/gu,'_')}"`);
-    if (req.headers.range) {
-      const range = byteRange(req.headers.range, bytes.length);
-      if (!range) return reply.code(416).header('Content-Range', `bytes */${bytes.length}`).send();
-      return reply.code(206).header('Content-Range', `bytes ${range.start}-${range.end}/${bytes.length}`)
-        .send(bytes.subarray(range.start, range.end + 1));
-    }
-    return reply.send(bytes);
+    const range = req.headers.range ? byteRange(req.headers.range, size) : undefined;
+    if (req.headers.range && !range) return reply.code(416).header('Content-Range', `bytes */${size}`).send();
+    if (range) reply.code(206).header('Content-Range', `bytes ${range.start}-${range.end}/${size}`);
+    // Only legacy rows awaiting the verified backfill have inline bytes.
+    if (file.file_bytes) return reply.send(range ? file.file_bytes.subarray(range.start, range.end + 1) : file.file_bytes);
+    if (!store || store.config.bucket !== file.oss_bucket) throw new DomainError(503, 'DEFAULT_ASSET_STORAGE_UNAVAILABLE');
+    const stream = await store.read(file.oss_key, range, undefined, AbortSignal.timeout(30000)).catch(() => {
+      throw new DomainError(503, 'DEFAULT_ASSET_STORAGE_UNAVAILABLE');
+    });
+    return reply.header('Content-Length', range ? range.end - range.start + 1 : size).send(stream);
   });
 }
