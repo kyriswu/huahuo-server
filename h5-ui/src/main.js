@@ -17,6 +17,18 @@ if (location.pathname === '/') {
     retry.onclick = () => location.reload();
     document.body.replaceChildren(retry);
   });
+} else if (path === '/download/app') {
+  document.title = '下载无限花火 App';
+  document.querySelector('meta[name="viewport"]').content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+  document.documentElement.classList.add('product-page');
+  document.body.classList.add('product-page', 'download-page');
+  document.body.replaceChildren();
+  import('./download/app.js').catch(() => {
+    const retry = document.createElement('button');
+    retry.textContent = '下载页加载失败，点击重试';
+    retry.onclick = () => location.reload();
+    document.body.replaceChildren(retry);
+  });
 } else if (path === '/knowledge-graph') {
   document.title = '知识图谱 · 无限花火';
   document.querySelector('meta[name="viewport"]').content = 'width=device-width, initial-scale=1, viewport-fit=cover';
