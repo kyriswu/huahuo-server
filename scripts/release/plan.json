@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261228-default-asset-oss",
-  "baseRevision": "efbdd4f19c80800262cd36f610d2c881aad6e76f",
+  "id": "20261228-news-article-assets",
+  "baseRevision": "70209897856946c478e97d0f3ab9a0519f5e3b2a",
   "services": [
     "worker",
     "scheduler",
@@ -10,16 +10,16 @@
   ],
   "database": {
     "migrations": [
-      "0096_default_asset_oss.sql"
+      "0097_news_article_assets.sql"
     ],
-    "verifySql": "scripts/release/changes/20261228-default-asset-oss/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261228-news-article-assets/verify-db.sql",
     "compatibilityEvidence": {
-      "test": "tests/integration/identity.test.ts",
-      "caseName": "independent admin identity, CSRF and RBAC admin manages multiple default asset types and copies only enabled templates for each new user"
+      "test": "tests/integration/world-feed.test.ts",
+      "caseName": "personal news feed shares article saves across feeds and keeps the binding through deletion and restore"
     },
     "dataChange": {
-      "mode": "separate",
-      "reason": "测试库 1 份原件共 4543 字节，8 条资源引用。旧 API 依赖数据库字节，待新服务全部就绪后单独上传、校验和切换。"
+      "mode": "none",
+      "reason": "仅增加可空文章 ID 和部分唯一索引，历史资产不回填。"
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "dependencies": [],
   "backfill": {
-    "required": true,
-    "reference": "docs/runbooks/default-asset-oss.md"
+    "required": false,
+    "reference": null
   },
   "compatibility": {
     "database": true,
@@ -42,9 +42,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "默认资产原文件改用私有 OSS。保留旧版后台写入、首次发放、签名预览和分段读取。个人删除任务不清理共享原件。",
-    "steps": "测试运行 52224482096 已提交 0096，五个角色仍为 efbdd4f1 回执镜像。按账本跳过已应用 SQL，分别校验直接授权与实际运行账号权限。依次更新 Worker、Scheduler、API、Admin，确认旧实例退出后单独回填。",
-    "recovery": "新原件写入或回填前可恢复旧镜像并保留扩展结构。出现 OSS 原件后保留新版读取和清理逻辑，暂停后台写入和回填，向前修复并复核。"
+    "impact": "资讯列表与详情返回当前账号的沉淀状态。创建资产按账号与文章去重，删除后保留关联。旧请求省略来源或提供原文网址继续可用。",
+    "steps": "0097 加可空列，建部分唯一索引时扫描资产表并短暂阻塞写入，遵守迁移锁及执行超时。验收列、索引和零外键后依次更新 Worker、Scheduler、API、Admin。H5 保持不变。",
+    "recovery": "迁移超时则事务回滚，复核账本与锁等待后再试。迁移已提交则保留扩展结构，暂停新版文章沉淀入口，按实际切换状态向前修复。"
   },
   "smoke": "health"
 }

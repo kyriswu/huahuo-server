@@ -106,6 +106,52 @@ describe.skipIf(!url)('personal news feed', () => {
     expect(root.children).toContainEqual(expect.objectContaining({id:second,available:true,followed:false}));
   });
 
+  it('shares article saves across feeds and keeps the binding through deletion and restore',async()=>{
+    await follow(topic);
+    const sourceId=String(base+5), path='/api/v1/content-assets', key=randomUUID();
+    const save=(headers=a,k:string=randomUUID(),id=sourceId,title='原题')=>app.inject({
+      method:'POST',url:path,headers:{...headers,'x-idempotency-key':k},
+      payload:{sourceKind:'external_world',assetKind:'link',sourceId:id,title,parts:{raw:'正文'}},
+    });
+    const domain='/domains/'+topic+'/articles';
+    const check=async(status:string,contentAssetId:string|null)=>{
+      for(const url of ['/feed','/articles/'+sourceId,domain,domain+'/'+sourceId]){
+        const data=(await get(url)).json().data;
+        const article=data.items?.find((item:{articleId:string})=>item.articleId===sourceId)??data;
+        expect(article.assetSave,url).toEqual({status,contentAssetId});
+      }
+    };
+    await check('not_saved',null);
+    expect((await save(a,randomUUID(),'01')).statusCode).toBe(400);
+    for(const offset of [1,10,11,12,13,14,15])
+      expect((await save(a,randomUUID(),String(base+offset))).statusCode).toBe(404);
+    const [first,secondSave]=await Promise.all([save(a,key),save()]);
+    expect(first.statusCode,first.body).toBe(200);
+    const {contentAssetId,etag}=first.json().data;
+    expect(secondSave.json().data.contentAssetId).toBe(contentAssetId);
+    expect((await save(a,randomUUID(),sourceId,'改题')).json().data.title).toBe('原题');
+    await check('saved',contentAssetId);
+    expect((await get(domain+'/'+sourceId,b)).json().data.assetSave).toEqual({status:'not_saved',contentAssetId:null});
+    const otherSave=await save(b);
+    expect(otherSave.statusCode,otherSave.body).toBe(200);
+    expect(otherSave.json().data.contentAssetId).not.toBe(contentAssetId);
+    const change=(restore:boolean,version:string)=>app.inject({
+      method:restore?'POST':'DELETE',url:path+'/'+contentAssetId+(restore?'/restore':''),
+      headers:{...a,'if-match':version,'x-idempotency-key':randomUUID()},payload:{},
+    });
+    expect((await change(false,etag)).statusCode).toBe(200);
+    await check('deleted',contentAssetId);
+    for(const k of [key,randomUUID()]){
+      const retry=await save(a,k);
+      expect(retry.statusCode).toBe(409);
+      expect(retry.json().error.code).toBe('NEWS_ASSET_DELETED');
+    }
+    const {rows:[deleted]}=await db.query('SELECT etag FROM content_assets WHERE content_asset_id=$1',[contentAssetId]);
+    expect((await change(true,deleted.etag)).statusCode).toBe(200);
+    await check('saved',contentAssetId);
+    expect((await save()).json().data.contentAssetId).toBe(contentAssetId);
+  },20000);
+
   it('returns account domains and the complete enabled two-level catalog without leaves',async()=>{
     expect((await get('/domains',{})).statusCode).toBe(401);
     const bare = randomUUID();

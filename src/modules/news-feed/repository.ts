@@ -5,6 +5,8 @@ export interface Position { seen: string; id: string }
 export interface Match {
   id: string;
   hash: string;
+  asset_id: string | null;
+  asset_state: 'active' | 'deleted' | null;
   tags: {tagId:string; name:string}[];
 }
 
@@ -46,10 +48,11 @@ export function currentMatches(pool: pg.Pool, scope: Scope, ids: string[], topic
         ${relations(topicId)}
         WHERE a.article_id=ANY($2::bigint[])
       )
-      SELECT m.article_id::text id, m.input_hash hash,
+      SELECT m.article_id::text id, m.input_hash hash, asset.content_asset_id asset_id, asset.state asset_state,
         json_agg(json_build_object('tagId',topic.id,'name',topic.name) ORDER BY topic.sort_order,topic.id) tags
       FROM matched m JOIN system_tags topic ON topic.id=m.tag_id
-      GROUP BY m.article_id, m.input_hash`, [topicId ?? scope.userId,ids]);
+      LEFT JOIN content_assets asset ON asset.user_id=$3 AND asset.news_article_id=m.article_id
+      GROUP BY m.article_id, m.input_hash, asset.content_asset_id, asset.state`, [topicId ?? scope.userId,ids,scope.userId]);
     return new Map(rows.map(row => [row.id,row]));
   });
 }
