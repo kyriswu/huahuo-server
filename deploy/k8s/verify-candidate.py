@@ -372,14 +372,53 @@ def check_shared_resources(context, workloads):
     kubectl(context, "read workload ServiceAccount", "get", "serviceaccount/sa-huahuo-server", "-o", "name")
 
 
-def check_initial_cluster(context, workloads):
+def check_initial_cluster(context, workloads, *, worker_digest=None):
     check_shared_resources(context, workloads)
+    worker = None
     for role in RUNTIME_ROLES:
-        if kubectl(context, "check for existing application Deployment", "get", f"deployment/huahuo-{role}",
-                   "--ignore-not-found", "-o", "name").strip():
+        source = kubectl(context, "check for existing application Deployment", "get", f"deployment/huahuo-{role}",
+                         "--ignore-not-found", "-o", "json")
+        if not source.strip():
+            continue
+        if role != "worker" or not worker_digest:
             raise VerificationError("the first release requires no existing Server Deployments")
-    if kubectl(context, "check for existing Server Pods", "get", "pods", "-l", "app.kubernetes.io/name=huahuo-server", "-o", "name").strip():
-        raise VerificationError("existing Server or migration Pods require inspection before a first release")
+        worker = parse_object(source, "read first release worker")
+    pods = parse_object(kubectl(context, "check for existing Server Pods", "get", "pods", "-l",
+                                "app.kubernetes.io/name=huahuo-server", "-o", "json"), "read Server Pods")["items"]
+    if not worker_digest:
+        if pods:
+            raise VerificationError("existing Server or migration Pods require inspection before a first release")
+        return None
+
+    # Resume only the reviewed Worker left by the interrupted first rollout.
+    if not worker or not re.fullmatch(r"sha256:[a-f0-9]{64}", worker_digest):
+        raise VerificationError("the first release worker and its original digest are required")
+    candidate = workloads["worker"]["spec"]
+    live = worker["spec"]
+    template = live["template"]["spec"]
+    expected = candidate["template"]["spec"]
+    container, = template["containers"]
+    target, = expected["containers"]
+    volumes = copy.deepcopy(expected.get("volumes", []))
+    for volume in volumes:
+        if "configMap" in volume:
+            volume["configMap"].setdefault("defaultMode", 0o644)
+    image = target["image"].split("@")[0] + "@" + worker_digest
+    if (worker["metadata"].get("deletionTimestamp") or not deployment_ready(worker)
+            or live["replicas"] != 1 or live["selector"] != candidate["selector"]
+            or live["strategy"] != candidate["strategy"] or template.get("initContainers")
+            or template.get("volumes", []) != volumes
+            or any(template.get(k) != expected.get(k) for k in ("nodeSelector", "serviceAccountName"))
+            or any(container.get(k) != target.get(k)
+                   for k in ("name", "command", "args", "env", "envFrom", "volumeMounts"))
+            or container["image"] != image):
+        raise VerificationError("existing worker does not match the prepared first release")
+    owned = deployment_pods(context, "worker", worker)
+    if (len(pods) != 1 or len(owned) != 1 or owned[0]["metadata"]["uid"] != pods[0]["metadata"]["uid"]
+            or owned[0]["metadata"].get("deletionTimestamp") or not pod_uses_image(owned[0], "worker", image)):
+        raise VerificationError("unexpected Pods during first release recovery")
+    patch_image(context, "worker", worker, target["image"], dry_run=True)
+    return worker
 
 
 def migrate_empty_database(context, workload, target):
@@ -464,11 +503,18 @@ def migrate_existing_database(context, workload, target, history, progress, *, m
         raise wrapped from None
 
 
-def deploy_first(context, workloads):
+def deploy_first(context, workloads, worker=None):
     for role in RELEASE_ORDER:
-        kubectl(context, f"create {role} Deployment", "create", "-f", "-", source=json.dumps(workloads[role]))
-        kubectl(context, f"wait for {role} readiness", "rollout", "status", f"deployment/huahuo-{role}",
-                f"--timeout={ROLLOUT_SECONDS}s", timeout=ROLLOUT_SECONDS + 5)
+        workload = workloads[role]
+        image = workload["spec"]["template"]["spec"]["containers"][0]["image"]
+        if role == "worker" and worker:
+            updated = patch_image(context, role, worker, image)
+        else:
+            operation = f"create {role} Deployment"
+            updated = parse_object(kubectl(context, operation, "create", "-f", "-", "-o", "json",
+                                           source=json.dumps(workload)), operation)
+        # Use named reads and the same owned-Pod checks as subsequent releases.
+        wait_for_rollout(context, role, updated, image, set(), time.monotonic() + ROLLOUT_SECONDS)
     print(f"Created four {ENVIRONMENT} Server Deployments and verified their readiness", flush=True)
 
 
@@ -859,7 +905,8 @@ def main():
         workloads = {role: read_workload(args.context, role, args.image) for role in ROLES}
         pods = {role: workload["spec"]["template"]["spec"] for role, workload in workloads.items()}
         if initial:
-            check_initial_cluster(args.context, workloads)
+            worker_digest = os.getenv("HUAHUO_PRODUCTION_BOOTSTRAP_WORKER_DIGEST") if args.bootstrap_prepared_db else None
+            worker = check_initial_cluster(args.context, workloads, worker_digest=worker_digest)
         if args.rollout_existing:
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles,
                                                      resume_queue=args.resume_queue_maintenance)
@@ -903,7 +950,9 @@ def main():
         if args.smoke_identity:
             production_smoke(args.context, args.image, args.smoke_identity, "smoke-preflight")
         if initial:
-            deploy_first(args.context, workloads)
+            progress["deployments"] = "started"
+            deploy_first(args.context, workloads, worker)
+            progress["deployments"] = "complete"
         if args.rollout_existing:
             if args.rollout_deadline is not None and time.time() + rollout_timeout + 60 > args.rollout_deadline:
                 error = VerificationError("not enough command time remains for the rollout and gateway check")
