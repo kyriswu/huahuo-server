@@ -81,3 +81,15 @@ Apifox 花火AI 主分支已更新并回读[标签树](https://app.apifox.com/pr
 - [接口集成测试](../../tests/integration/world-feed.test.ts) 使用隔离 PostgreSQL、Redis 和 Manticore，通过 Fastify 注入真实路由，测试账号使用本地会话夹具，文章和打标结果使用受控数据。覆盖昨天零点前后、相同时间分页、同篇多个子标签归并、跨主题去重、新增子标签动态命中、跨用户游标、撤回、标签停用、正文不一致、空批继续翻页和索引不可用。
 - [标签管理](../../tests/integration/system-tags.test.ts)、[角色权限](../../tests/integration/world-schema.test.ts) 和[普通关联索引](../../tests/integration/no-foreign-keys.test.ts) 分别核对防误删、权限边界和零外键。
 - App 只读基线为 `535fcb2`，首页仍展示样例。没有修改客户端、执行测试环境部署、访问真实第三方平台或使用付费模型。新接口尚无客户端联调证据。
+
+## 外部世界文章沉淀
+
+首页与领域的列表项和详情均返回当前账号的 `assetSave`。未沉淀为 `not_saved` 和空 ID。已沉淀为 `saved`，软删除后为 `deleted`，两者都返回原 `contentAssetId`。列表在匹配标签时一并读取当前账号的资产，不逐条查询。
+
+`POST /api/v1/content-assets` 沿用幂等键和 App 提交的标题、Markdown 正文。传 `sourceKind=external_world`、`assetKind=link` 和 `sourceId=articleId`（十进制字符串）。首次保存校验公开目录、撤回状态、正文就绪状态、有效领域、时间窗口和内容指纹，无需关注。无效 ID 返回 400 `NEWS_ARTICLE_INVALID`，文章不可用返回 404 `NEWS_ARTICLE_NOT_FOUND`，索引不可用返回 503 `NEWS_FEED_UNAVAILABLE`。
+
+迁移 0097 新增可空的 `content_assets.news_article_id`，按账号和文章建立部分唯一索引，保留原文 URL 供链接资产读取。省略来源 ID 或传 HTTP(S) URL 不建立文章关联，历史资产不按 URL 推断。不同文章 ID 独立沉淀。同一账号重复提交复用已有资产，不覆盖编辑。删除后新旧幂等键均返回 409 `NEWS_ASSET_DELETED`，恢复后继续复用原 ID。
+
+本地隔离运行 `node scripts/integration.mjs --external-world`，13 个测试文件共 161 项通过。真实 PostgreSQL、Redis 和 Manticore 使用受控数据。覆盖四个读取入口、跨账号、并发、删除重试和恢复，迁移从 95 升至 97，重跑无新增迁移，业务外键为零。App 只读版本 535fcb2 未找到对应调用，未进行客户端联调。Apifox 花火AI 主分支的创建资产和四个资讯条目已更新并回读。发布前需按目标实际成功记录重新核对清单和索引构建窗口。
+
+测试发布候选按已验收的 `70209897` 重新演练。独立库从 96 升到 97，仅执行 0097，重复执行为空。切换到文章沉淀兼容用例后，外部世界套件共 12 个文件、119 项通过，不再附带上一期默认资产的 42 个身份用例。类型检查、Lint 和构建通过。

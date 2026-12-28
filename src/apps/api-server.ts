@@ -188,7 +188,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    if (payload) void assetReads.invalidate(payload);
   });
  });
- const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription,listCache,assetReads);
+ const newsIndex = options.config.worldSearch ?? options.config.manticore;
+ const newsFeed = new NewsFeed(pool,newsIndex && new ManticoreWorldStore(newsIndex),options.config.appTokenSecret!);
+ const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription,listCache,assetReads,newsFeed);
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
  registerBasicPositioning(app, new BasicPositioning(pool, options.config.appTokenSecret!));
@@ -202,8 +204,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.decorate('jev',jev);
  const worldSearch=createWorldSearch(options.config,app.log,jev);
  if (worldSearch) app.decorate('worldSearch',worldSearch);
- const newsIndex = options.config.worldSearch ?? options.config.manticore;
- registerNewsFeed(app,pool,new NewsFeed(pool,newsIndex && new ManticoreWorldStore(newsIndex),options.config.appTokenSecret!),options.config.appPublicBaseUrl);
+ registerNewsFeed(app,pool,newsFeed,options.config.appPublicBaseUrl);
  const chatAttachments=new ChatAttachments(pool,resourceClaims,storageService,options.config,billing);
  const templateImages = options.templateImages ?? new AssetTemplateImages(storageService);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,backgroundReads,

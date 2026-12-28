@@ -130,6 +130,13 @@ describe('database plain-key relationship policy', () => {
     }
   });
 
+  it('uniquely indexes bound news articles including deleted assets', async () => {
+    const {rows} = await pool.query(`SELECT indexdef FROM pg_indexes WHERE schemaname='public'
+      AND tablename='content_assets' AND indexname='content_assets_news_article'`);
+    expect(rows[0].indexdef).toContain('UNIQUE INDEX');
+    expect(rows[0].indexdef).toContain('(user_id, news_article_id) WHERE (news_article_id IS NOT NULL)');
+  });
+
   it('covers every logical relation with a valid non-partial Btree leading-key index', async () => {
     const result = await pool.query<{ table_name: string; column_names: string[] }>(
       `WITH expected AS (

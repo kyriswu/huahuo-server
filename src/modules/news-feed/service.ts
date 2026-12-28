@@ -31,12 +31,27 @@ function card(head: WorldArticle, match: Match) {
     platform:head.platform, author:head.author_name, coverUrl:head.cover_url || null, sourceUrl:head.source_url,
     publishedAt:head.published_ms > 0 && Number.isFinite(date.getTime()) ? date.toISOString() : null,
     matchedTags:match.tags,
+    assetSave: {
+      status:match.asset_state === null ? 'not_saved' : match.asset_state === 'active' ? 'saved' : 'deleted',
+      contentAssetId:match.asset_id,
+    },
   };
 }
 
 export class NewsFeed {
   constructor(private readonly pool: pg.Pool, private readonly reader: WorldReader | undefined,
     private readonly secret: string) {}
+
+  // Every enabled domain is readable without following it. Recheck eligibility
+  // in the asset transaction after the remote directory read.
+  async sourceForSave(articleId:string) {
+    const id = Number(articleId);
+    const heads = await readIndex(this.reader, store => visibleHeads(store,[id],AbortSignal.timeout(4000)));
+    const head = heads.get(id);
+    if (!head || head.material_state !== 'complete' || !platforms.some(p => p === head.platform))
+      throw new DomainError(404,'NEWS_ARTICLE_NOT_FOUND');
+    return {url:head.source_url,hash:head.input_hash};
+  }
 
   async list(scope: Scope, limit: number, cursor?: string, topicId?:string) {
     const prefix = topicId===undefined ? 'news-feed:' : 'news-domain:'+topicId+':';

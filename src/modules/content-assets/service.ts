@@ -21,6 +21,8 @@ import type { LinkExtractor } from '../../lib/link-extraction/index.js';
 import { assetSources, type AssetSource, type SourceFor } from '../../contracts/asset-source.js';
 import { chatSourceId, chatSourcePrefix, type ChatSource, type MessageAssetsQuery } from './chat-source.js';
 import { verifyHuoxReply } from '../chat/agent.js';
+import type { NewsFeed } from '../news-feed/service.js';
+import { maxArticleId } from '../external-world/material.js';
 import { assetKindForCreate } from './asset-source-kind.js';
 import { readAssetActivity, type ActivityWindow } from './activity.js';
 import { assetSourceReferenceKind } from '../../contracts/asset-source-kind.js';
@@ -163,7 +165,8 @@ type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,
 
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
-  private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue, private readonly listCache?: { pages: AssetPageCache; modules: HomeModules }, private readonly readCache?: AssetReadCache){}
+  private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue, private readonly listCache?: { pages: AssetPageCache; modules: HomeModules }, private readonly readCache?: AssetReadCache,
+  private readonly newsFeed?: Pick<NewsFeed,'sourceForSave'>){}
  private async indexContentAsset(tx: pg.PoolClient, scope: Pick<Scope, 'userId' | 'traceId'>, contentAssetId: string) {
   if (this.config?.kb.contentAssetEnabled) {
    await new ContentAssetIndexService(this.pool, this.config).scheduleOwned(tx, scope, contentAssetId);
@@ -663,8 +666,39 @@ export class ContentAssetService {
   }
  }
 
+ private async saveArticle(scope:Scope,input:CreateAssetInput,key:string,articleId:string){
+  if(!/^[1-9][0-9]{0,15}$/.test(articleId)||Number(articleId)>maxArticleId)
+   throw new DomainError(400,'NEWS_ARTICLE_INVALID');
+  assetKindForCreate(input.sourceKind,input.assetKind);
+  await assertScope(this.pool,scope);
+  const lookup='SELECT * FROM content_assets WHERE user_id=$1 AND news_article_id=$2';
+  const params=[scope.userId,articleId];
+  // Replays (including deleted assets) must work even after the article ages out.
+  const existing=await this.pool.query('SELECT 1 FROM content_assets WHERE user_id=$1 AND news_article_id=$2',params);
+  const source=existing.rowCount ? undefined : await this.newsFeed?.sourceForSave(articleId);
+  return transaction(this.pool,async tx=>{
+   await assertScope(tx,scope);
+   await lock(tx,`news-asset:${scope.userId}:${articleId}`);
+   const {rows:[saved]}=await tx.query<ContentAssetRow>(lookup+' FOR SHARE',params);
+   if(saved?.state==='deleted')throw new DomainError(409,'NEWS_ASSET_DELETED');
+   return idempotent(tx,this.secret,scope.userId,'content-asset.create',key,input,async()=>{
+    if(saved)return this.contentAssetDto(tx,scope,saved.content_asset_id,saved);
+    if(!source)throw new DomainError(503,'NEWS_FEED_UNAVAILABLE');
+    const visible=await tx.query('SELECT 1 FROM news_feed_candidates WHERE article_id=$1 AND input_hash=$2 LIMIT 1',
+     [articleId,source.hash]);
+    if(!visible.rowCount)throw new DomainError(404,'NEWS_ARTICLE_NOT_FOUND');
+    const asset=await this.createAssetInTransaction(tx,scope,{...input,sourceId:source.url});
+    await tx.query('UPDATE content_assets SET news_article_id=$1 WHERE user_id=$2 AND content_asset_id=$3',
+     [articleId,scope.userId,asset.contentAssetId]);
+    return asset;
+   },86400,this.receiptCodec(tx,scope.userId));
+  });
+ }
+
  async createContentAsset(scope:Scope,input:CreateAssetInput,key:string){
   if(input.sourceKind===RECORDER_SOURCE_KIND)throw new DomainError(400,'CONTENT_ASSET_SOURCE_RESERVED');
+  if(input.sourceKind===assetSources.externalWorld && input.sourceId!==undefined && !input.chatSource
+    && !/^https?:\/\//i.test(input.sourceId))return this.saveArticle(scope,input,key,input.sourceId);
   const chatReply = input.sourceKind===assetSources.chat && (input.assetKind??'creative')==='creative';
   if (chatReply && input.sourceId?.startsWith(chatSourcePrefix)) throw new DomainError(400,'CHAT_SOURCE_INVALID');
   if (input.chatSource) {

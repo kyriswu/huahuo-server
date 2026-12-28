@@ -25,6 +25,10 @@ export const tags = Type.Object({items:Type.Array(Type.Object({...named,children
 export const follow = Type.Object({tagId:Id,followed:Type.Boolean()});
 
 const card = {
+  assetSave:Type.Object({
+    status:Type.Union([Type.Literal('not_saved'),Type.Literal('saved'),Type.Literal('deleted')]),
+    contentAssetId:Nullable(Id),
+  }),
   articleId, title:Type.String(), description:Type.String(), author:Type.String(),
   platform:Type.String(), coverUrl:Nullable(Type.String()), sourceUrl:Type.String(),
   publishedAt:Nullable(Type.String()),
