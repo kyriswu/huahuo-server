@@ -91,21 +91,30 @@ class AudioTests(unittest.TestCase):
         self.assertIsNone(silent["snrDb"])
         self.assertIsNone(silent["speechRmsDbfs"])
 
-    def test_app_sample_duration_rejected_before_embedding_keeps_internal_limit(self):
+    def test_app_sample_duration_rejected_before_embedding(self):
+        engine = object.__new__(Engine)
+        with (patch.object(engine, "_infer") as infer,
+              self.assertLogs("uvicorn.error", level="INFO") as logs):
+            with self.assertRaisesRegex(AudioError, "^invalid_duration$"):
+                engine.extract(wav(np.zeros(9 * SAMPLE_RATE)), True, app_sample=True)
+            self.assertEqual(json.loads(logs.records[0].getMessage())["durationMs"], 9000)
+            with self.assertRaisesRegex(AudioError, "^invalid_duration$"):
+                engine.extract(wav(np.zeros(60 * SAMPLE_RATE + 1)), True, app_sample=True)
+            infer.assert_not_called()
+
+    def test_only_app_enrollment_accepts_sixty_seconds(self):
         engine = object.__new__(Engine)
         engine.dimension = 2
-        for duration in (9, 16):
-            speech = np.full(duration * SAMPLE_RATE, 3000, dtype="<i2")
-            with (self.subTest(duration=duration),
-                  patch("engine.split_speech_frames", return_value=(speech, np.empty(0, dtype="<i2"))),
-                  patch.object(engine, "_infer", return_value=np.array([1.0, 0.0], dtype=np.float32)) as infer,
-                  self.assertLogs("uvicorn.error", level="INFO") as logs):
-                with self.assertRaisesRegex(AudioError, "^invalid_duration$"):
-                    engine.extract(wav(speech), True, app_sample=True)
-                infer.assert_not_called()
-                self.assertEqual(json.loads(logs.records[0].getMessage())["durationMs"], duration * 1000)
-                if duration == 16:
-                    self.assertEqual(engine.extract(wav(speech), True).vector, [1.0, 0.0])
+        audio = wav(np.full(60 * SAMPLE_RATE, 3000, dtype="<i2"))
+        with (patch("engine.split_speech_frames", side_effect=lambda pcm: (pcm, np.empty(0, dtype=pcm.dtype))),
+              patch.object(engine, "_infer", return_value=np.array([1.0, 0.0], dtype=np.float32))):
+            result = engine.extract(audio, True, app_sample=True)
+            self.assertEqual(result.duration_ms, 60_000)
+            self.assertEqual(result.speech_ms, 60_000)
+        with self.assertRaisesRegex(AudioError, "^audio_too_long$"):
+            engine.extract(audio, True)
+        with self.assertRaisesRegex(AudioError, "^audio_too_long$"):
+            engine.extract(audio, False)
 
     def test_recognition_does_not_record_enrollment_quality(self):
         engine = object.__new__(Engine)

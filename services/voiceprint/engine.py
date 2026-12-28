@@ -16,10 +16,10 @@ from model_lock import MODEL_SHA256, verify_model
 
 SAMPLE_RATE = 16_000
 MAX_SAMPLES = 30 * SAMPLE_RATE
+APP_MAX_ENROLLMENT_SAMPLES = 60 * SAMPLE_RATE
 VAD_FRAME = SAMPLE_RATE * 20 // 1000
 MIN_WINDOW = SAMPLE_RATE * 5 // 2
 MIN_NOISE_SAMPLES = SAMPLE_RATE // 2
-APP_MAX_ENROLLMENT_MS = 15_000
 # Conservative veto for clearly dissimilar windows, independent of the identity threshold.
 MIN_WINDOW_COSINE = 0.20
 MODEL_ID = f"campplus-zh-cn:{MODEL_SHA256}:webrtc20-pool-v1"
@@ -44,7 +44,8 @@ class DecodeTimeout(Exception):
     """The decoder exceeded its wall-clock budget."""
 
 
-def decode(audio: bytes) -> np.ndarray:
+def decode(audio: bytes, *, app_sample: bool = False) -> np.ndarray:
+    max_samples = APP_MAX_ENROLLMENT_SAMPLES if app_sample else MAX_SAMPLES
     # The cache makes M4A files with trailing metadata seekable. No input protocol
     # can open a network URL or a caller-supplied filesystem path.
     # Keep one extra sample to reject long inputs instead of silently truncating.
@@ -53,7 +54,7 @@ def decode(audio: bytes) -> np.ndarray:
         "-max_alloc", "33554432", "-threads", "1", "-filter_threads", "1",
         "-protocol_whitelist", "cache,pipe", "-format_whitelist", "wav,mov,mp3,aac,ogg,flac",
         "-read_ahead_limit", "-1", "-i", "cache:pipe:0", "-map", "0:a:0", "-vn", "-sn", "-dn",
-        "-af", f"aformat=sample_rates={SAMPLE_RATE}:channel_layouts=mono,atrim=end_sample={MAX_SAMPLES + 1}",
+        "-af", f"aformat=sample_rates={SAMPLE_RATE}:channel_layouts=mono,atrim=end_sample={max_samples + 1}",
         "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
     ]
     try:
@@ -64,8 +65,8 @@ def decode(audio: bytes) -> np.ndarray:
     if result.returncode or not result.stdout:
         raise AudioError("invalid_audio")
     pcm = np.frombuffer(result.stdout, dtype="<i2")
-    if len(pcm) > MAX_SAMPLES:
-        raise AudioError("audio_too_long")
+    if len(pcm) > max_samples:
+        raise AudioError("invalid_duration" if app_sample else "audio_too_long")
     return pcm
 
 
@@ -146,7 +147,7 @@ class Engine:
 
     def extract(self, audio: bytes, enrollment: bool = False, *, app_sample: bool = False,
                 trace_id: str | None = None) -> Embedding:
-        pcm = decode(audio)
+        pcm = decode(audio, app_sample=enrollment and app_sample)
         duration_ms = len(pcm) * 1000 // SAMPLE_RATE
         speech, non_speech = split_speech_frames(pcm)
         if enrollment:
@@ -157,8 +158,6 @@ class Engine:
                 pass
         if enrollment and duration_ms < 10_000:
             raise AudioError("invalid_duration" if app_sample else "insufficient_audio")
-        if enrollment and app_sample and duration_ms > APP_MAX_ENROLLMENT_MS:
-            raise AudioError("invalid_duration")
         speech_ms = len(speech) * 1000 // SAMPLE_RATE
         if speech_ms < (5_000 if enrollment else 3_000):
             raise AudioError("insufficient_audio")
