@@ -24,6 +24,8 @@ jobs:
       github.event.workflow_run.head_repository.full_name == 'kyriswu/huahuo-server'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      candidate: ${{ steps.summary.outputs.candidate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +36,61 @@ jobs:
           node-version: '26.11.0'
           package-manager-cache: false
       - name: Verify exact main CI and prepare release summary
+        id: summary
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/main-release-readiness.mjs
+
+  production:
+    name: 部署到正式 K8S 集群
+    needs: prepare
+    if: needs.prepare.outputs.candidate == github.sha && vars.PRODUCTION_ACK_AUTO_RELEASE == 'true'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PRODUCTION_ACK_INSTANCE_ID: ${{ vars.PRODUCTION_ACK_INSTANCE_ID }}
+      PRODUCTION_ACK_COMMAND_ID: ${{ vars.PRODUCTION_ACK_COMMAND_ID }}
+      PRODUCTION_ACK_ROLE_ARN: ${{ vars.PRODUCTION_ACK_ROLE_ARN }}
+      PRODUCTION_RELEASE_SHA: ${{ needs.prepare.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.11.0'
+          package-manager-cache: false
+      - name: Install locked caller dependencies
+        run: |
+          npm install --global pnpm@10.15.1
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: 核对正式环境身份和主线提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/production-source.mjs
+      - name: Obtain temporary production credentials
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6
+        with:
+          oidc-provider-arn: acs:ram::1472289886746775:oidc-provider/github-actions
+          role-to-assume: ${{ env.PRODUCTION_ACK_ROLE_ARN }}
+          audience: sts.aliyuncs.com
+          role-session-expiration: 5400
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: 执行部署并核对正式 K8S 集群回执
+        id: deploy
+        run: node deploy/k8s/invoke-ack-release.mjs
+      - name: ${{ format('集群回执 · server · {0} · {1}', needs.prepare.outputs.candidate, steps.deploy.outputs.image_digest) }}
+        run: echo '已核对正式集群提交和镜像。'
+      - name: 核对正式公网入口
+        run: |
+          for role in api h5 web; do
+            bash deploy/k8s/check-test-public.sh "$role" production
+          done
+      - name: ${{ format('发布成功 · {0}', needs.prepare.outputs.candidate) }}
+        run: echo '正式环境发布成功。'

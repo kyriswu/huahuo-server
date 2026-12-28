@@ -4,7 +4,7 @@
 
 `test` 用于验证，测试清单以目标最近实际成功版本为基准。任务先合入所属版本。主线业务 PR 从已验收的原版本或热修分支发起，由 owner 点击合并。主线候选和测试执行清单分开复核。正式生产尚未接入，成功基准仍未初始化。保留各目标数据库与已应用迁移。
 
-团队操作步骤见[团队发布](team-releases.md)。GitHub main/test 分支规则、两个 environment 限制和 production owner 审批已保存并回读。main owner 的 PR-only 例外仅针对新增 update 限制，原 PR、strict CI、禁止删除/强推规则继续生效；没有用真实协作者账号做反向实测。首轮手动发布已真实完成，PR #6/#7 已合并并通过 CI，宿主修复已安装核验，本次 test 更新已完成五阶段发布验收，具体状态见[手动发布验收](../acceptance/manual-release.md)。已有 production environment 配置不代表正式生产已接入。
+团队操作步骤见[团队发布](team-releases.md)和[正式 Server 发布](production-server-release.md)。GitHub main/test 分支规则、两个 environment 限制和 production owner 审批已保存并回读。main owner 的 PR-only 例外仅针对新增 update 限制，原 PR、strict CI、禁止删除/强推规则继续生效；没有用真实协作者账号做反向实测。首轮手动发布已真实完成，PR #6/#7 已合并并通过 CI，宿主修复已安装核验，本次 test 更新已完成五阶段发布验收，具体状态见[手动发布验收](../acceptance/manual-release.md)。已有 production environment 配置不代表正式生产已接入。
 
 ## 准备阶段需要判断什么
 

@@ -90,15 +90,23 @@ class VerificationError extends Error {}
 const fail = code => { throw new VerificationError(code); };
 
 function readConfig(env) {
-  const instanceId = env.TEST_ACK_BUILDER_INSTANCE_ID;
-  const commandId = env.TEST_ACK_RELEASE_COMMAND_ID;
-  const sha = env.TEST_RELEASE_SHA;
+  const production = env.PRODUCTION_RELEASE_SHA !== undefined;
+  const instanceId = production ? env.PRODUCTION_ACK_INSTANCE_ID : env.TEST_ACK_BUILDER_INSTANCE_ID;
+  const commandId = production ? env.PRODUCTION_ACK_COMMAND_ID : env.TEST_ACK_RELEASE_COMMAND_ID;
+  const sha = production ? env.PRODUCTION_RELEASE_SHA : env.TEST_RELEASE_SHA;
   let control;
   if (env.GITHUB_ACTIONS === 'true') {
     if (!SHA.test(env.GITHUB_SHA ?? '') || !/^[1-9][0-9]{0,15}$/.test(env.GITHUB_RUN_ID ?? '')) fail('TEST_ACK_TARGET_INVALID');
     control = { sha: env.GITHUB_SHA, run: env.GITHUB_RUN_ID };
   }
-  if (instanceId !== 'i-2zeaydxol26pp3dxg1ak' || !/^c-[A-Za-z0-9]{5,80}$/.test(commandId ?? '')) fail('TEST_ACK_TARGET_INVALID');
+  if (production && (!control || sha !== control.sha || env.GITHUB_RUN_ATTEMPT !== '1'
+    || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_EVENT_NAME !== 'workflow_run'
+    || env.GITHUB_WORKFLOW_REF !== 'kyriswu/huahuo-server/.github/workflows/main-release-readiness.yml@refs/heads/main'
+    || !/^i-[a-z0-9]{8,64}$/.test(instanceId ?? '') || instanceId === 'i-2zeaydxol26pp3dxg1ak'
+    || commandId === 'c-bj074uq1agoe4g0' || env.TEST_RELEASE_SHA || env.TEST_RELEASE_OPERATION || env.TEST_MAINTENANCE_RUN)) {
+    fail('PRODUCTION_TARGET_NOT_VERIFIED');
+  }
+  if ((!production && instanceId !== 'i-2zeaydxol26pp3dxg1ak') || !/^c-[A-Za-z0-9]{5,80}$/.test(commandId ?? '')) fail('TEST_ACK_TARGET_INVALID');
   if (!SHA.test(sha ?? '')) fail('TEST_ACK_SHA_INVALID');
   const approval = env.TEST_MAINTENANCE_RUN;
   if (approval && (env.TEST_RELEASE_LANE !== 'server' || !/^[1-9][0-9]{0,15}$/.test(approval))) fail('TEST_ACK_MAINTENANCE_INVALID');
@@ -115,7 +123,7 @@ function readConfig(env) {
   if (!/^STS\.[A-Za-z0-9._-]{1,240}$/.test(accessKeyId ?? '') || !/^[\x21-\x7e]+$/.test(accessKeySecret ?? '')
     || !/^[\x21-\x7e]+$/.test(securityToken ?? '')) fail('TEST_ACK_STS_REQUIRED');
   if (approval && control && approval !== control.run) fail('TEST_ACK_MAINTENANCE_INVALID');
-  return { instanceId, commandId, sha, approval, control, maintenanceTarget: maintenanceTarget ? Number(maintenanceTarget) : undefined,
+  return { instanceId, commandId, sha, approval, control, production, maintenanceTarget: maintenanceTarget ? Number(maintenanceTarget) : undefined,
     accessKeyId, accessKeySecret, securityToken };
 }
 
@@ -334,7 +342,10 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
       }
       if (remaining() <= 0) break;
       if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) {
-        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE, config.maintenanceTarget, config.control);
+        const receipt = readSuccess(item, config.sha, config.production ? 'server' : env.TEST_RELEASE_LANE,
+          config.maintenanceTarget, config.control);
+        if (config.production && !receipt.deployment) fail('PRODUCTION_RECEIPT_INCOMPLETE');
+        return receipt;
       }
       await wait(Math.min(POLL_INTERVAL_MS, remaining()));
     }
@@ -352,7 +363,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
     if (previousQueueCode) console.log('Previous queue migration:', previousQueueCode);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `## 测试 K8S 集群回执已核验\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
+      `## ${process.env.PRODUCTION_RELEASE_SHA ? "正式" : "测试"} K8S 集群回执已核验\n\n- SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
       + formatReleaseProgress(progress)
       + (deployment?.timings ? [
         '- 构建与推送 ' + deployment.timings.build + ' 秒',
@@ -372,7 +383,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } catch (error) {
     const known = error instanceof VerificationError ? error : {};
     const code = known.message ?? 'TEST_ACK_VERIFICATION_FAILED';
-    const title = releaseFailureTitle(error);
+    const title = process.env.PRODUCTION_RELEASE_SHA ? '正式集群发布失败，请核对阶段和回执' : releaseFailureTitle(error);
     const { stage, check, reason, job } = known.diagnostic ?? {};
     const details = [stage, check, reason, job, known.invokeId].filter(Boolean);
     console.error(`::error::${[code, title, ...details].join(' / ')}`);

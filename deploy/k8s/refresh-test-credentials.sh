@@ -20,9 +20,23 @@ cluster=$2
 destination=$3
 context=${4:-huahuo-server-test}
 endpoint=https://nlb-l54zc5eubobvslm0cu.cn-beijing.nlb.aliyuncsslb.com:6443
-[[ "$region" == cn-beijing && "$cluster" == c9a2fc630daa742ee85b5d0e2e7bbbaac ]] || exit 1
+expected_instance=i-2zeaydxol26pp3dxg1ak
+service_account=huahuo-server-test-release
+[[ "$region" == cn-beijing ]] || exit 1
+case "${HUAHUO_RELEASE_ENVIRONMENT:-test}" in
+  test) [[ "$cluster" == c9a2fc630daa742ee85b5d0e2e7bbbaac ]] || exit 1 ;;
+  production)
+    [[ "$cluster" =~ ^c[a-f0-9]{32}$ && "$cluster" != c9a2fc630daa742ee85b5d0e2e7bbbaac ]] || exit 1
+    expected_instance=${HUAHUO_PRODUCTION_INSTANCE_ID:?}
+    [[ "$expected_instance" =~ ^i-[a-z0-9]{8,64}$ && "$expected_instance" != i-2zeaydxol26pp3dxg1ak ]] || exit 1
+    [[ "${HUAHUO_PRODUCTION_ACK_ENDPOINT:?}" =~ ^https://[a-zA-Z0-9.-]+:6443$ && "$HUAHUO_PRODUCTION_ACK_ENDPOINT" != "$endpoint" ]] || exit 1
+    endpoint=$HUAHUO_PRODUCTION_ACK_ENDPOINT
+    service_account=huahuo-server-production-release
+    ;;
+  *) exit 1 ;;
+esac
 [[ "$context" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] || exit 1
-[[ "$destination" == /*/test-kubeconfig && "$destination" != *'/../'* && "$destination" != *'/./'* ]] || exit 1
+[[ "$destination" == /*/${HUAHUO_RELEASE_ENVIRONMENT:-test}-kubeconfig && "$destination" != *'/../'* && "$destination" != *'/./'* ]] || exit 1
 directory=${destination%/*}
 [[ -d "$directory" && ! -L "$directory" && -O "$directory" && ! -L "$destination" ]] || exit 1
 if [[ -e "$destination" ]]; then [[ -f "$destination" && -O "$destination" ]] || exit 1; fi
@@ -45,7 +59,7 @@ metadata_get() {
 }
 instance=$(metadata_get instance-id)
 failure=TEST_ACK_CREDENTIAL_TARGET_MISMATCH
-[[ "$instance" == i-2zeaydxol26pp3dxg1ak ]] || exit 1
+[[ "$instance" == "$expected_instance" ]] || exit 1
 failure=TEST_ACK_CREDENTIAL_METADATA_FAILED
 role=$(metadata_get ram/security-credentials/)
 [[ "$role" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$ && "$role" != . && "$role" != .. ]] || exit 1
@@ -95,26 +109,26 @@ failure=TEST_ACK_CREDENTIAL_TOKEN_ISSUE_FAILED
 printf '%s\n' '{"apiVersion":"authentication.k8s.io/v1","kind":"TokenRequest","spec":{"expirationSeconds":7200}}' |
   KUBECTL_KUBERC=false timeout --kill-after=5s 25s kubectl --kubeconfig "$stage/issuer.json" \
     --request-timeout=20s create \
-    --raw=/api/v1/namespaces/ns-applications/serviceaccounts/huahuo-server-test-release/token -f - \
+    --raw=/api/v1/namespaces/ns-applications/serviceaccounts/"$service_account"/token -f - \
     >"$stage/token.json" 2>/dev/null
 failure=TEST_ACK_CREDENTIAL_TOKEN_INVALID
 jq -e '(.status.token | type == "string" and length <= 16384 and
   test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$")) and
   (.status.expirationTimestamp | fromdateiso8601) > (now + 5400) and
   (.status.expirationTimestamp | fromdateiso8601) <= (now + 7500)' "$stage/token.json" >/dev/null 2>&1
-jq --arg context "$context" --slurpfile token "$stage/token.json" '{apiVersion:"v1",kind:"Config",
+jq --arg context "$context" --arg sa "$service_account" --slurpfile token "$stage/token.json" '{apiVersion:"v1",kind:"Config",
   clusters:[{name:"ack-test",cluster:{server:.clusters[0].cluster.server,
     "certificate-authority-data":.clusters[0].cluster["certificate-authority-data"]}}],
-  contexts:[{name:$context,context:{cluster:"ack-test",user:"huahuo-server-test-release",namespace:"ns-applications"}}],
+  contexts:[{name:$context,context:{cluster:"ack-test",user:$sa,namespace:"ns-applications"}}],
   "current-context":$context,
-  users:[{name:"huahuo-server-test-release",user:{token:$token[0].status.token}}]}' \
+  users:[{name:$sa,user:{token:$token[0].status.token}}]}' \
   "$stage/issuer.json" >"$stage/candidate"
 
 failure=TEST_ACK_CREDENTIAL_VERIFY_FAILED
 kube=(timeout --kill-after=5s 20s kubectl --kubeconfig "$stage/candidate" --context="$context"
   --namespace=ns-applications --request-timeout=15s)
 KUBECTL_KUBERC=false "${kube[@]}" auth whoami -o json >"$stage/identity.json" 2>/dev/null
-jq -e '.status.userInfo.username == "system:serviceaccount:ns-applications:huahuo-server-test-release"' \
+jq -e --arg sa "$service_account" '.status.userInfo.username == ("system:serviceaccount:ns-applications:" + $sa)' \
   "$stage/identity.json" >/dev/null 2>&1
 [[ $(KUBECTL_KUBERC=false "${kube[@]}" auth can-i get deployment/huahuo-api 2>/dev/null) == yes ]] || exit 1
 

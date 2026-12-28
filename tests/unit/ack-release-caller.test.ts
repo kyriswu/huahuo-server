@@ -231,3 +231,30 @@ describe('ACK deployment result', () => {
     await expect(releaseAckImage(voiceprint,cloudResponse('deployed',{reason:'model'}))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
   });
 });
+
+it('binds a production receipt to the exact host, command and main run without contacting ECS', async () => {
+  const production = {
+    GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '17', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: sha,
+    GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_run',
+    GITHUB_WORKFLOW_REF: 'kyriswu/huahuo-server/.github/workflows/main-release-readiness.yml@refs/heads/main',
+    PRODUCTION_RELEASE_SHA: sha, PRODUCTION_ACK_INSTANCE_ID: 'i-productionfixture',
+    PRODUCTION_ACK_COMMAND_ID: 'c-productionfixture',
+    ALIBABA_CLOUD_ACCESS_KEY_ID: 'STS.fixture', ALIBABA_CLOUD_ACCESS_KEY_SECRET: 'fixture', ALIBABA_CLOUD_SECURITY_TOKEN: 'fixture',
+  };
+  const call = async (action: string, body: Record<string, unknown>) => {
+    if (action === 'InvokeCommand') {
+      expect(body).toMatchObject({ CommandId: production.PRODUCTION_ACK_COMMAND_ID,
+        'InstanceId.1': production.PRODUCTION_ACK_INSTANCE_ID, Parameters: JSON.stringify({ sha: sha + '.17' }) });
+      return { InvokeId: invokeId };
+    }
+    const output = { version: 1, sha, digest, status: 'deployed', controlSha: sha, runId: '17',
+      deployment: { startedAt: 1700000000, finishedAt: 1700000012, services: ['web'] } };
+    return { Invocation: { InvocationResults: { InvocationResult: [{
+      InstanceId: production.PRODUCTION_ACK_INSTANCE_ID, CommandId: production.PRODUCTION_ACK_COMMAND_ID,
+      InvokeId: invokeId, InvocationStatus: 'Success', ExitCode: 0, Output: JSON.stringify(output),
+    }] } } };
+  };
+  await expect(releaseAckImage(production, { call })).resolves.toMatchObject({ sha, digest, deployment: { services: ['web'] } });
+  await expect(releaseAckImage({ ...production, PRODUCTION_ACK_INSTANCE_ID: instanceId }, { call }))
+    .rejects.toThrow('PRODUCTION_TARGET_NOT_VERIFIED');
+});
