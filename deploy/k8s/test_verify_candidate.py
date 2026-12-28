@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,6 +17,27 @@ ROLES = ("worker", "scheduler", "api", "admin")
 
 
 class VerifierJobDiagnosticsTest(unittest.TestCase):
+    def test_workload_manifests_pin_the_release_architecture(self):
+        manifests = Path(__file__).with_name("manifests")
+        for role in ROLES:
+            with self.subTest(role=role):
+                manifest = (manifests / f"{role}.yaml").read_text(encoding="utf-8")
+                self.assertRegex(manifest, r"(?m)^ {6}nodeSelector:\n {8}kubernetes\.io/arch: arm64$")
+
+    def test_reports_the_worker_outline_collection_check(self):
+        source = {"status": "passed", "stage": "config", "role": "worker",
+                  "automaticReleaseReady": True, "result": {"checkCount": 1, "assetOutlines": "accessible"}}
+        self.assertEqual(release.verify_result(source, True, "worker", "config"),
+                         "declared_checks=1, asset_outlines=accessible")
+
+    def test_preserves_worker_outline_collection_failure_reason(self):
+        for reason in ("ASSET_OUTLINES_MISSING", "ASSET_OUTLINES_UNAVAILABLE"):
+            with self.subTest(reason=reason):
+                source = {"status": "failed", "code": "RELEASE_" + reason}
+                with self.assertRaises(release.VerificationError) as failure:
+                    release.verify_result(source, False, "worker", "config")
+                self.assertEqual(failure.exception.reason, reason)
+
     def test_reports_cpu_shortage_even_after_the_deadline_removes_the_pod(self):
         job = "job/huahuo-verify-worker-config-test"
         conditions = [{ "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
@@ -139,9 +161,99 @@ class FakeCluster:
 
 
 class ExistingRolloutTest(unittest.TestCase):
+    def test_resumes_the_paused_queue_cutover_against_the_ledger(self):
+        cluster = FakeCluster()
+        versions = [52]
+        for deployment in cluster.live.values():
+            deployment["spec"]["replicas"] = 0
+        workloads = {role: {"spec": {"replicas": 1}} for role in release.RELEASE_ORDER}
+        workloads["migrate"] = {}
+        pods = {role: {} for role in release.ROLES}
+        pods["worker"] = {"containers": [{}]}
+        for current, pending in ((51, versions), (52, [])):
+            with self.subTest(current=current):
+                history = {"current": current, "target": 52, "pending": pending, "drainTimeoutMs": 600000}
+                progress = {}
+                with (patch.object(release, "patch_maintenance"), patch.object(release, "recheck_deployments"),
+                      patch.object(release, "pause_roles") as pause, patch.object(release, "start_roles") as start,
+                      patch.object(release, "check", return_value=history) as check,
+                      patch.object(release, "migrate_existing_database") as migrate):
+                    release.release_maintenance("test", cluster.live, workloads, pods, None, history, NEW,
+                        release.time.time() + 4000, progress, versions, resume_queue=True)
+                pause.assert_called_once()
+                start.assert_called_once()
+                self.assertEqual(migrate.call_count, int(bool(pending)))
+                self.assertEqual([item.args[2] for item in check.call_args_list].count("db-verify"), len(release.ROLES))
+                self.assertTrue(all(deployment["spec"]["replicas"] == 1 for deployment in start.call_args.args[2].values()))
+                self.assertTrue(all(deployment["spec"]["replicas"] == 0 for deployment in cluster.live.values()))
+                self.assertEqual(progress["deployments"], "complete")
+
+    def test_reports_a_scoped_redis_reset_error_without_logging_the_redis_connection(self):
+        workload = {"spec": {"template": {"spec": {"containers": [{"command": ["node"], "envFrom": []}]}}}}
+        result = {"service": "migrate", "code": "TEST_QUEUE_RESET_FAILED", "failedVersion": 52, "applied": []}
+        progress = {}
+        with (patch.object(release, "target_command", return_value=["guard"]),
+              patch.object(release, "submit_job", return_value="job/huahuo-migrate-fixture"),
+              patch.object(release, "wait_for_job", return_value=False),
+              patch.object(release, "kubectl", return_value=json.dumps(result))):
+            with self.assertRaises(release.VerificationError) as error:
+                release.migrate_existing_database("test", workload, {},
+                    {"target": 52, "pending": [52]}, progress, maintenance=True)
+        self.assertEqual(error.exception.diagnostic["reason"], "TEST_QUEUE_RESET_FAILED")
+        self.assertEqual(progress, {"database": "started", "failedVersion": 52})
+
+    def test_queue_reset_does_not_restart_old_roles_after_a_pg_rollback(self):
+        cluster = FakeCluster()
+        versions = [52]
+        history = {"current": 51, "target": 52, "pending": versions, "drainTimeoutMs": 600000}
+        progress = {"database": "not-started", "deployments": "not-started"}
+
+        def stop_at_migration(*_args, **_options):
+            progress["database"] = "not-written"
+            raise release.VerificationError("Redis cleanup may have committed")
+
+        with (patch.object(release, "patch_maintenance"), patch.object(release, "recheck_deployments"),
+              patch.object(release, "pause_roles") as pause, patch.object(release, "start_roles") as start,
+              patch.object(release, "check", return_value=history) as check,
+              patch.object(release, "migrate_existing_database", side_effect=stop_at_migration)):
+            with self.assertRaises(release.VerificationError):
+                release.release_maintenance("test", cluster.live, {"migrate": {}},
+                    {"migrate": {}, "worker": {"containers": [{}]}}, None,
+                    history, NEW, release.time.time() + 4000, progress, versions)
+            pause.assert_called_once()
+            start.assert_not_called()
+            self.assertEqual(check.call_args.args[2], "db-preflight")
+            self.assertEqual(progress["deployments"], "paused")
+
+    def test_only_exact_queue_maintenance_gives_the_migration_job_redis(self):
+        migrate_env = {"secretRef": {"name": "huahuo-migrate"}}
+        workload = {"spec": {"template": {"spec": {"containers": [
+            {"command": ["node", "dist/entrypoints/migrate.js"], "envFrom": [migrate_env]}]}}}}
+        prefix = {"name": "REDIS_KEY_PREFIX", "value": "configured-queue-prefix"}
+        worker = {"env": [prefix, {"name": "OTHER_WORKER_SETTING", "value": "fixture"}],
+                  "envFrom": [{"secretRef": {"name": "huahuo-worker-env"}}]}
+        for pending, maintenance in (([52], True), ([52], False), ([46, 47], True)):
+            with self.subTest(pending=pending, maintenance=maintenance):
+                result = {"service": "migrate", "status": "complete", "current": pending[-1], "applied": pending}
+                with (patch.object(release, "target_command", return_value=["guard"]),
+                      patch.object(release, "submit_job", return_value="job/fixture") as submit,
+                      patch.object(release, "wait_for_job", return_value=True),
+                      patch.object(release, "kubectl", return_value=json.dumps(result))):
+                    release.migrate_existing_database("test", workload, {},
+                        {"target": pending[-1], "pending": pending}, {}, maintenance=maintenance, queue_worker=worker)
+                container = submit.call_args.args[1]["spec"]["template"]["spec"]["containers"][0]
+                shared = [{"configMapRef": {"name": "huahuo-config"}}, {"secretRef": {"name": "huahuo-redis"}}]
+                self.assertEqual(container["envFrom"], [*shared, migrate_env] if pending == [52] and maintenance else [migrate_env])
+                if pending == [52] and maintenance:
+                    self.assertEqual(container["env"], [prefix, {"name": "REDIS_QUEUE_URL", "valueFrom": {"secretKeyRef": {
+                        "name": "huahuo-worker-env", "key": "REDIS_QUEUE_URL", "optional": True}}}])
+                else:
+                    self.assertNotIn("env", container)
+
     def test_maintenance_only_restores_old_roles_after_verifying_the_unchanged_baseline(self):
         cluster = FakeCluster()
-        history = {"current": 27, "target": 30, "pending": [28, 29, 30], "drainTimeoutMs": 600000}
+        versions = [46, 47]
+        history = {"current": 45, "target": 47, "pending": versions, "drainTimeoutMs": 600000}
         for database, expected in (("not-written", "restored"), ("partial", "paused"), ("started", "paused")):
             with self.subTest(database=database):
                 progress = {"database": "not-started", "deployments": "not-started"}
@@ -149,7 +261,7 @@ class ExistingRolloutTest(unittest.TestCase):
                     self.assertEqual(progress["deployments"], "paused")
                     progress["database"] = database
                     if database == "partial":
-                        progress["lastApplied"] = 28
+                        progress["lastApplied"] = versions[0]
                     raise release.VerificationError("simulated migration stop")
                 with (patch.object(release, "patch_maintenance") as patch_deployment,
                       patch.object(release, "recheck_deployments"),
@@ -158,8 +270,8 @@ class ExistingRolloutTest(unittest.TestCase):
                       patch.object(release, "check", return_value=history) as check,
                       patch.object(release, "migrate_existing_database", side_effect=stop_at_migration)):
                     with self.assertRaises(release.VerificationError):
-                        release.release_membership_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
-                            history, NEW, release.time.time() + 4000, progress)
+                        release.release_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
+                            history, NEW, release.time.time() + 4000, progress, versions)
                     self.assertEqual(patch_deployment.call_count, 8)
                     pause.assert_called_once()
                     if database == "not-written":
@@ -171,11 +283,15 @@ class ExistingRolloutTest(unittest.TestCase):
                     self.assertEqual(progress["deployments"], expected)
 
     def run_rollout(self, cluster, *, services=None, block_gate=False, concurrent_change=False,
-                    automatic=False, migration_fails=False, remaining=450):
+                    automatic=False, migration_fails=False, remaining=450, check_external=False, external_fails=False, report=None):
         arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--rollout-existing",
                      "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test", "--rollout-timeout", "30"]
         if services is not None:
             arguments += ["--services", *services]
+        if report is not None:
+            arguments += ["--failure-report", str(report)]
+        if check_external:
+            arguments += ["--check-external"]
         if automatic:
             arguments += ["--automatic-migrations", "[28,29,30]", "--rollout-deadline",
                           str(int(release.time.time()) + remaining)]
@@ -183,6 +299,8 @@ class ExistingRolloutTest(unittest.TestCase):
         def check(context, role, stage, pod, *args, **kwargs):
             cluster.events.append(f"gate:{role}/{stage}")
             self.assertEqual(pod["containers"][0]["image"], NEW)
+            if external_fails and stage == "external":
+                raise release.VerificationError("external dependency unavailable")
             if block_gate and stage == "db-preflight":
                 raise release.VerificationError("database has pending migrations")
             if concurrent_change and (role, stage) == ("admin", "runtime"):
@@ -281,6 +399,30 @@ class ExistingRolloutTest(unittest.TestCase):
 
         self.assertEqual(cluster.live, before)
         self.assertFalse(any(event.startswith(("dry:", "patch:")) for event in cluster.events))
+
+    def test_external_checks_run_before_worker_only_rollout(self):
+        for external_fails in (False, True):
+            with self.subTest(external_fails=external_fails):
+                cluster = FakeCluster()
+                before = copy.deepcopy(cluster.live)
+                result = self.run_rollout(cluster, services=("worker",), check_external=True,
+                                          external_fails=external_fails)
+                self.assertIn("gate:api/external", cluster.events)
+                self.assertEqual(cluster.live["api"], before["api"])
+                if external_fails:
+                    self.assertEqual(result, 1)
+                    self.assertEqual(cluster.live, before)
+                else:
+                    self.assertEqual(result, 0)
+                    self.assertLess(cluster.events.index("gate:api/external"), cluster.events.index("patch:worker"))
+
+    def test_completed_rollout_reports_the_actual_verification_phases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "report.json"
+            self.assertEqual(self.run_rollout(FakeCluster(), services=("admin",), report=report), 0)
+            timings = json.loads(report.read_text())["timings"]
+            self.assertEqual(set(timings), {"preflight", "migration", "verification", "rollout"})
+            self.assertTrue(all(type(value) is int and value >= 0 for value in timings.values()))
 
     def test_admin_only_release_preserves_every_unselected_deployment(self):
         cluster = FakeCluster()

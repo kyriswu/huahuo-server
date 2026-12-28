@@ -1,0 +1,35 @@
+name: 发送飞书通知
+
+on:
+  workflow_run:
+    workflows:
+      - 检查并测试服务端代码
+      - 验证部署后的 API
+      - 发布到测试环境
+    types: [in_progress, completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  id-token: write
+
+jobs:
+  notify:
+    name: ${{ github.event.action == 'in_progress' && '同步本次运行进度' || '发送本次运行结果' }}
+    if: >-
+      github.repository == 'kyriswu/huahuo-server' && github.ref == 'refs/heads/main' &&
+      (github.event.action == 'completed' ||
+       (vars.FEISHU_LIVE_PROGRESS == 'true' &&
+        (github.event.workflow_run.workflow_id == 418996786 || github.event.workflow_run.workflow_id == 419017189)))
+    environment:
+      name: test
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event.action == 'in_progress' && 90 || 4 }}
+    steps:
+      # Pin shared trusted code; never execute the triggering branch or artifacts.
+      - uses: kyriswu/huahuo-monitor/.github/actions/notify-auth@a7bd3615a970f3b929b60da9a6933cb62db506b5
+        with:
+          github-token: ${{ github.token }}
+          live-progress: ${{ vars.FEISHU_LIVE_PROGRESS }}

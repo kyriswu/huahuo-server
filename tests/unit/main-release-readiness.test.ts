@@ -12,6 +12,13 @@ describe('main readiness without production access', () => {
     expect(result).toMatchObject({ status: 'prepared', sha, productionConnected: false, productionBaseline: null, productionDeployment: 'not-executed', configurationKeys: ['PUBLIC_FEATURE'] });
     expect(JSON.stringify(result)).not.toContain('synthetic-private-detail');
   });
+  it('refuses manual dispatch even when the current main commit has a successful push CI', async () => {
+    const manual = { ...context(), eventName: 'workflow_dispatch' };
+    const readManual = async (path: string) => path.startsWith('/actions/workflows/')
+      ? { workflow_runs: [run()] }
+      : read(path);
+    await expect(prepareMainRelease(manual, plan(), readManual)).rejects.toThrow('MAIN_RELEASE_PREPARATION_FAILED');
+  });
   it('skips stale main CI without touching a server', async () => {
     const c = context(); c.trigger.head_sha = 'c'.repeat(40);
     await expect(prepareMainRelease(c, plan(), async () => { throw Error('unexpected API'); })).resolves.toEqual({ status: 'skipped', reason: 'main-moved' });
