@@ -12,6 +12,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=("api", "worker", "scheduler", "admin", "h5", "web", "migrate"))
     parser.add_argument("--image", required=True)
+    parser.add_argument("--environment", choices=("test", "production"), default="test")
     args = parser.parse_args()
 
     image_pattern = (
@@ -28,8 +29,14 @@ def main() -> None:
     if template.count(placeholder) != 1:
         parser.exit(1, f"{filename} must have exactly one image placeholder\n")
     template = template.replace(placeholder, args.image)
+    if args.environment == "production":
+        template = re.sub(r"(name: APP_ENV(?:,|\n)\s*value: )test\b", r"\1production", template)
+        template = template.replace("https://h5-test.hzkeyouxiang.cn", "https://h5.huahuoai.net")
+        if "value: production" not in template or "hzkeyouxiang.cn" in template:
+            parser.exit(1, "Invalid production workload environment\n")
     if args.role == "migrate":
         program = (root / "migrate-with-runtime-grants.mjs").read_text(encoding="utf-8")
+        program = program.replace("__HUAHUO_RELEASE_ENVIRONMENT__", args.environment)
         grants = (root / "shared-runtime-grants.sql").read_text(encoding="utf-8")
         program_placeholder = "__HUAHUO_ACK_MIGRATE_COMMAND__"
         grants_placeholder = '"__HUAHUO_RUNTIME_GRANTS_SQL__"'

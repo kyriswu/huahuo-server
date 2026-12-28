@@ -27,8 +27,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const plan = JSON.parse(await readFile('scripts/release/plan.json', 'utf8'));
     const result = await prepareMainRelease(context, plan, githubReader(process.env.GH_TOKEN));
     console.log(JSON.stringify(result));
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT,
+      `candidate=${result.status === 'prepared' ? result.sha : ''}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      result.status === 'prepared' ? `Main candidate prepared: ${result.sha}\n\nPlan: ${result.planId}; migrations: ${result.migrationCount}.\n\nProduction is not connected; no production credentials, migration or container command executed. Production baseline remains uninitialized.\n`
+      result.status === 'prepared' ? `Main candidate prepared: ${result.sha}\n\nPlan: ${result.planId}; migrations: ${result.migrationCount}.\n\nSummary only. Production uses its own deployment record and requires approval.\n`
         : 'Stale main CI skipped; no production operation executed.\n');
   } catch { console.error('::error::MAIN_RELEASE_PREPARATION_FAILED'); process.exitCode = 1; }
 }

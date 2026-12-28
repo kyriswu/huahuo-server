@@ -8,13 +8,14 @@ let result;
 try {
   const config = loadConfig('migrate');
   const login = decodeURIComponent(new URL(config.databaseUrl).username);
-  if (config.appEnv !== 'test' || login !== 'huahuo_migrator') {
+  if (config.appEnv !== '__HUAHUO_RELEASE_ENVIRONMENT__' || login !== 'huahuo_migrator') {
     throw new Error('RELEASE_MIGRATION_ACCOUNT_INVALID');
   }
 
   const args = process.argv.slice(1);
   let expectedPending;
   const maintenance = args[1] === 'maintenance';
+  if (maintenance && config.appEnv !== 'test') throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
   if (args.length) {
     expectedPending = JSON.parse(args[0]);
     if (args.length !== (maintenance ? 2 : 1) || !Array.isArray(expectedPending) || expectedPending.some((version, index) =>
