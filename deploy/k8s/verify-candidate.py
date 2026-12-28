@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+import ipaddress
 import json
 import os
 import re
@@ -209,6 +210,16 @@ def production_smoke(context, image, identity_file, stage):
         raise VerificationError("invalid production smoke identity")
     identity = [line.split("=")[1] for line in lines]
     pod = read_workload(context, "api", image)["spec"]["template"]["spec"]
+    gateway_ip = os.getenv("HUAHUO_PRODUCTION_GATEWAY_IP")
+    if gateway_ip:
+        try:
+            address = ipaddress.IPv4Address(gateway_ip)
+        except ValueError:
+            raise VerificationError("invalid private gateway address") from None
+        if not address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified:
+            raise VerificationError("invalid private gateway address")
+        # Only this Job uses the internal route. Preserve the public Host, TLS SNI and certificate validation.
+        pod["hostAliases"] = [{"ip": str(address), "hostnames": ["api.huahuoai.net"]}]
     job = create_job(context, "api", stage, pod, smoke_identity=identity)
     if not wait_for_job(context, job):
         raise VerificationError(f"{stage} failed ({job})")
@@ -589,6 +600,27 @@ def prepare_rollout(context, workloads, image, *, roles=RELEASE_ORDER, resume_qu
     return deployments, pods
 
 
+def prepare_runtime_resume(context, workloads, image, digest):
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise VerificationError("invalid initial runtime image digest")
+    deployments, pods = prepare_rollout(context, workloads, image)
+    previous_image = image.split("@")[0] + "@" + digest
+    expected = set()
+    for role, deployment in deployments.items():
+        live = deployment_pods(context, role, deployment)
+        if (len(live) != 1 or deployment["spec"]["replicas"] != 1
+                or not pod_uses_image(deployment["spec"]["template"], role, previous_image)
+                or not pod_uses_image(live[0], role, previous_image)
+                or live[0]["metadata"].get("deletionTimestamp")):
+            raise VerificationError(f"unexpected {role} workload during first release recovery")
+        expected.add(live[0]["metadata"]["uid"])
+    actual = parse_object(kubectl(context, "check for unexpected Server Pods", "get", "pods", "-l",
+                                "app.kubernetes.io/name=huahuo-server", "-o", "json"), "read Server Pods")
+    if {item["metadata"]["uid"] for item in actual["items"]} != expected:
+        raise VerificationError("unexpected Pods during first release recovery")
+    return deployments, pods
+
+
 def controller_uid(resource, kind):
     return next((ref["uid"] for ref in resource["metadata"].get("ownerReferences", [])
                  if ref["kind"] == kind and ref.get("controller") is True), None)
@@ -904,8 +936,14 @@ def main():
             return 0
         workloads = {role: read_workload(args.context, role, args.image) for role in ROLES}
         pods = {role: workload["spec"]["template"]["spec"] for role, workload in workloads.items()}
-        if initial:
-            worker_digest = os.getenv("HUAHUO_PRODUCTION_BOOTSTRAP_WORKER_DIGEST") if args.bootstrap_prepared_db else None
+        runtime_digest = os.getenv("HUAHUO_PRODUCTION_BOOTSTRAP_RUNTIME_DIGEST") if args.bootstrap_prepared_db else None
+        worker_digest = os.getenv("HUAHUO_PRODUCTION_BOOTSTRAP_WORKER_DIGEST") if args.bootstrap_prepared_db else None
+        if runtime_digest and worker_digest:
+            raise VerificationError("ambiguous first release recovery target")
+        if runtime_digest:
+            deployments, live_pods = prepare_runtime_resume(args.context, workloads, args.image, runtime_digest)
+            pods.update(live_pods)
+        elif initial:
             worker = check_initial_cluster(args.context, workloads, worker_digest=worker_digest)
         if args.rollout_existing:
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles,
@@ -951,7 +989,10 @@ def main():
             production_smoke(args.context, args.image, args.smoke_identity, "smoke-preflight")
         if initial:
             progress["deployments"] = "started"
-            deploy_first(args.context, workloads, worker)
+            if runtime_digest:
+                deploy_existing(args.context, deployments, args.image, rollout_timeout)
+            else:
+                deploy_first(args.context, workloads, worker)
             progress["deployments"] = "complete"
         if args.rollout_existing:
             if args.rollout_deadline is not None and time.time() + rollout_timeout + 60 > args.rollout_deadline:

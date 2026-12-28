@@ -595,6 +595,39 @@ class ExistingRolloutTest(unittest.TestCase):
             self.assertEqual(stages.count("runtime"), len(release.RUNTIME_ROLES))
             self.assertTrue(all(call.kwargs["rollout"] for call in check.call_args_list if call.args[2] == "config"))
 
+    def test_first_release_can_resume_all_ready_roles_at_the_verified_digest(self):
+        cluster = FakeCluster()
+        manifests = {role: cluster.candidate(role) for role in ROLES}
+        digest = OLD.split("@")[1]
+
+        def kube(context, operation, *args, **kw):
+            if args[:2] == ("get", "pods"):
+                return json.dumps({"items": [cluster.pod(role, False) for role in ROLES]})
+            return cluster.kubectl(context, operation, *args, **kw)
+
+        with patch.object(release, "kubectl", side_effect=kube):
+            deployments, _ = release.prepare_runtime_resume("test-ack", manifests, NEW, digest)
+            self.assertEqual(deployments, cluster.live)
+            with self.assertRaises(release.VerificationError):
+                release.prepare_runtime_resume("test-ack", manifests, NEW, NEW.split("@")[1])
+            self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_production_smoke_uses_a_private_gateway_only_for_its_own_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory) / "identity"
+            identity.write_text("SMOKE_USER_ID=00000000-0000-0000-0000-000000000001\n"
+                                "SMOKE_WORKSPACE_ID=00000000-0000-0000-0000-000000000002\n")
+            with (patch.dict(release.os.environ, {"HUAHUO_PRODUCTION_GATEWAY_IP": "10.0.0.5"}),
+                  patch.object(release, "read_workload", return_value=FakeCluster().candidate("api")),
+                  patch.object(release, "create_job") as job, patch.object(release, "wait_for_job", return_value=True)):
+                release.production_smoke("production", NEW, identity, "smoke")
+                self.assertEqual(job.call_args.args[3]["hostAliases"],
+                                 [{"ip": "10.0.0.5", "hostnames": ["api.huahuoai.net"]}])
+                with patch.dict(release.os.environ, {"HUAHUO_PRODUCTION_GATEWAY_IP": "127.0.0.1"}):
+                    with self.assertRaises(release.VerificationError):
+                        release.production_smoke("production", NEW, identity, "smoke")
+                job.assert_called_once()
+
     def test_smoke_identity_rejects_extra_fields_before_creating_a_job(self):
         with tempfile.TemporaryDirectory() as directory:
             identity = Path(directory) / "identity"
