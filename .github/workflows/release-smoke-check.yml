@@ -1,4 +1,5 @@
 name: 检查并测试服务端代码
+run-name: "检查并测试服务端代码 · ${{ github.event.pull_request.title || github.event.head_commit.message || github.ref_name }}"
 
 # Required check: "Server CI". Keep this job name stable for main protection.
 # This workflow uses only isolated local test resources, never production secrets.
@@ -7,12 +8,17 @@ on:
   push:
     branches: [main, test]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: server-ci-${{ github.workflow }}-${{ github.ref }}
+  group: server-ci-${{ github.workflow }}-${{ inputs.candidate || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,34 +29,27 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
       tree: ${{ steps.mode.outputs.tree }}
-      integration_run: ${{ steps.reuse.outputs.run_id }}
       h5_layout: ${{ steps.mode.outputs.h5_layout }}
       diff_base: ${{ steps.mode.outputs.diff_base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Test CI scope rules
-        run: node --test .github/release-impact/check-ci-scope.test.mjs .github/release-impact/reuse-integration.test.mjs
+        run: node --test .github/release-impact/check-ci-scope.test.mjs .github/release-impact/reuse-integration.test.mjs .github/release-impact/version-promotion.test.mjs
       - name: Select checks using the verified comparison base
         id: mode
         env:
           GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          ISOLATED_CANDIDATE: ${{ inputs.candidate }}
           CI_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
         run: node .github/release-impact/check-ci-scope.mjs
-      - name: Check integration evidence for the exact test merge
-        id: reuse
-        if: github.event_name == 'push' && github.ref == 'refs/heads/test' && steps.mode.outputs.mode == 'full'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.before }}
-        run: node .github/release-impact/reuse-integration.mjs
 
   code-checks:
     name: Server code checks
@@ -72,6 +71,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.scope.outputs.mode == 'full' || needs.scope.outputs.mode == 'release'
         with:
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Check release shell syntax and run local release tests
@@ -79,6 +79,7 @@ jobs:
         run: |
           bash -n deploy/k8s/build-and-push.sh
           bash -n deploy/k8s/verify-from-ecs.sh
+          bash -n deploy/k8s/run-reviewed-control.sh
           python3 -B -m unittest discover -s deploy/k8s -p 'test_*.py'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: needs.scope.outputs.mode == 'full'
@@ -135,9 +136,12 @@ jobs:
           kubectl kustomize deploy/k8s/egress-proxy/overlays/production > /dev/null
           python3 -B deploy/k8s/egress-proxy/tests/validate-policy.py
           python3 -B deploy/k8s/egress-proxy/tests/test-proxy.py
-      - name: Verify H5 runtime and page artifacts
+      - name: Verify H5 and Web runtime and page artifacts
         if: needs.scope.outputs.mode == 'full'
         run: |
+          test -s dist/entrypoints/web.js
+          test -s dist/web-ui/index.html
+          test -d dist/web-ui/assets
           test -s dist/entrypoints/h5.js
           test -s dist/h5-ui/index.html
           test -d dist/h5-ui/assets
@@ -145,11 +149,20 @@ jobs:
           FROM scratch
           COPY h5-ui/index.html h5-ui/vite.config.ts /h5-ui/
           COPY h5-ui/src/ /h5-ui/src/
+          COPY web-ui/ /web-ui/
           DOCKERFILE
       - name: Review release plan against its deployed base revision
         if: needs.scope.outputs.mode == 'full'
         # Compatibility controls deployment, not whether an incompatible change can be tested.
-        run: pnpm release:review
+        env:
+          TASK_BASE: ${{ github.event.pull_request.base.sha }}
+          TARGET: ${{ github.base_ref }}
+        run: |
+          if [[ -n "$TASK_BASE" && "$TARGET" != main && "$TARGET" != test ]] && git diff --quiet "$TASK_BASE" HEAD -- scripts/release/plan.json; then
+            echo '任务 PR 已保留版本清单，冻结与送测时审查完整清单。'
+          else
+            pnpm release:review
+          fi
       - name: Unit and contract tests
         if: needs.scope.outputs.mode == 'full'
         run: pnpm test h5-ui/tests --exclude h5-ui/tests/layout-scale.test.mjs
@@ -157,10 +170,14 @@ jobs:
         if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.h5_layout != 'false'
         run: pnpm exec vitest run h5-ui/tests/layout-scale.test.mjs --maxWorkers=1 --no-file-parallelism
 
+      - name: Test the Node01 voiceprint release locally
+        if: needs.scope.outputs.mode == 'full'
+        run: python3 -B deploy/k8s/voiceprint/test_release.py
+
   integration:
     name: PostgreSQL and Redis integration (${{ matrix.group }})
     needs: scope
-    if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.integration_run == ''
+    if: needs.scope.outputs.mode == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -170,13 +187,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: ${{ format('Integration checkout · {0} · {1}', github.event.pull_request.base.sha || github.event.before || 'manual', needs.scope.outputs.tree) }}
         env:
+          EXPECTED_COMMIT: ${{ inputs.candidate || github.sha }}
           EXPECTED_TREE: ${{ needs.scope.outputs.tree }}
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -215,16 +234,10 @@ jobs:
           MODE: ${{ needs.scope.outputs.mode }}
           CODE_CHECKS_RESULT: ${{ needs.code-checks.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
-          INTEGRATION_RUN: ${{ needs.scope.outputs.integration_run }}
         run: |
           case "$SCOPE_RESULT:$MODE:$CODE_CHECKS_RESULT:$INTEGRATION_RESULT" in
             success:full:success:success|success:release:success:skipped|success:docs:success:skipped)
               exit 0 ;;
-            success:full:success:skipped)
-              if [[ "$INTEGRATION_RUN" =~ ^[1-9][0-9]*$ ]]; then
-                printf 'Reused verified PR integration run %s for this merged tree.\n' "$INTEGRATION_RUN"
-                exit 0
-              fi ;;
           esac
           printf '::error::CI scope %s (%s). Code checks: %s. Integration: %s.\n' \
             "$MODE" "$SCOPE_RESULT" "$CODE_CHECKS_RESULT" "$INTEGRATION_RESULT"
@@ -240,6 +253,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -251,11 +265,15 @@ jobs:
           npm install --global pnpm@10.15.1
           pnpm --dir .github/release-impact install --frozen-lockfile --ignore-scripts
       - name: Generate advisory impact report
+        id: impact
         timeout-minutes: 3
         env:
           IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           IMPACT_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
         run: node .github/release-impact/report.mjs
+      - name: ${{ format('影响服务 · {0}', steps.impact.outputs.affected_services) }}
+        if: steps.impact.outputs.affected_services != ''
+        run: echo '依据本次差异的影响报告汇总服务。'
       - name: Record unavailable report
         if: ${{ failure() }}
         run: |

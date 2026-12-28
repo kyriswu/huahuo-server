@@ -1,0 +1,98 @@
+name: 核对原版本提交
+on:
+  workflow_call:
+    secrets:
+      SERVER_HARNESS_PRIVATE_KEY:
+        required: true
+      SERVER_PROMOTION_PRIVATE_KEY:
+        required: true
+    inputs:
+      id: { type: string, required: true }
+      revision: { type: number, required: true }
+      state: { type: string, required: true }
+      head: { type: string, required: true }
+      advance: { type: boolean, default: false }
+permissions: {}
+env:
+  VERSION_ID: ${{ inputs.id }}
+  VERSION_REVISION: ${{ inputs.revision }}
+  VERSION_STATE: ${{ inputs.state }}
+  VERSION_SHA: ${{ inputs.head }}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      deployments: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: '${{ github.sha }}', fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with: { node-version: '26.11.0', package-manager-cache: false }
+      - run: node scripts/release/version-promotion.mjs verify
+        env: { GH_TOKEN: '${{ github.token }}' }
+  isolated:
+    needs: inspect
+    if: inputs.state == 'accepted' && inputs.advance
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-smoke-check.yml
+    with:
+      candidate: ${{ inputs.head }}
+  publish:
+    needs: [inspect, isolated]
+    if: >-
+      !cancelled() && inputs.advance && vars.SERVER_VERSION_RELEASE_ENABLED == 'true' &&
+      needs.inspect.result == 'success' &&
+      ((inputs.state == 'testing' && needs.isolated.result == 'skipped') ||
+       (inputs.state == 'accepted' && needs.isolated.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: server-promotion
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      deployments: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: '${{ github.sha }}', fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with: { node-version: '26.11.0', package-manager-cache: false }
+      - name: 检查发布环境的 App 凭据
+        env:
+          HAS_APP_KEY: ${{ secrets.SERVER_HARNESS_PRIVATE_KEY != '' || secrets.SERVER_PROMOTION_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$HAS_APP_KEY" != true ]]; then
+            echo '::error::Huahuo Harness 缺少 App 私钥。请核对发布环境的密钥映射。'
+            exit 1
+          fi
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          client-id: ${{ vars.SERVER_HARNESS_CLIENT_ID || vars.SERVER_PROMOTION_CLIENT_ID }}
+          private-key: ${{ secrets.SERVER_HARNESS_PRIVATE_KEY || secrets.SERVER_PROMOTION_PRIVATE_KEY }}
+          owner: kyriswu
+          repositories: huahuo-server
+          permission-contents: ${{ inputs.state == 'testing' && 'write' || 'read' }}
+          permission-pull-requests: write
+      - name: 准备测试 PR
+        if: inputs.state == 'testing'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTION_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION_AUTOMATION: ${{ vars.SERVER_VERSION_RELEASE_ENABLED }}
+        run: node scripts/release/version-promotion.mjs send
+      - name: ${{ format('主线提案 · {0} · {1} · {2}', inputs.id, inputs.revision, inputs.head) }}
+        if: inputs.state == 'accepted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTION_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION_AUTOMATION: ${{ vars.SERVER_VERSION_RELEASE_ENABLED }}
+        run: node scripts/release/version-promotion.mjs propose

@@ -1,0 +1,10 @@
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["cs:DescribeClusterUserKubeconfig"],
+      "Resource": ["acs:cs:cn-beijing:1472289886746775:cluster/c9a2fc630daa742ee85b5d0e2e7bbbaac"]
+    }
+  ]
+}

@@ -17,6 +17,8 @@ spec:
         app.kubernetes.io/component: migrate
     spec:
       serviceAccountName: sa-huahuo-server
+      nodeSelector:
+        kubernetes.io/arch: arm64
       automountServiceAccountToken: false
       enableServiceLinks: false
       restartPolicy: Never

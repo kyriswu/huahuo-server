@@ -1,0 +1,39 @@
+name: 旧 test 差异只读预览
+run-name: "准备主线 PR · ${{ github.event.workflow_run.id || '只读预览' }}"
+
+on:
+  workflow_dispatch:
+
+# The default token is always read-only. This workflow never merges or deploys.
+permissions:
+  actions: read
+  contents: read
+  deployments: read
+  pull-requests: read
+
+concurrency:
+  group: server-promotion-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: 核对 test 部署和公网验收
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'kyriswu/huahuo-server' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      ready: ${{ steps.verify.outputs.ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.11.0'
+          package-manager-cache: false
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/promote-test.mjs

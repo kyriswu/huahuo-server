@@ -1,38 +1,27 @@
 {
   "version": 1,
-  "id": "20261228-default-asset-oss",
-  "baseRevision": "efbdd4f19c80800262cd36f610d2c881aad6e76f",
+  "id": "20261228-web-guide-description",
+  "baseRevision": "70209897856946c478e97d0f3ab9a0519f5e3b2a",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "web"
   ],
   "database": {
-    "migrations": [
-      "0096_default_asset_oss.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261228-default-asset-oss/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/identity.test.ts",
-      "caseName": "independent admin identity, CSRF and RBAC admin manages multiple default asset types and copies only enabled templates for each new user"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "separate",
-      "reason": "测试库 1 份原件共 4543 字节，8 条资源引用。旧 API 依赖数据库字节，待新服务全部就绪后单独上传、校验和切换。"
+      "mode": "none",
+      "reason": "仅调整 Web 页面摘要。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/config/config.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
-    "required": true,
-    "reference": "docs/runbooks/default-asset-oss.md"
+    "required": false,
+    "reference": null
   },
   "compatibility": {
     "database": true,
@@ -42,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "默认资产原文件改用私有 OSS。保留旧版后台写入、首次发放、签名预览和分段读取。个人删除任务不清理共享原件。",
-    "steps": "测试运行 52224482096 已提交 0096，五个角色仍为 efbdd4f1 回执镜像。按账本跳过已应用 SQL，分别校验直接授权与实际运行账号权限。依次更新 Worker、Scheduler、API、Admin，确认旧实例退出后单独回填。",
-    "recovery": "新原件写入或回填前可恢复旧镜像并保留扩展结构。出现 OSS 原件后保留新版读取和清理逻辑，暂停后台写入和回填，向前修复并复核。"
+    "impact": "为开发指南补充页面摘要。",
+    "steps": "核对首页与服务接入页的摘要和页面内容。",
+    "recovery": "恢复上一版 Web 镜像并检查两页。"
   },
   "smoke": "health"
 }

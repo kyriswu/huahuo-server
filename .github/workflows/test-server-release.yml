@@ -1,0 +1,309 @@
+name: 发布到测试环境
+# Node01 verifies the maintenance title before consuming the owner's window.
+run-name: "${{ inputs.operation == 'maintenance' && format('Test ACK maintenance {0}', inputs.candidate_sha) || format('测试环境更新 · {0} · CI {1}', github.event.workflow_run.head_sha || '手动恢复', github.event.workflow_run.id || 'manual') }}"
+
+# All runner-side control code and dependencies come from main, never test.
+# This does not replace the authenticated release-smoke workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: '常规恢复或发起测试维护'
+        type: choice
+        default: recover
+        options: [recover, maintenance]
+      candidate_sha:
+        description: '填写完整 test SHA。恢复留空时使用当前 test HEAD。维护必填，并须确认独立写入已暂停'
+        type: string
+      inspected_run:
+        description: '逐次核实原云助手调用、实际镜像和迁移账本后填写运行 ID，并指定准确的候选 SHA。恢复同一服务的多次失败时用英文逗号分隔 ID'
+        type: string
+  workflow_run:
+    workflows: [检查并测试服务端代码]
+    types: [completed]
+    branches: [test]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  deployments: read
+
+# Non-secret fixed targets; the caller and OIDC checks independently validate them.
+env:
+  TEST_ACK_BUILDER_INSTANCE_ID: i-2zeaydxol26pp3dxg1ak
+  TEST_ACK_RELEASE_COMMAND_ID: c-bj074uq1agoe4g0
+  GITHUB_OIDC_PROVIDER_ARN: acs:ram::1472289886746775:oidc-provider/github-actions
+
+concurrency:
+  group: huahuo-test-server-release
+  queue: max
+
+jobs:
+  candidate:
+    name: 核对测试发布条件
+    if: >-
+      github.repository == 'kyriswu/huahuo-server' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' && vars.TEST_ACK_AUTO_RELEASE != 'false' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'test' &&
+        github.event.workflow_run.head_repository.full_name == 'kyriswu/huahuo-server'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      deploy: ${{ steps.candidate.outputs.deploy }}
+      target_sha: ${{ steps.candidate.outputs.target_sha }}
+      lane: ${{ steps.candidate.outputs.lane }}
+      maintenance_run: ${{ steps.candidate.outputs.maintenance_run }}
+      maintenance_target: ${{ steps.candidate.outputs.maintenance_target }}
+      has_h5: ${{ steps.h5.outputs.enabled }}
+      has_web: ${{ steps.h5.outputs.web }}
+      other_lane: ${{ steps.candidate.outputs.other_lane }}
+      other_sha: ${{ steps.candidate.outputs.other_sha }}
+      pending_lane: ${{ steps.candidate.outputs.pending_lane }}
+      public_sha: ${{ steps.candidate.outputs.public_sha }}
+      public_lane: ${{ steps.candidate.outputs.public_lane }}
+      public_run: ${{ steps.candidate.outputs.public_run }}
+      public_h5: ${{ steps.candidate.outputs.public_h5 }}
+      public_web: ${{ steps.candidate.outputs.public_web }}
+      other_public_lane: ${{ steps.candidate.outputs.other_public_lane }}
+      other_public_sha: ${{ steps.candidate.outputs.other_public_sha }}
+      other_public_run: ${{ steps.candidate.outputs.other_public_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          # Compare Git objects in the protected checkout without executing test code.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify trusted main control revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.11.0'
+          package-manager-cache: false
+      - name: 核对测试提交、代码检查和发布清单
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_OPERATION: ${{ inputs.operation }}
+          REQUESTED_TEST_SHA: ${{ inputs.candidate_sha }}
+          INSPECTED_RUN: ${{ inputs.inspected_run }}
+          REQUEST_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: node scripts/release/test-release-trigger.mjs
+      - name: ${{ format('已核实测试基准 · {0}', steps.candidate.outputs.checkpoint) }}
+        if: steps.candidate.outputs.checkpoint != ''
+        run: echo '本次无需部署，已记录两个服务的实际验收版本。'
+      - name: ${{ format('等待维护窗口 · {0}', steps.candidate.outputs.target_sha) }}
+        if: steps.candidate.outputs.reason == 'maintenance-approval-required'
+        run: echo '候选已通过代码检查，等待负责人确认维护窗口。'
+      - name: ${{ format('等待发布前置条件 · {0}', steps.candidate.outputs.target_sha) }}
+        if: steps.candidate.outputs.reason == 'release-prerequisites-required'
+        run: echo '候选已通过代码检查，请查看本次发布摘要中的兼容性和待办项。'
+      - name: 已确认待发布提交
+        if: steps.candidate.outputs.deploy == 'true'
+        run: echo '发布候选已通过检查。'
+      - name: Detect H5 in the verified test commit
+        id: h5
+        if: steps.candidate.outputs.deploy == 'true' || steps.candidate.outputs.public_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ steps.candidate.outputs.public_sha || steps.candidate.outputs.target_sha }}
+        run: |
+          enabled=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$TARGET_SHA?recursive=1" \
+            --jq 'if .truncated then error("Incomplete candidate tree") else any(.tree[]; .path == "src/entrypoints/h5.ts") end')
+          printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
+          web=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$TARGET_SHA?recursive=1" --jq 'if .truncated then error("Incomplete candidate tree") else any(.tree[]; .path == "src/entrypoints/web.ts") end')
+          printf 'web=%s\n' "$web" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: ${{ inputs.operation == 'maintenance' && '维护并部署到测试 K8S 集群' || '部署到测试 K8S 集群' }}
+    needs: candidate
+    if: needs.candidate.outputs.deploy == 'true'
+    environment: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    outputs:
+      services: ${{ steps.deploy_ack.outputs.deployment_details }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      TEST_RELEASE_SHA: ${{ needs.candidate.outputs.target_sha }}
+      TEST_RELEASE_LANE: ${{ needs.candidate.outputs.lane }}
+      TEST_MAINTENANCE_RUN: ${{ needs.candidate.outputs.maintenance_run }}
+      TEST_MAINTENANCE_TARGET: ${{ needs.candidate.outputs.maintenance_target }}
+      TEST_RELEASE_OPERATION: ${{ inputs.operation }}
+    steps:
+      - name: ${{ format('发布候选 · {0}', needs.candidate.outputs.target_sha) }}
+        run: echo '已确定本次发布的测试分支提交。'
+      - name: ${{ format('发布服务 · {0}', needs.candidate.outputs.lane) }}
+        run: echo '已确定本次部署的服务范围。'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify trusted main control revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.11.0'
+          package-manager-cache: false
+      - name: Confirm the public test API before deploying
+        if: needs.candidate.outputs.maintenance_target != '52'
+        run: bash deploy/k8s/check-test-public.sh api
+      - name: Install locked caller dependencies
+        run: |
+          npm install --global pnpm@10.15.1
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: 核对测试 K8S 集群和发布权限
+        run: |
+          node --input-type=module <<'NODE'
+          import { verifyTestReleaseOidcClaims } from './scripts/release/test-release-source.mjs';
+          try {
+            if (process.env.TEST_ACK_BUILDER_INSTANCE_ID !== 'i-2zeaydxol26pp3dxg1ak' ||
+              !/^c-[A-Za-z0-9]{5,80}$/.test(process.env.TEST_ACK_RELEASE_COMMAND_ID ?? '')) throw new Error();
+            const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            url.searchParams.set('audience', 'sts.aliyuncs.com');
+            const response = await fetch(url, { headers: { authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }, signal: AbortSignal.timeout(10000), redirect: 'error' });
+            if (!response.ok) throw new Error();
+            const token = (await response.json()).value;
+            if (typeof token !== 'string' || token.length > 20000 || token.split('.').length !== 3) throw new Error();
+            const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+            verifyTestReleaseOidcClaims(claims, process.env.GITHUB_SHA, process.env.GITHUB_EVENT_NAME);
+            console.log('Dedicated test environment and main OIDC claims verified.');
+          } catch {
+            console.error('::error::TEST_RELEASE_OIDC_NOT_VERIFIED');
+            process.exit(1);
+          }
+          NODE
+      - name: 核对待发布的测试提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/test-release-source.mjs
+      - name: 核对重试是否已经向 Node01 提交过命令
+        if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/test-release-history.mjs retry
+      - name: Obtain temporary test-server credentials
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6 # v1.1.0
+        with:
+          oidc-provider-arn: ${{ env.GITHUB_OIDC_PROVIDER_ARN }}
+          role-to-assume: acs:ram::1472289886746775:role/huahuo-server-test-ack-release
+          audience: sts.aliyuncs.com
+          role-session-expiration: 5400
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: 启用 Node01 实时部署进度
+        if: vars.FEISHU_LIVE_PROGRESS == 'true' && inputs.operation != 'maintenance'
+        run: echo '由 Node01 更新本次 K8S 部署进度。'
+      - name: 执行部署并核对测试 K8S 集群回执
+        id: deploy_ack
+        continue-on-error: true
+        run: node deploy/k8s/invoke-ack-release.mjs
+      - name: ${{ format('写入前已停止 · {0}', needs.candidate.outputs.target_sha) }}
+        if: steps.deploy_ack.outcome == 'failure' && steps.deploy_ack.outputs.before_environment_write == 'true'
+        run: echo '宿主已确认本次在迁移和服务切换前停止。后续候选将从现有部署版本继续核对。'
+      # The existing Feishu card includes the failed step name.
+      - name: ${{ steps.deploy_ack.outputs.failure_title || 'Node01 发布失败，查看 Actions 日志' }}
+        if: steps.deploy_ack.outcome == 'failure'
+        run: exit 1
+      # Publish verified rollout facts before checking external endpoints.
+      - name: ${{ format('集群回执 · {0} · {1} · {2}', needs.candidate.outputs.lane, needs.candidate.outputs.target_sha, steps.deploy_ack.outputs.image_digest) }}
+        if: steps.deploy_ack.outputs.release_status == 'deployed'
+        run: echo '已核对目标服务、实际提交和镜像。'
+      - name: ${{ format('部署回执 · {0}', steps.deploy_ack.outputs.deployment_details) }}
+        if: steps.deploy_ack.outputs.deployment_details != ''
+        run: echo '已核对本次实际部署范围和时间。'
+      - name: ${{ format('另一服务已验收 · {0} · {1}', needs.candidate.outputs.other_lane, needs.candidate.outputs.other_sha) }}
+        if: needs.candidate.outputs.other_sha != ''
+        run: echo '记录另一条发布流程最近一次已验收的版本。'
+      - name: ${{ format('集群已更新 · {0}', needs.candidate.outputs.target_sha) }}
+        if: steps.deploy_ack.outputs.release_status == 'deployed'
+        run: echo '已收到集群回执，等待公网验收。'
+
+  public:
+    name: 核对已部署版本的公网入口
+    needs: [candidate, release]
+    if: >-
+      !cancelled() && needs.candidate.result == 'success' &&
+      (needs.release.result == 'success' || needs.candidate.outputs.public_sha != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    env:
+      APPLIED_SHA: ${{ needs.candidate.outputs.public_sha || needs.candidate.outputs.target_sha }}
+      APPLIED_LANE: ${{ needs.candidate.outputs.public_lane || needs.candidate.outputs.lane }}
+      APPLIED_RUN: ${{ needs.candidate.outputs.public_run || github.run_id }}
+      OTHER_PUBLIC_LANE: ${{ needs.candidate.outputs.other_public_lane }}
+      OTHER_PUBLIC_SHA: ${{ needs.candidate.outputs.other_public_sha }}
+      OTHER_PUBLIC_RUN: ${{ needs.candidate.outputs.other_public_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Confirm the receipt still identifies the applied version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/test-release-history.mjs
+      - name: ${{ format('部署回执 · {0}', needs.release.outputs.services) }}
+        if: needs.release.outputs.services != ''
+        run: echo '沿用集群原始回执中的更新范围和时间。'
+      - name: Confirm the public test API after deploying
+        id: public_api
+        run: bash deploy/k8s/check-test-public.sh api
+      - name: Confirm the public test H5 after deploying
+        id: public_h5
+        if: >-
+          needs.candidate.outputs.has_h5 == 'true' && (needs.candidate.outputs.public_h5 == 'true' ||
+          (needs.candidate.outputs.public_sha == '' &&
+          (inputs.operation == 'maintenance' || needs.release.outputs.services == '' ||
+           contains(needs.release.outputs.services, 'api-server') ||
+           contains(needs.release.outputs.services, 'h5'))))
+        run: |
+          bash deploy/k8s/check-test-public.sh h5
+          printf '%s\n' '- H5: https://h5-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
+      - name: Confirm the public test Web after deploying
+        id: public_web
+        if: >-
+          needs.candidate.outputs.has_web == 'true' &&
+          (needs.candidate.outputs.public_web == 'true' ||
+          (needs.candidate.outputs.public_sha == '' &&
+          (needs.release.outputs.services == '' || contains(needs.release.outputs.services, 'web'))))
+        run: |
+          bash deploy/k8s/check-test-public.sh web
+          printf '%s\n' '- Web: https://web-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record incomplete public verification
+        if: failure() && (steps.public_api.outcome == 'failure' || steps.public_h5.outcome == 'failure' || steps.public_web.outcome == 'failure')
+        run: |
+          printf '%s\n\n%s\n' '## 公开入口验收未通过' \
+            '请核对公布的 SHA、当前镜像和公网入口，再准备修复。' >> "$GITHUB_STEP_SUMMARY"
+
+      # The Feishu formatter reads these completed steps from the exact run attempt.
+      - name: ${{ format('已验收部署 · {0} · {1} · {2}', env.APPLIED_LANE, env.APPLIED_RUN, env.APPLIED_SHA) }}
+        run: echo '已核对该部署的公网入口。'
+      - name: ${{ format('已验收部署 · {0} · {1} · {2}', env.OTHER_PUBLIC_LANE, env.OTHER_PUBLIC_RUN, env.OTHER_PUBLIC_SHA) }}
+        if: env.OTHER_PUBLIC_SHA != ''
+        run: echo '同时确认该环境另一项待验收部署。'
+      - name: ${{ format('发布成功 · {0}', env.APPLIED_SHA) }}
+        run: echo '测试环境发布成功。'
+
+  pending:
+    name: 核对剩余服务的待发布变更
+    needs: [candidate, public]
+    if: "!cancelled() && needs.candidate.outputs.pending_lane != ''"
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          PENDING_LANE: ${{ needs.candidate.outputs.pending_lane }}
+        run: |
+          echo "::error::仍有待发布服务 $PENDING_LANE，请核对该服务的发布清单和精确提交 CI。"
+          exit 1

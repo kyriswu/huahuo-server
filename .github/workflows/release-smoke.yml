@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   smoke:
-    name: Deployed API smoke
+    name: 验证部署后的 API
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

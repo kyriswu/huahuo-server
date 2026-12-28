@@ -1,0 +1,76 @@
+name: 版本分支送测与主线提案
+on:
+  workflow_run:
+    workflows: [发布到测试环境]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: 只读检查或处理已登记版本
+        options: [preview, advance]
+        default: preview
+      version:
+        type: string
+        description: Harness 版本 ID（留空处理全部）
+        required: false
+permissions: {}
+concurrency:
+  group: server-version-promotion
+  cancel-in-progress: false
+jobs:
+  queue:
+    if: >-
+      github.repository == 'kyriswu/huahuo-server' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || (vars.SERVER_VERSION_RELEASE_ENABLED == 'true' &&
+      (github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      items: ${{ steps.queue.outputs.items }}
+      count: ${{ steps.queue.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.11.0'
+          package-manager-cache: false
+      - id: queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: node scripts/release/version-promotion.mjs scan
+  version:
+    needs: queue
+    if: needs.queue.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        item: ${{ fromJSON(needs.queue.outputs.items) }}
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/version-delivery.yml
+    secrets:
+      SERVER_HARNESS_PRIVATE_KEY: ${{ secrets.SERVER_HARNESS_PRIVATE_KEY }}
+      SERVER_PROMOTION_PRIVATE_KEY: ${{ secrets.SERVER_PROMOTION_PRIVATE_KEY }}
+    with:
+      id: ${{ matrix.item.id }}
+      revision: ${{ matrix.item.revision }}
+      state: ${{ matrix.item.state }}
+      head: ${{ matrix.item.head }}
+      advance: ${{ vars.SERVER_VERSION_RELEASE_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'advance') }}
