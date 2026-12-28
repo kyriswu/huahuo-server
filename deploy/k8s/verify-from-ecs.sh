@@ -145,6 +145,12 @@ esac
 # The fixed caller has verified successful push CI for the selected branch.
 # Recheck the tip on the build host and use only the committed Git archive.
 verify_branch_tip() {
+  if [[ "$environment" == production ]]; then
+    curl --disable --noproxy '*' --proto '=https' -fsS --max-time 12 --max-filesize 2000000 \
+      https://api.github.com/repos/kyriswu/huahuo-server/git/ref/heads/main |
+      jq -e --arg sha "$sha" '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha==$sha' >/dev/null
+    return
+  fi
   git -C "$source_dir" fetch --quiet --no-tags origin "refs/heads/$branch"
   if [[ "$(git -C "$source_dir" rev-parse --verify FETCH_HEAD)" != "$sha" ]]; then
     printf '%s\n' 'The requested candidate is no longer the branch tip.'

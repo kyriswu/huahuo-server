@@ -17,7 +17,11 @@ from pathlib import Path
 fixture = Path(os.environ["REVIEWED_API_FIXTURE"])
 data = json.loads(fixture.read_text())
 url = sys.argv[-1]
-if url.endswith("/721"):
+if url.endswith("/git/ref/heads/main"):
+    print(json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": data["tip"]}}))
+elif url.endswith("/git/commits/" + data["run"]["head_sha"]):
+    print(json.dumps({"sha": data["run"]["head_sha"], "tree": {"sha": data["tree"]}}))
+elif url.endswith("/721"):
     print(json.dumps(data["run"]))
 elif url.endswith("/721/attempts/1/jobs?per_page=50"):
     lag = fixture.parent / "lag-once"
@@ -110,8 +114,11 @@ printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\\n' "${1%%.*}
         env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
                "REVIEWED_API_FIXTURE": str(fixture), "REVIEWED_CALL": str(self.call), "FIXTURE_DIGEST": self.digest}
 
-        def invoke():
-            fixture.write_text(json.dumps({"run": self.run_info, "jobs": {"total_count": 1, "jobs": [self.job]}}))
+        tree = self.git("rev-parse", "HEAD^{tree}")
+
+        def invoke(tip=self.control, expected_tree=tree):
+            fixture.write_text(json.dumps({"run": self.run_info, "jobs": {"total_count": 1, "jobs": [self.job]},
+                                           "tip": tip, "tree": expected_tree}))
             return subprocess.run(["bash", str(wrapper), self.control + "." + RUN],
                                   env=env, capture_output=True, text=True, timeout=10)
 
@@ -121,6 +128,10 @@ printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\\n' "${1%%.*}
         self.assertNotEqual(invoke().returncode, 0)
         self.assertFalse(self.call.exists())
         self.job["steps"][1]["status"] = "in_progress"
+        self.assertNotEqual(invoke(tip="a" * 40).returncode, 0)
+        self.assertNotEqual(invoke(expected_tree="b" * 40).returncode, 0)
+        self.assertFalse(self.call.exists())
+        self.git("remote", "set-url", "origin", str(self.root / "unreachable"))
         result = invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.call.read_text(), self.control)
