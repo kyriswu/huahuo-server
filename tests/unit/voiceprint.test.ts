@@ -92,10 +92,11 @@ describe('voiceprint enrollment audio errors', () => {
 
   it.each([
     [9999, 5000, 'VOICEPRINT_DURATION_INVALID'],
-    [15_001, 5000, 'VOICEPRINT_DURATION_INVALID'],
+    [60_001, 5000, 'VOICEPRINT_DURATION_INVALID'],
     [12_000, 4999, 'VOICEPRINT_SPEECH_SHORT'],
     [10_000, 5000, null],
-    [15_000, 5000, null],
+    [15_001, 5000, null],
+    [60_000, 5000, null],
   ] as const)('enforces decoded duration %d and speech %d even on older inference servers', async (durationMs, speechMs, code) => {
     const vector = [1, ...Array<number>(191).fill(0)];
     const client = new VoiceprintClient('http://voiceprint.test', 'fixture', async () => Response.json({

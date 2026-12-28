@@ -94,7 +94,7 @@ export class VoiceprintClient {
       const { durationMs, speechMs } = data;
       if (typeof durationMs !== 'number' || !Number.isInteger(durationMs) || durationMs < 0 || typeof speechMs !== 'number'
         || !Number.isInteger(speechMs) || speechMs < 0 || speechMs > durationMs) throw new DomainError(502, 'VOICEPRINT_EMBEDDING_INVALID');
-      if (durationMs < 10_000 || durationMs > 15_000) throw new DomainError(422, 'VOICEPRINT_DURATION_INVALID');
+      if (durationMs < 10_000 || durationMs > 60_000) throw new DomainError(422, 'VOICEPRINT_DURATION_INVALID');
       if (speechMs < 5000) throw new DomainError(422, 'VOICEPRINT_SPEECH_SHORT');
     }
     return { modelId: data.modelId, vector: data.vector };
