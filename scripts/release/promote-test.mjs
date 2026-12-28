@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { CI_PATH, REPOSITORY, githubReader, isSha, readReleaseEventContext } from './release-events.mjs';
-import { readAppliedReleases, verifyAppliedTarget } from './test-release-history.mjs';
+import { readAppliedReleases } from './test-release-history.mjs';
 
 const releasePath = '.github/workflows/test-server-release.yml';
 const validId = id => Number.isSafeInteger(id) && id > 0;
@@ -125,91 +125,12 @@ export async function preparePromotion(context, read, build = candidateTree) {
   return { ...facts, status: 'ready', branch, candidate };
 }
 
-function proposal(plan) {
-  const { test, main, branch, services, ci, runId, ciAttempt, attempt } = plan;
-  const url = 'https://github.com/' + REPOSITORY;
-  return {
-    head: branch, base: 'main', maintainer_can_modify: false,
-    title: '同步已验收的 test ' + test.slice(0, 12) + ' 到 main',
-    body: [
-      '## 功能与主要改动',
-      `[累计变更](${url}/compare/${main}...${test})。固定 test ${test}，基于 main ${main}。`,
-      '## 冲突处理',
-      '无。保留主线发布控制文件。',
-      '## 上线清单',
-      `本次测试更新 ${services.join('、')}。[对应清单和恢复步骤](${url}/blob/${test}/scripts/release/plan.json)。`,
-      '合并只生成主线候选。请按完整差异复核迁移、配置、依赖、兼容性和跨版本累计影响。无生产操作。',
-      '## 验证与边界',
-      `[test CI](${url}/actions/runs/${ci}/attempts/${ciAttempt}) · [部署与公网验收](${url}/actions/runs/${runId}/attempts/${attempt})`,
-      '请确认该版本仍为目标版本，等本 PR 的 Server CI 通过后，由 owner 手动合并。',
-    ].join('\n\n'),
-  };
-}
-
-export async function propose(context, plan, read, post) {
-  const { branch, main, test, candidate, runId } = plan;
-  requireThat(context.eventName === 'workflow_run' && context.trigger?.id === runId && context.controlSha === main
-    && plan.status === 'ready' && isSha(main) && isSha(test)
-    && branch === `promotion/server-${test.slice(0, 12)}-${main.slice(0, 12)}`, 'PROPOSAL_ONLY');
-  const current = async () => {
-    await verifyAppliedTarget(read, 'server', test, runId);
-    const proof = await releaseEvidence(read, { sha: test, runId, services: plan.services }, context.trigger);
-    requireThat(proof.ci === plan.ci && proof.ciAttempt === plan.ciAttempt
-      && proof.digest === plan.digest && proof.control === main && proof.attempt === plan.attempt, 'EVIDENCE_MOVED');
-    requireThat(await head(read, 'test') === test && await head(read, 'main') === main, 'REF_MOVED');
-  };
-  // Create only a new proposal ref. A retry may reuse a matching orphaned ref
-  // left by a timeout, but cannot edit a branch, reopen a PR, approve or merge.
-  const refs = await read('/git/matching-refs/heads/' + branch);
-  requireThat(Array.isArray(refs), 'BRANCH_LOOKUP');
-  const existing = refs.find(ref => ref.ref === 'refs/heads/' + branch);
-  let sha;
-  if (existing) {
-    sha = existing.object.sha;
-    requireThat(isSha(sha), 'BRANCH_LOOKUP');
-    const commit = await read('/git/commits/' + sha);
-    requireThat(commit.tree?.sha === candidate.tree && commit.parents?.length === 2
-      && commit.parents[0].sha === main && commit.parents[1].sha === test, 'BRANCH_COLLISION');
-  } else {
-    const tree = await post('/git/trees', { base_tree: candidate.baseTree, tree: candidate.entries });
-    requireThat(tree.sha === candidate.tree, 'TREE_MISMATCH');
-    const commit = await post('/git/commits', {
-      message: '同步已验收的 test ' + test + ' 到主线候选', tree: tree.sha, parents: [main, test],
-    });
-    requireThat(isSha(commit.sha), 'COMMIT');
-    sha = commit.sha;
-    await current();
-    await post('/git/refs', { ref: 'refs/heads/' + branch, sha });
-  }
-  await current();
-  requireThat(await head(read, branch) === sha, 'BRANCH_MOVED');
-  const pr = await post('/pulls', proposal(plan));
-  requireThat(validId(pr.number) && pr.head?.sha === sha && pr.base?.sha === main, 'CHECK_CREATED_PR');
-  return { status: 'created', number: pr.number, test, main };
-}
-
-function appWriter(token) {
-  requireThat(token && !/[\r\n]/.test(token), 'APP_CREDENTIAL');
-  return async (path, data) => {
-    requireThat(['/git/trees', '/git/commits', '/git/refs', '/pulls'].includes(path), 'UNEXPECTED_WRITE');
-    const response = await fetch('https://api.github.com/repos/' + REPOSITORY + path, {
-      method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-      body: JSON.stringify(data), redirect: 'error', signal: AbortSignal.timeout(20000),
-    });
-    requireThat(response.status === 201, 'APP_WRITE_' + response.status);
-    return response.json();
-  };
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const context = await readReleaseEventContext();
     const read = githubReader(process.env.GH_TOKEN);
-    let result = await preparePromotion(context, read);
-    if (process.argv[2] === '--propose' && result.status === 'ready') {
-      requireThat(process.env.SERVER_PROMOTION_ENABLED === 'true', 'DISABLED');
-      result = await propose(context, result, read, appWriter(process.env.PROMOTION_TOKEN));
-    }
+    const result = await preparePromotion(context, read);
+    requireThat(process.argv.length === 2 && context.eventName === 'workflow_dispatch', 'PREVIEW_ONLY');
     const summary = JSON.stringify({ ...result, candidate: undefined });
     console.log(summary);
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, 'ready=' + (result.status === 'ready') + '\n');

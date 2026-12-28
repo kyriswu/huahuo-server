@@ -2,7 +2,7 @@
 
 测试部署使用 ACK。以[测试服务器发布](test-server-release.md)中的实际入口和控件为准。
 
-`test` 提供业务代码和发布清单，普通 test PR 使用 GitHub 原生 Auto-merge，`main` 由 owner 合并。main/test 通过 PR 同步。正式生产尚未接入，成功基准为未初始化/null。测试发布以目标实际成功版本为基准，保留数据库和已应用迁移。
+`test` 用于验证，测试清单以目标最近实际成功版本为基准。任务先合入所属版本。主线业务 PR 从已验收的原版本或热修分支发起，由 owner 点击合并。主线候选和测试执行清单分开复核。正式生产尚未接入，成功基准仍未初始化。保留各目标数据库与已应用迁移。
 
 团队操作步骤见[团队发布](team-releases.md)。GitHub main/test 分支规则、两个 environment 限制和 production owner 审批已保存并回读。main owner 的 PR-only 例外仅针对新增 update 限制，原 PR、strict CI、禁止删除/强推规则继续生效；没有用真实协作者账号做反向实测。首轮手动发布已真实完成，PR #6/#7 已合并并通过 CI，宿主修复已安装核验，本次 test 更新已完成五阶段发布验收，具体状态见[手动发布验收](../acceptance/manual-release.md)。已有 production environment 配置不代表正式生产已接入。
 
@@ -97,7 +97,7 @@ SELECT 'expected_column' AS check_name, EXISTS (
 1. **预检（含构建、配置）**：核对目标、发布锁、当前成功 SHA 与计划基准，以及控制代码与业务候选来源；获取候选提交、构建不可变镜像；确定配置快照。五角色 `release-gate config`，`migrate` 角色 `db-preflight`，必要的 `external` 检查。认证冒烟所需凭据要在写库前准备并验证。
 2. **迁移**：一次性 `migrate` 服务运行现有 `dist/entrypoints/migrate.js`；显式 `--no-deps`，不隐式启动或替换业务容器。无待执行项时返回空清单并显示“无需执行”，仍保留本阶段的校验结果。
 3. **迁移验收**：五角色执行 `release-gate db-verify`；四运行角色执行 `release-gate runtime`。候选的完整 schema/runtime settings 检查放在迁移后，避免先要求一个尚未创建的字段。
-4. **容器切换退出**：只更新清单`services`中的角色，顺序为Worker、Scheduler、API、Admin、H5；API未列出时不进行API切流。候选健康通过才接流；旧服务使用下述数据库排空预算。Admin 试跑允许中断，不增加持久化或恢复机制。测试 ACK 的实际更新与逐角色记录格式见 [ACK 发布说明](../../deploy/k8s/test-workflow.md)。
+4. **容器切换退出**：只更新清单`services`中的角色，按受保护执行器的实际顺序核对 Worker、Scheduler、API、Admin、H5 与 Web；API未列出时不进行API切流。候选健康通过才接流；旧服务使用下述数据库排空预算。Admin 试跑允许中断，不增加持久化或恢复机制。测试 ACK 的实际更新与逐角色记录格式见 [ACK 发布说明](../../deploy/k8s/test-workflow.md)。
 5. **冒烟清理**：运行清单指定的验收。认证模式调用已有固定六次 GET，缺少/过期凭据必须失败。通过后才清理未使用旧应用镜像，保留当前与上一个成功版，并记录实际 SHA、镜像、配置摘要、迁移编号、验收范围和是否发生强制退出。
 
 以上五阶段从进入远端发布开始。此前的 checkout、源分支、CI 或 OIDC 校验失败由 Actions 对应步骤显示，此时远端发布未开始，不生成虚假的 N/5 进度。收到远端阶段记录后，失败显示“已完成 N/5”、当前失败阶段及未执行阶段，不能把尚未执行的步骤标为通过。如果旧协议或本次调用只提供终态结果，只报告“终态复核”及能够证明的状态，不据此伪造五步执行过程。
