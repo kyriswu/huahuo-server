@@ -167,12 +167,15 @@ def submit_job(context, job):
     return f"job/{name}"
 
 
-def create_job(context, role, stage, workload_pod, target=None, *, rollout=False):
+def create_job(context, role, stage, workload_pod, target=None, *, rollout=False, smoke_identity=None):
     container = dict(workload_pod["containers"][0])
     for key in ("args", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe", "ports"):
         container.pop(key, None)
     container.update(command=["node", "dist/entrypoints/release-gate.js", stage], imagePullPolicy="Always")
-    if target is not None:
+    if smoke_identity is not None:
+        program = Path(__file__).with_name("production-smoke.mjs").read_text()
+        container["command"] = ["node", "--input-type=module", "-e", program, stage, *smoke_identity]
+    elif target is not None:
         container["command"] = target_command(role, target, "rollout-config" if rollout else "config")
     pod = {
         **workload_pod,
@@ -194,6 +197,22 @@ def create_job(context, role, stage, workload_pod, target=None, *, rollout=False
         },
     }
     return submit_job(context, job)
+
+
+def production_smoke(context, image, identity_file, stage):
+    # Only IDs cross the Job boundary. The signing key and access token stay in the API container.
+    lines = identity_file.read_text().splitlines()
+    keys = ("SMOKE_USER_ID", "SMOKE_WORKSPACE_ID")
+    if len(lines) != len(keys) or not all(
+            re.fullmatch(key + r"=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", line)
+            for key, line in zip(keys, lines)):
+        raise VerificationError("invalid production smoke identity")
+    identity = [line.split("=")[1] for line in lines]
+    pod = read_workload(context, "api", image)["spec"]["template"]["spec"]
+    job = create_job(context, "api", stage, pod, smoke_identity=identity)
+    if not wait_for_job(context, job):
+        raise VerificationError(f"{stage} failed ({job})")
+    print(f"Verified api/{stage} ({job})", flush=True)
 
 
 def pending_pod_reason(context, job, timeout):
@@ -766,6 +785,10 @@ def main():
                         help="Reviewed plan services to update; static web services are released by the caller")
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh database")
+    release_mode.add_argument("--bootstrap-prepared-db", action="store_true",
+                             help="Verify a fully migrated production database before its first deployment")
+    release_mode.add_argument("--smoke-only", action="store_true", help="Run the authenticated production smoke checks")
+    parser.add_argument("--smoke-identity", type=Path, help="Private file containing the dedicated user and workspace IDs")
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing Deployments by digest")
     parser.add_argument("--check-external", action="store_true",
                         help="Run the reviewed plan's external checks even when API is not updated")
@@ -781,6 +804,11 @@ def main():
     parser.add_argument("--resume-queue-maintenance", action="store_true",
                         help="Resume the approved 0052 maintenance from verified paused test deployments")
     args = parser.parse_args()
+    initial = args.bootstrap_empty_db or args.bootstrap_prepared_db
+    if (args.bootstrap_prepared_db or args.smoke_only or args.smoke_identity) and ENVIRONMENT != "production":
+        parser.error("prepared bootstrap and managed smoke require production")
+    if args.smoke_only and not args.smoke_identity:
+        parser.error("--smoke-only requires --smoke-identity")
     if not args.context.strip():
         parser.error("--context cannot be empty")
     if args.rollout_timeout is not None and (not args.rollout_existing or not 1 <= args.rollout_timeout <= MAX_ROLLOUT_SECONDS):
@@ -809,7 +837,7 @@ def main():
     target = None
     if ENVIRONMENT == "production" and maintenance:
         parser.error("test maintenance is unavailable for production")
-    if args.bootstrap_empty_db or args.rollout_existing:
+    if initial or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", args.expected_database or "")):
             parser.error("deployment requires an explicit database host and name")
@@ -818,23 +846,27 @@ def main():
             parser.error("database port must be between 1 and 65535")
         target = (args.expected_db_host, port, args.expected_database)
     elif any(value is not None for value in (args.expected_db_host, args.expected_db_port, args.expected_database)):
-        parser.error("database target options require --bootstrap-empty-db or --rollout-existing")
+        parser.error("database target options require bootstrap or --rollout-existing")
     runtime_checks = tuple(role for role in RUNTIME_ROLES if not args.rollout_existing or role in roles)
     verification_roles = (*runtime_checks, "migrate")
     progress = {"database": "not-started", "deployments": "not-started"}
     preflight_started = time.monotonic()
     rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
     try:
+        if args.smoke_only:
+            production_smoke(args.context, args.image, args.smoke_identity, "smoke")
+            return 0
         workloads = {role: read_workload(args.context, role, args.image) for role in ROLES}
         pods = {role: workload["spec"]["template"]["spec"] for role, workload in workloads.items()}
-        if args.bootstrap_empty_db:
+        if initial:
             check_initial_cluster(args.context, workloads)
         if args.rollout_existing:
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles,
                                                      resume_queue=args.resume_queue_maintenance)
             pods.update(live_pods)
         for role in verification_roles:
-            check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing, maintenance=maintenance)
+            check(args.context, role, "config", pods[role], target,
+                  rollout=args.rollout_existing or args.bootstrap_prepared_db, maintenance=maintenance)
         if not args.bootstrap_empty_db:
             history = check(args.context, "migrate", "db-preflight", pods["migrate"],
                             allowed_migrations=args.maintenance_migrations or args.automatic_migrations or (),
@@ -868,7 +900,9 @@ def main():
             check(args.context, role, "db-verify", pods[role])
         for role in runtime_checks:
             check(args.context, role, "runtime", pods[role])
-        if args.bootstrap_empty_db:
+        if args.smoke_identity:
+            production_smoke(args.context, args.image, args.smoke_identity, "smoke-preflight")
+        if initial:
             deploy_first(args.context, workloads)
         if args.rollout_existing:
             if args.rollout_deadline is not None and time.time() + rollout_timeout + 60 > args.rollout_deadline:

@@ -523,6 +523,45 @@ class ExistingRolloutTest(unittest.TestCase):
                 self.assertEqual(cluster.live, before)
                 self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
 
+    def test_prepared_first_release_requires_complete_history_and_never_migrates(self):
+        arguments = ["verify-candidate.py", "--context", "production", "--image", NEW,
+                     "--bootstrap-prepared-db", "--expected-db-host", "db.example", "--expected-database", "prod"]
+        workload = {"spec": {"template": {"spec": {}}}}
+        with (patch.object(release.sys, "argv", arguments),
+              patch.object(release, "ENVIRONMENT", "production"),
+              patch.object(release, "read_workload", return_value=workload),
+              patch.object(release, "check_initial_cluster") as initial,
+              patch.object(release, "check") as check,
+              patch.object(release, "migrate_empty_database") as migrate,
+              patch.object(release, "deploy_first") as deploy):
+            check.side_effect = lambda context, role, stage, *a, **kw: (
+                release.verify_result({"status": "passed", "stage": stage, "role": "migrate",
+                    "automaticReleaseReady": True, "result": {"pending": [2], "current": 1, "target": 2}},
+                    True, role, stage) if stage == "db-preflight" else None)
+            self.assertEqual(release.main(), 1)
+            deploy.assert_not_called()
+            check.side_effect = None
+            check.reset_mock()
+            self.assertEqual(release.main(), 0)
+            initial.assert_called()
+            migrate.assert_not_called()
+            deploy.assert_called_once()
+            stages = [call.args[2] for call in check.call_args_list]
+            self.assertEqual(stages.count("db-verify"), len(release.ROLES))
+            self.assertEqual(stages.count("runtime"), len(release.RUNTIME_ROLES))
+            self.assertTrue(all(call.kwargs["rollout"] for call in check.call_args_list if call.args[2] == "config"))
+
+    def test_smoke_identity_rejects_extra_fields_before_creating_a_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory) / "identity"
+            identity.write_text("SMOKE_USER_ID=00000000-0000-0000-0000-000000000001\n"
+                                "SMOKE_WORKSPACE_ID=00000000-0000-0000-0000-000000000002\n"
+                                "SMOKE_ACCESS_TOKEN=unexpected\n")
+            with patch.object(release, "read_workload") as read:
+                with self.assertRaises(release.VerificationError):
+                    release.production_smoke("production", NEW, identity, "smoke")
+                read.assert_not_called()
+
     def test_service_selection_cannot_enable_partial_bootstrap(self):
         cluster = FakeCluster()
         before = copy.deepcopy(cluster.live)
