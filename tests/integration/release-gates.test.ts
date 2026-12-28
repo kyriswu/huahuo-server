@@ -136,6 +136,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
   const ownedRun = /^\/huahuo_test_([0-9a-f]{32})$/.exec(new URL(migrationUrl!).pathname)?.[1];
   it.skipIf(!ownedRun)('checks immutable default asset grants when an RDS administrator inherits write access', async () => {
     const sql = await readFile('scripts/release/changes/20261220-default-content-assets/verify-db.sql', 'utf8');
+    const ossSql = await readFile('scripts/release/changes/20261228-default-asset-oss/verify-db.sql', 'utf8');
     const count = await runDatabaseAssertions(migrator, sql);
     for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
       const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
@@ -156,6 +157,11 @@ describe('release database gates on real isolated PostgreSQL', () => {
       const inherited = await pool.query("SELECT has_table_privilege('huahuo_admin','public.default_content_asset_versions','DELETE') AS ok");
       expect(inherited.rows[0]?.ok).toBe(true);
       await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(count);
+      await expect(runDatabaseAssertions(applicationRole, ossSql)).resolves.toBeGreaterThan(count);
+      await pool.query('GRANT UPDATE ON public.default_content_asset_files TO huahuo_admin');
+      try {
+        await expect(runDatabaseAssertions(applicationRole, ossSql)).rejects.toThrow('RELEASE_DB_ASSERTION_FAILED');
+      } finally { await pool.query('REVOKE UPDATE ON public.default_content_asset_files FROM huahuo_admin'); }
       await pool.query('GRANT DELETE ON public.default_content_asset_versions TO huahuo_admin');
       try {
         await expect(runDatabaseAssertions(applicationRole, sql)).rejects.toThrow('RELEASE_DB_ASSERTION_FAILED');
