@@ -45,6 +45,16 @@ try {
       || decodeURIComponent(url.username) !== expectedRole) throw new Error();
   if (['api-server', 'worker'].includes(config.role) && config.storageDriver === 'local') throw new Error();
 
+  if (config.appEnv === 'production' && ['api-server', 'worker'].includes(config.role)) {
+    const {MILVUS_ADDRESS, ZILLIZ_ENDPOINT, VOICEPRINT_MILVUS_DATABASE} = process.env;
+    if (!/^in[0-9]+-[a-f0-9]+-privatelink\\.ali-cn-beijing\\.vectordb\\.zilliz\\.com\\.cn:19530$/.test(MILVUS_ADDRESS)
+        || ZILLIZ_ENDPOINT !== 'https://' + MILVUS_ADDRESS || !config.milvus.tls
+        || config.milvus.database !== 'huahuo_online' || VOICEPRINT_MILVUS_DATABASE !== config.milvus.database) {
+      console.error(JSON.stringify({status: 'failed', code: 'INVALID_CONFIG:PRODUCTION_ZILLIZ_TARGET'}));
+      process.exit(1);
+    }
+  }
+
   url.port = port;
   const pool = poolFor({...config, databaseUrl: url.href});
   try {

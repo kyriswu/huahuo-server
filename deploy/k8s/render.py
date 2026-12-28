@@ -8,6 +8,46 @@ import sys
 from pathlib import Path
 
 
+def production_dependencies(template: str, role: str) -> str:
+    if role not in ("api", "worker", "scheduler", "admin"):
+        return template
+
+    values = {"REDIS_KEY_PREFIX": "huahuo-online"}
+    secret_keys = ()
+    if role in ("api", "worker"):
+        secret_keys = ("MILVUS_ADDRESS", "ZILLIZ_ENDPOINT")
+        values.update({
+            "HUAHUO_AGENT_BASE_URL": "http://huahuo-agent:4111",
+            "MILVUS_TLS": "true",
+            "MILVUS_DATABASE": "huahuo_online",
+            "VOICEPRINT_MILVUS_DATABASE": "huahuo_online",
+        })
+        # Replace the test endpoint rather than emitting duplicate Kubernetes env entries.
+        template, count = re.subn(r'(?m)^            - name: ZILLIZ_ENDPOINT\n              value: "[^"\n]+"\n', "", template)
+        if count != 1:
+            raise SystemExit("Expected exactly one Zilliz endpoint")
+    if role == "admin":
+        values.update({
+            "HUAHUO_AUTH_URL": "https://auth.hzkeyouxiang.cn",
+            "HUAHUO_AUTH_PUBLIC_ORIGIN": "https://auth.hzkeyouxiang.cn",
+            "HUAHUO_AUTH_ENVIRONMENT": "production",
+        })
+    env = "          env:\n"
+    if template.count(env) != 1 or any(f"name: {key}\n" in template for key in (*values, *secret_keys)):
+        raise SystemExit(f"Unexpected {role} dependency configuration")
+    entries = "".join(
+        f"            - name: {key}\n              value: {json.dumps(value)}\n"
+        for key, value in values.items()
+    )
+    for key in secret_keys:
+        entries += (f"            - name: {key}\n"
+                    "              valueFrom:\n"
+                    "                secretKeyRef:\n"
+                    "                  name: huahuo-api-env\n"
+                    f"                  key: {key}\n")
+    return template.replace(env, env + entries)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=("api", "worker", "scheduler", "admin", "h5", "web", "migrate"))
@@ -32,7 +72,9 @@ def main() -> None:
     if args.environment == "production":
         template = re.sub(r"(name: APP_ENV(?:,|\n)\s*value: )test\b", r"\1production", template)
         template = template.replace("https://h5-test.hzkeyouxiang.cn", "https://h5.huahuoai.net")
-        if "value: production" not in template or "hzkeyouxiang.cn" in template:
+        template = production_dependencies(template, args.role)
+        public_hosts = template.replace("https://auth.hzkeyouxiang.cn", "")
+        if "value: production" not in template or "hzkeyouxiang.cn" in public_hosts:
             parser.exit(1, "Invalid production workload environment\n")
     if args.role == "migrate":
         program = (root / "migrate-with-runtime-grants.mjs").read_text(encoding="utf-8")
