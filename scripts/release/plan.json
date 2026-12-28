@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261227-shared-asset-graph",
-  "baseRevision": "0238d1aa9971e9180ec4bd1e75f83621765a1737",
+  "id": "20261228-web-guide-description",
+  "baseRevision": "668e365dea4399000ca99ae26a5c4d620e315baa",
   "services": [
-    "h5"
+    "web"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "图谱组件与请求逻辑移到共享前端目录，继续使用原接口。"
+      "reason": "仅调整 Web 页面摘要。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 图谱改用共享组件。App 通道和 API 契约保持不变，Web 首页未引入图谱。",
-    "steps": "更新 H5 后验收图谱首屏、搜索、关联翻页、打开原件与返回。",
-    "recovery": "将 H5 恢复到上一版镜像并复查图谱入口。"
+    "impact": "为开发指南补充页面摘要。",
+    "steps": "核对首页与服务接入页的摘要和页面内容。",
+    "recovery": "恢复上一版 Web 镜像并检查两页。"
   },
   "smoke": "health"
 }
