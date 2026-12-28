@@ -5,7 +5,7 @@
 ## 接入配置
 
 - GitHub `production` 环境变量 `PRODUCTION_ACK_INSTANCE_ID`、`PRODUCTION_ACK_COMMAND_ID` 和 `PRODUCTION_ACK_ROLE_ARN` 分别指向正式 Master01、独立云助手命令及 `huahuo-server-production-ack-release`。角色只信任本仓库 production OIDC，仅能调用指定命令和读取回执。禁止复用测试角色和命令。
-- 在 Master01 安装受控的 [正式入口](../../deploy/k8s/run-production-control.sh)，云助手仅传入 `sha` 参数，值为完整 SHA 和运行 ID，以点连接。入口验证 GitHub 当前作业，使用 `/opt/huahuo-server` 和私有目录 `/var/lib/huahuo-production-ack`。服务端从受保护的 Git 提交归档发布脚本，使用独立状态与锁。
+- 在 Master01 安装受控的 [正式入口](../../deploy/k8s/run-production-control.sh)，云助手仅传入 `sha` 参数，值为完整 SHA 和运行 ID，以点连接。入口验证 GitHub 当前作业，使用 `/opt/huahuo-server` 和私有目录 `/var/lib/huahuo-production-ack`。宿主通过 GitHub API 核对 main 和提交树，复用本地已核对的提交。缺少提交时按完整 SHA 拉取。构建前后再次检查远端 main，从受保护的 Git 提交归档发布脚本，使用独立状态与锁。
 - 正式宿主配置 `HUAHUO_PRODUCTION_INSTANCE_ID`、`HUAHUO_PRODUCTION_ACK_CLUSTER_ID`、`HUAHUO_PRODUCTION_ACK_ENDPOINT` 和 `HUAHUO_PRODUCTION_ACR_REPOSITORY`。正式发布机需要 Docker Buildx、北京 ACR 内网推送权限及 ARM64 节点。实例角色只允许为正式集群申请临时凭据，签发 `ns-applications` 中 `huahuo-server-production-release` 的短期令牌。
 - 核对正式集群的命名空间、工作负载账号、Service、配置和 Secrets。核对正式 PostgreSQL 的 `HUAHUO_PRODUCTION_DB_HOST`、`HUAHUO_PRODUCTION_DATABASE` 和可选 `HUAHUO_PRODUCTION_DB_PORT`，使用 `verify-full` 和正式 CA，区分迁移与运行账号。核对 Redis、OSS、Auth 及应用密钥来源。`HUAHUO_PRODUCTION_ACK_SMOKE_ENV` 指向宿主私有文件，使用专用验收账号、工作区和短期授权。使用托管验收时，设置`HUAHUO_PRODUCTION_MANAGED_SMOKE=true`，私有文件只保留`SMOKE_USER_ID`和`SMOKE_WORKSPACE_ID`两行，按此顺序填写。预检核对专用账号、默认工作区和签名密钥。发布后 API 验收任务签发两分钟的 App 会话，执行既有六项 HTTPS 检查，结束时撤销本次会话。
 - 核对 Master01 反向代理和 ACK 上游。正式入口为 `api.huahuoai.net`、`h5.huahuoai.net` 和 `huahuoai.net`。确认 `www.huahuoai.net` 指向首页。正式配置准备完成后再启用仓库开关。
