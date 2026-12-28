@@ -1,33 +1,22 @@
 {
   "version": 1,
-  "id": "20261228-news-article-assets",
-  "baseRevision": "70209897856946c478e97d0f3ab9a0519f5e3b2a",
+  "id": "20261228-h5-app-download",
+  "baseRevision": "d5ddb061395708fdbde71766e8afd6686cb24423",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0097_news_article_assets.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261228-news-article-assets/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/world-feed.test.ts",
-      "caseName": "personal news feed shares article saves across feeds and keeps the binding through deletion and restore"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅增加可空文章 ID 和部分唯一索引，历史资产不回填。"
+      "reason": "新增公开的 H5 下载页面。只加载静态资源和已有下载地址，无数据读写、迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/config/config.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -42,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "资讯列表与详情返回当前账号的沉淀状态。创建资产按账号与文章去重，删除后保留关联。旧请求省略来源或提供原文网址继续可用。",
-    "steps": "0097 加可空列，建部分唯一索引时扫描资产表并短暂阻塞写入，遵守迁移锁及执行超时。验收列、索引和零外键后依次更新 Worker、Scheduler、API、Admin。H5 保持不变。",
-    "recovery": "迁移超时则事务回滚，复核账本与锁等待后再试。迁移已提交则保留扩展结构，暂停新版文章沉淀入口，按实际切换状态向前修复。"
+    "impact": "仅 H5 在 /download/app 和 /download/app/ 下加载独立下载页。沿用首页下载链接和二维码，根页面、协议、帮助、图谱和其他入口维持原有行为。接口、管理后台、Worker、Scheduler 与独立 Web 均无改动。",
+    "steps": "只更新测试环境 H5。检查就绪接口、入口脚本和静态资源。在电脑和手机宽度下直达并刷新下载页，核对二维码、iOS 与安卓链接、电脑端开发中状态和返回官网入口。",
+    "recovery": "如加载异常或下载入口不正确，按测试服恢复流程恢复已验收的上一个 H5 镜像并复查根页面、原有入口和就绪状态。无需数据库或配置恢复。"
   },
   "smoke": "health"
 }
