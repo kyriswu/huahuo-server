@@ -84,7 +84,7 @@ export class LinkMediaJobs {
 
   private async savePlan(attempt: Attempt, resolved: ResolvedLink, bucket: string) {
     // Only the original page URL is durable. Signed playback URLs can expire or change on each lookup.
-    const plan: ResolvedLink = { ...resolved, nodes: resolved.nodes.map(node => node.kind === 'markdown' ? node :
+    const plan: ResolvedLink = { ...resolved, nodes: resolved.nodes.map(node => node.kind !== 'media' ? node :
       { kind:node.kind, id:node.id, format:node.format, ...(node.title && {title:node.title}) }) };
     return transaction(this.pool,async tx => {
       if (!await lockOwnedAttemptTx(tx,attempt)) return;
@@ -119,7 +119,7 @@ export class LinkMediaJobs {
     // before combining a completed transcript with any newly fetched audio.
     if (fresh.nodes.length !== snapshot.nodes.length || snapshot.nodes.some((node,index) => {
       const next = fresh.nodes[index];
-      if (node.kind === 'markdown') return next?.kind !== 'markdown';
+      if (node.kind !== 'media') return next?.kind !== node.kind;
       return next?.kind !== 'media' || node.id !== next.id || node.format !== next.format;
     })) throw new LinkError('LINK_ACCESS_UNKNOWN');
     const current = fresh.nodes[part.node_index];

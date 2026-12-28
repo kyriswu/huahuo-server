@@ -12,7 +12,7 @@ const channelIcons = new Map<string, string>([
 
 export function linkChannelIconUrl(importedPlatform?: string, sourceUrl?: string) {
   const platform = importedPlatform ?? (sourceUrl && linkPlatformForUrl(sourceUrl));
-  return platform ? channelIcons.get(platform) : undefined;
+  return platform ? channelIcons.get(platform === 'wechat_channels' ? 'wechat' : platform) : undefined;
 }
 
 export async function readLinkCards(tx: pg.PoolClient, userId: string, assetIds: readonly string[]) {

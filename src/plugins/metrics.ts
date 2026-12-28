@@ -54,7 +54,7 @@ export function observeTaskMetrics(metrics: TaskMetrics | undefined, observe: (m
 const known = (value: string, values: readonly string[]) => values.includes(value) ? value : 'other';
 export const httpTraffic = (route: string) => route.startsWith('/internal/') ? 'internal' : route.startsWith('/admin') ? 'admin' : route.startsWith('/api/') ? 'public' : 'other';
 export const httpOutcome = (status: number) => status >= 500 ? 'server_error' : status >= 400 ? 'client_error' : status >= 300 ? 'redirect' : 'success';
-export const clientDependency = (value?: string) => known(value ?? '', ['funasr', 'justone', 'tikhub', 'document_parser', 'manticore', 'embedding', 'rerank', 'processing_node', 'voiceprint', 'typesafe', 'jevmodel', 'other']);
+export const clientDependency = (value?: string) => known(value ?? '', ['funasr', 'justone', 'tikhub', 'dataxapi', 'document_parser', 'manticore', 'embedding', 'rerank', 'processing_node', 'voiceprint', 'typesafe', 'jevmodel', 'other']);
 export const clientOperation = (value?: string) => known(value ?? '', ['transcribe', 'extract', 'search', 'bulk', 'submit', 'job_status', 'job_result', 'cancel', 'ack', 'embed', 'rerank', 'health', 'recognize', 'system_one', 'other']);
 
 /** One registry per running role, shared by its HTTP hooks and every BullMQ consumer. */

@@ -15,6 +15,7 @@ const hosts = {
   bilibili: ['www.bilibili.com', 'm.bilibili.com', 'bilibili.com', ...shortHosts.bilibili],
   douyin: ['www.douyin.com', 'douyin.com', 'www.iesdouyin.com', ...shortHosts.douyin],
   wechat: ['mp.weixin.qq.com'],
+  wechat_channels: ['weixin.qq.com', 'channels.weixin.qq.com'],
   xiaoyuzhou: ['www.xiaoyuzhoufm.com', 'xiaoyuzhoufm.com'],
 } as const;
 export type Platform = keyof typeof hosts | 'huahuo';
@@ -22,7 +23,14 @@ export function linkPlatformForUrl(input: string, huahuoHost?: string): Platform
   const url = URL.parse(input);
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return;
   for (const [platform, domains] of Object.entries(hosts)) {
-    if ((domains as readonly string[]).includes(url.hostname)) return platform as Platform;
+    if (!(domains as readonly string[]).includes(url.hostname)) continue;
+    if (platform === 'wechat_channels') {
+      const video = url.hostname === 'weixin.qq.com'
+        ? /^\/sph\/[\w-]+\/?$/u.test(url.pathname)
+        : /^\/(?:finder-preview|web)\/pages\/(?:feed|sph|qrcode)\/?$/u.test(url.pathname) && !!url.search;
+      if (!video) return;
+    }
+    return platform as Platform;
   }
   if (huahuoHost && url.hostname === huahuoHost) return 'huahuo';
 }
@@ -84,8 +92,24 @@ export class LinkError extends DomainError {
 export interface LinkMediaSource { urls: string[] }
 export type LinkNode =
   | { kind: 'markdown'; value: string }
+  | { kind: 'transcript'; value: string }
   | { kind: 'media'; id: string; title?: string; url?: string; sources?: LinkMediaSource[]; format: 'audio' | 'video' };
 export interface ResolvedLink { platform: Platform; title: string; nodes: LinkNode[] }
+
+/** Persist only the provider's opaque continuation, never its API key or signed URLs. */
+export interface LinkTranscriptState {
+  provider: 'dataxapi'; platform: 'wechat_channels'; job?: string; poll: number; started: number;
+}
+export interface LinkResolutionRun {
+  taskId: string;
+  transcript?: LinkTranscriptState;
+  admit: (state: LinkTranscriptState) => Promise<void>;
+}
+export class LinkTranscriptPending extends Error {
+  constructor(readonly state: LinkTranscriptState, readonly delayMs: number) {
+    super('LINK_TRANSCRIPT_PENDING');
+  }
+}
 
 // Normalize before handing a provider-supplied URL to an extractor which also accepts local paths.
 export function mediaUrl(value: unknown): string | undefined {
@@ -98,6 +122,12 @@ export function renderLink({ platform, title, nodes }: ResolvedLink, transcripts
   const sections: string[] = [];
   let contentType: 'article' | 'video' | 'audio' = 'article';
   for (const [index, node] of nodes.entries()) {
+    if (node.kind === 'transcript') {
+      if (!node.value.trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
+      contentType = 'video';
+      sections.push(plainText(node.value));
+      continue;
+    }
     if (node.kind === 'markdown') {
       sections.push(node.value);
       continue;
@@ -113,7 +143,7 @@ export function renderLink({ platform, title, nodes }: ResolvedLink, transcripts
   return { platform, title: [...title.trim()].slice(0, 240).join(''), contentType, markdown };
 }
 export interface LinkProvider {
-  resolve(platform: Platform, url: string, signal: AbortSignal, partIndex?: number):
+  resolve(platform: Platform, url: string, signal: AbortSignal, partIndex?: number, run?: LinkResolutionRun):
     Promise<Omit<ResolvedLink,'platform'> & { resolvedPart?: number }>;
 }
 export class LinkExtractor {
@@ -121,12 +151,12 @@ export class LinkExtractor {
     huahuoHost?: string; huahuo?: LinkProvider; xiaoyuzhou?: LinkProvider;
   } = {}) {}
 
-  async resolve(url: string, signal: AbortSignal, partIndex?: number): Promise<ResolvedLink> {
+  async resolve(url: string, signal: AbortSignal, partIndex?: number, run?: LinkResolutionRun): Promise<ResolvedLink> {
     signal.throwIfAborted();
     const platform = identifyPlatform(url, this.options.huahuoHost);
     const adapter = platform === 'huahuo' || platform === 'xiaoyuzhou' ? this.options[platform] : this.provider;
     if (!adapter) throw new LinkError('LINK_SOURCE_UNAVAILABLE');
-    const { title, nodes, resolvedPart } = await adapter.resolve(platform, url, signal, partIndex);
+    const { title, nodes, resolvedPart } = await adapter.resolve(platform, url, signal, partIndex, run);
     signal.throwIfAborted();
     if (!title.trim() || !nodes.length) throw new LinkError('LINK_ACCESS_UNKNOWN');
     // A provider with per-CID playback can defer signed URLs for other parts.
@@ -142,8 +172,8 @@ export class LinkExtractor {
     return { platform, title: [...title.trim()].slice(0, 240).join(''), nodes };
   }
 
-  async extract(url: string, signal: AbortSignal) {
-    const resolved = await this.resolve(url, signal);
+  async extract(url: string, signal: AbortSignal, run?: LinkResolutionRun) {
+    const resolved = await this.resolve(url, signal, undefined, run);
     if (resolved.nodes.some(node => node.kind === 'media')) throw new LinkError('LINK_ASR_UNAVAILABLE');
     return renderLink(resolved, new Map());
   }

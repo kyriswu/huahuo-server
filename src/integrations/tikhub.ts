@@ -69,7 +69,7 @@ export class TikHubAdapter implements LinkProvider {
   }
 
   async resolve(platform: Platform, original: string, signal: AbortSignal, partIndex?: number) {
-    if (platform === 'huahuo' || platform === 'xiaoyuzhou') throw new LinkError('LINK_SOURCE_UNAVAILABLE');
+    if (platform === 'wechat_channels' || platform === 'huahuo' || platform === 'xiaoyuzhou') throw new LinkError('LINK_SOURCE_UNAVAILABLE');
     if (identifyPlatform(original) !== platform) throw new LinkError('LINK_UNSUPPORTED');
     if (!this.token) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
     if (platform === 'wechat') {

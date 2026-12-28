@@ -4,7 +4,7 @@
 
 ## 1. 模块边界
 
-[Worker](../src/modules/tasks/queue.ts#L76) 通过工厂创建解析器。在 `src/integrations/link-resolution/` 内集中注册和创建适配器，复用 [LinkExtractor、LinkProvider 和 ResolvedLink](../src/lib/link-extraction/index.ts#L83)。业务层只传链接和取消信号，获取包含来源、标题、有序图文或媒体节点及纯图片标记的统一结果。
+[Worker](../src/modules/tasks/queue.ts#L76) 通过工厂创建解析器。在 `src/integrations/link-resolution/` 内集中注册和创建适配器，复用 [LinkExtractor、LinkProvider 和 ResolvedLink](../src/lib/link-extraction/index.ts#L83)。业务层传入链接、取消信号和本次任务的转写上下文，获取包含来源、标题、有序图文或媒体节点及纯图片标记的统一结果。
 
 ```ts
 const extractor = createLinkExtractor(config, providerStatus.record);
@@ -16,7 +16,7 @@ const result = await extractor.resolve(url, signal);
 
 ## 2. 供应商接入与执行规则
 
-抖音、小红书、B 站和微信公众号是内容来源，JustOneAPI 是供应商。四个来源的初始配置均为 `justone`。每个来源只保存一个供应商 ID。新增供应商后，原配置保持不变。
+抖音、小红书、B 站、微信公众号和微信视频号的初始配置均为 `justone`。五个来源均可选择 DataXAPI，视频号之外的四个来源也可选 TikHub。每个来源只保存一个供应商 ID。新增供应商后，原配置保持不变。
 
 1. 新供应商在接口目录声明唯一 ID、显示名称、支持的来源和所用接口，实现 `resolve`。在工厂注册适配器、配置 Worker 凭据并补齐契约测试。官方健康检查可在状态模块单独接入。已有供应商、业务流程和后台菜单无需改动。
 2. Worker 在每次任务执行开始时读取当前配置快照。已开始的解析继续使用原供应商。保存后新开始的执行，包括排队任务、后续重试和恢复执行，使用新配置，无需重启。正在转写的任务不会因保存而重新发起。
@@ -54,6 +54,22 @@ Worker 从 `TIKHUB_API_TOKEN` 读取 Bearer 凭据，仅发送至 `https://api.t
 
 在接入环境中给所有处理 content 队列的 Worker 配置相同凭据，更新 Worker 后确认候选可用。健康展示只证明后台收到了配置和状态报告，不能证明 Token 有效或余额充足。仅在所有角色均已部署新版本后保存非默认选择。若需回退旧版本，先手动切回 JustOneAPI 并确认非默认键已清除。
 
+### 2.3 DataXAPI
+
+在处理 `extraction` 队列的 Worker 配置 `DATAXAPI_KEY`。相关角色都升级后，由超级管理员在「配置 → 三方平台配置」按来源手动切换。已受理的视频号转写沿用原平台直到结束，切换后应保留旧凭据直至在途任务完成。后台读取 Worker 上报的候选和最近调用结果，提供[官方状态](https://dataxapi.com/zh/status/)入口，不额外发起付费探测。外部世界采集配置独立。
+
+| 来源 | DataXAPI 接口 | 处理方式 |
+| --- | --- | --- |
+| 微信视频号 | [逐字稿](https://dataxapi.com/zh/apis/wechat_channels/videos/transcript/get/) | 仅支持 `weixin.qq.com/sph/`。直接使用完整正文，保留视频类型，跳过媒体下载和 FunASR |
+| 微信公众号 | [文章详情](https://dataxapi.com/zh/apis/wechat_mp/articles/get/) | 优先保存 Markdown 图文，缺失时使用正文。拒绝纯音视频、已知试读或不完整结果 |
+| 抖音 | [作品详情](https://dataxapi.com/zh/apis/douyin/videos/get/) | 图集保序，视频取 `ext.video_url` |
+| 小红书 | [笔记详情](https://dataxapi.com/zh/apis/xiaohongshu/notes/get/)、[视频详情](https://dataxapi.com/zh/apis/xiaohongshu/videos/get/) | 带 `type=video` 直接查视频。其他链接先查笔记，确认视频且缺地址时才补查同一篇视频。补查有独立详情费用 |
+| B 站 | [媒体文件](https://dataxapi.com/zh/apis/bilibili/videos/media/get/) | 先用 B 站公开目录核验访问权限、单 P 和 CID。只取对应音轨。指定后续分集或多 P 稿件停止导入，需要分 P 时保留原供应商 |
+
+[适配器](../src/integrations/dataxapi.ts)使用固定 HTTPS 地址和 `view=full`，限制响应大小、超时及单次价格。抖音、小红书、B 站的视频使用现有 FunASR 工作流及其算力调度规则。这三类来源均未注册 DataXAPI 转写接口。
+
+[视频号转写续查](../src/modules/content-assets/link-transcript.ts)在首次请求前固定供应商，按提交时的 `FUNASR_TASK_CREDITS` 预留一次积分。收到 `processing` 后保存任务凭证和轮次，按建议间隔重新排队，下一轮只带 `job` 取稿。同一步重试使用相同幂等键，最多 240 轮或 23 小时。按[供应商计费规则](https://dataxapi.com/zh/docs/billing/)设置视频号两小时的价格上限。原文、纲要任务与积分结算同事务提交，终态失败或取消释放预留。供应商账单与用户积分独立。无新增表或客户端字段。
+
 ## 3. 后台「三方平台配置」
 
 在[后台导航](../admin-ui/src/console.tsx)的「配置」分类下增加独立菜单「三方平台配置」，与「运行配置」「AI 模板配置」同级。桌面端和移动端均可进入。
@@ -68,7 +84,7 @@ Worker 从 `TIKHUB_API_TOKEN` 读取 Bearer 凭据，仅发送至 `https://api.t
 
 ### 3.2 接口健康展示
 
-按供应商和内容来源分组，显示接口用途、路径及版本、官方健康状态、官方检查时间、最近一次实际调用结果及时间。切换后仍保留 JustOneAPI 的健康信息，方便管理员判断何时切回。以下为[现有 JustOneAPI 适配器](../src/integrations/link-resolution/catalog.ts)使用的全部 8 个 GET 路径。
+按供应商和内容来源分组，显示接口用途、路径及版本、官方健康状态、官方检查时间、最近一次实际调用结果及时间。切换后仍保留 JustOneAPI 的健康信息，方便管理员判断何时切回。以下为[现有 JustOneAPI 适配器](../src/integrations/link-resolution/catalog.ts)使用的全部 10 个 GET 路径。
 
 | 内容来源 | 接口用途 | 路径 | 调用条件 |
 |---|---|---|---|
@@ -79,6 +95,8 @@ Worker 从 `TIKHUB_API_TOKEN` 读取 Bearer 凭据，仅发送至 `https://api.t
 | 小红书 | 视频详情补查 | `/api/xiaohongshu/get-note-detail/v6` | V1 视频缺少可用直链 |
 | B 站 | 分享链接转换 | `/api/bilibili/share-url-transfer/v1` | 本地未取得 BV 号 |
 | B 站 | 视频详情 | `/api/bilibili/get-video-detail/v2` | 取得 BV 号后 |
+| 微信视频号 | 作品详情 | `/api/weixin-channels/get-video-basic-info/v1` | 分享链接获取作品 ID |
+| 微信视频号 | 视频下载地址 | `/api/weixin-channels/get-video-download-url/v1` | 获取临时媒体地址 |
 | 微信公众号 | 文章详情 | `/api/weixin/get-article-detail/v6` | 解析公众号文章 |
 
 - JustOneAPI 官方状态显示「健康、可用、少量可用、基本不可用、暂无数据」。检查未启用、采集失败或数据过期时明确标注。通过无需业务凭据的 `GET /status/api-health/detail?api=接口路径` 获取官方等级。参见[官方抖音详情文档](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2)。
@@ -101,7 +119,7 @@ Worker 从 `TIKHUB_API_TOKEN` 读取 Bearer 凭据，仅发送至 `https://api.t
 | 接入新供应商 | 注册后不改变任何现有选择。仅支持的来源出现新选项。没有候选时按钮置灰 |
 | 手动切换 | 只将抖音从 A 切到 B。执行中的请求不受影响，后续抖音解析只调用 B，其他来源不变。重启后仍用 B，手动切回后只用 A |
 | 故障与恢复 | B 连续返回 503、超时或官方报告异常时，A 的业务调用次数始终为零。B 恢复后配置不变。另测初始选择 A 故障时同样不会调用 B |
-| 健康展示 | JustOneAPI 8 个接口分别展示官方和实际调用结果。TikHub 展示一个官方平台状态和 6 个接口最近调用。覆盖报告过期、缓存异常和暂无调用。页面刷新不发起第三方请求 |
+| 健康展示 | JustOneAPI 10 个接口分别展示官方和实际调用结果。TikHub 展示一个官方平台状态和 6 个接口最近调用。覆盖报告过期、缓存异常和暂无调用。页面刷新不发起第三方请求 |
 | 管理权限与并发 | 拒绝越权、未知目标、不支持的来源及旧版本写入。取消不改变配置。成功切换与切回均有审计记录 |
 | 任务恢复 | 沿用[媒体节点校验](../src/modules/content-assets/link-media.ts#L115)，切换后来源、节点位置、平台原生 ID 和格式须与快照一致。无法确认时停止，避免重复创建资产、转写或计费 |
 

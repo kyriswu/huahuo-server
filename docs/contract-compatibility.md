@@ -1,3 +1,7 @@
+## DataXAPI 链接导入（2026-12-28）
+
+沿用 `POST /api/v1/link-extractions` 和 `GET /api/v1/link-extractions/{taskId}`。视频号逐字稿继续以 `contentType=video` 返回，原文和纲要仍分别记录状态。未改变公开接口契约，未写入 Apifox。[验收记录](acceptance/link-extraction.md#dataxapi-后台接入和转写分流)
+
 ## P11 领域精选
 
 标签树、领域页及领域文章列表的 display 均增加布尔值 featured，默认 false。Apifox 三个既有条目已更新并回读，16 个响应示例通过校验。[精选领域](acceptance/news-feed.md#精选领域)

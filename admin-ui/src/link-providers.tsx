@@ -17,6 +17,11 @@ const labels: Record<string,string> = {
   HEALTHY:'健康', DEGRADED:'可用', UNHEALTHY_PARTIAL:'少量可用', UNHEALTHY_ZERO:'基本不可用', UNKNOWN:'暂无数据',
   ERROR:'检查失败', STALE:'已过期', success:'成功', failed:'调用失败', restricted:'内容受限或无效',
 };
+const dataXNotes:Record<string,string> = {
+  bilibili:'仅支持单 P，取音轨后交给 FunASR 转写。多 P 稿件将停止导入，避免重复写入第一集。',
+  wechat_channels:'支持 weixin.qq.com/sph/ 分享链接。直接使用 DataXAPI 逐字稿，不重复提交 FunASR。暂不支持预览页和二维码页。',
+  wechat:'支持图文和文字文章，暂不支持纯音频、纯视频。',
+};
 function status(value:string|null, empty:string, platform=false) {
   if (!value) return <span className="text-console-muted">{empty}</span>;
   const tone = ['HEALTHY','success'].includes(value) ? 'success' : ['failed','UNHEALTHY_ZERO','ERROR'].includes(value)
@@ -91,6 +96,8 @@ export function LinkProvidersPage({editable,csrfToken,onSessionExpired}:{
             <div className="flex-1 min-w-0">
               <strong className="inline-block w-24">{source.label}</strong>{data.providers[source.selected]}
               {data.workerReady&&!source.available.includes(source.selected)&&<Pill tone="warning">未配置凭据</Pill>}
+              {source.selected==='dataxapi'&&dataXNotes[source.id]&&
+                <div className="mt-1 text-xs text-console-muted">{dataXNotes[source.id]}</div>}
               <div className="mt-1 text-xs text-console-muted">
                 {last ? '最近调用 · '+data.providers[last.provider]+' · '+labels[last.outcome!]+' · '+new Date(last.called!).toLocaleString('zh-CN') : '暂无调用'}
                 {editable && !alternatives.length && data.workerReady && ' · 暂无可切换的供应商'}
@@ -104,7 +111,14 @@ export function LinkProvidersPage({editable,csrfToken,onSessionExpired}:{
       {Object.entries(data.providers).map(([id,name])=>{
         const platform=data.platformHealth?.[id];
         return <section key={id} className="surface">
-        <header className="surface-heading"><h2>{name} {platform?'平台健康与接口调用':'接口健康'}</h2><span className="text-xs text-console-muted">每分钟刷新</span></header>
+        <header className="surface-heading"><h2>{name} {id==='dataxapi'?'接口调用':platform?'平台健康与接口调用':'接口健康'}</h2><span className="text-xs text-console-muted">每分钟刷新</span></header>
+        {id==='dataxapi' && <div className="border-b border-console-line p-4 text-xs text-console-muted">
+          {data.workerReady&&!data.sources.some(s=>s.available.includes(id))&&
+            <p className="mb-1">内容 Worker 尚未配置 DATAXAPI_KEY，配置后可手动切换。</p>}
+          <p className="mb-1">仅微信视频号使用 DataXAPI 逐字稿。抖音、小红书和 B 站单 P 视频沿用 FunASR 转写。</p>
+          <a href="https://dataxapi.com/zh/status/" target="_blank" rel="noreferrer">查看官方状态</a>
+          <span> · 最近调用仅统计实际导入请求，不额外发起付费探测。</span>
+        </div>}
         {platform && <div className="flex flex-wrap items-center justify-between gap-3 border-b border-console-line p-4">
           <div><strong>官方平台状态</strong>
             <p className="mt-1 text-xs text-console-muted">仅检查平台及其基础服务，各业务接口请参考最近调用结果。</p>
@@ -112,11 +126,11 @@ export function LinkProvidersPage({editable,csrfToken,onSessionExpired}:{
           <div>{status(platform.level,'暂无报告',true)}{time(platform.checked)}</div>
         </div>}
         {data.endpoints.filter(e=>e.provider===id).map(e=><div key={e.path}
-          className={'grid gap-3 border-b border-console-line last:border-none p-4 items-center '+(platform
+          className={'grid gap-3 border-b border-console-line last:border-none p-4 items-center '+(platform||id==='dataxapi'
             ? 'grid-cols-1 md:grid-cols-[minmax(0,1fr)_11rem]' : 'grid-cols-2 md:grid-cols-[minmax(0,1fr)_11rem_11rem]')}>
-          <div className={platform?'':'col-span-2 md:col-span-1'}><strong>{data.sources.find(s=>s.id===e.source)?.label} · {e.label}</strong>
+          <div className={platform||id==='dataxapi'?'':'col-span-2 md:col-span-1'}><strong>{data.sources.find(s=>s.id===e.source)?.label} · {e.label}</strong>
             <div className="font-mono break-all text-xs text-console-muted mt-1">{e.path}</div></div>
-          {!platform && <div><span className="text-xs text-console-muted mr-2">官方</span>{status(e.level,id==='justone'?'暂无报告':'未接入')}{time(e.checked)}</div>}
+          {!platform && id!=='dataxapi' && <div><span className="text-xs text-console-muted mr-2">官方</span>{status(e.level,'暂无报告')}{time(e.checked)}</div>}
           <div><span className="text-xs text-console-muted mr-2">最近调用</span>{status(e.outcome,'暂无调用')}{time(e.called)}</div>
         </div>)}
       </section>;})}
@@ -126,6 +140,8 @@ export function LinkProvidersPage({editable,csrfToken,onSessionExpired}:{
           <p>当前使用 {data.providers[change.source.selected]}，选择新的供应商</p>
           <Radio.Group className="my-4" value={change.target} onChange={e=>setChange({...change,target:e.target.value})}
             options={change.source.available.filter(id=>id!==change.source.selected).map(value=>({value,label:data.providers[value]}))}/>
+          {change.target==='dataxapi'&&dataXNotes[change.source.id]&&
+            <Alert className="mb-3" showIcon type="warning" title={dataXNotes[change.source.id]}/>}
           <p>保存后，后续{change.source.label}解析仅使用 {data.providers[change.target]}。执行中的请求和其他来源不受影响。切回时需再次手动操作。</p>
         </>}
       </Modal>

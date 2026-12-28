@@ -1,3 +1,7 @@
+## DataXAPI 链接导入（2026-12-28）
+
+Compose 将可选的 `DATAXAPI_KEY` 仅传给 Worker。测试发布前已核对配置注入来源，并在测试 Worker 私密配置中新增和回读该键。发布时校验 Worker 配置与角色范围，依次滚动 Worker、Scheduler、API 和 Admin。无需数据库迁移。H5 和 Web 保持原状。[验收记录](acceptance/link-extraction.md#2026-12-28-dataxapi-五条真实链接完整导入)
+
 ## P11 领域精选
 
 仅 Admin 和 API 读取或编辑精选标记，复用已有 JSONB 字段，无迁移。本次尚未部署。[精选领域](acceptance/news-feed.md#精选领域)

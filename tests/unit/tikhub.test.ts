@@ -4,7 +4,7 @@ import { LinkProviderStatus } from '../../src/integrations/link-resolution/statu
 import type { Dependencies } from '../../src/plugins/dependencies.js';
 
 const signal = () => AbortSignal.timeout(2000);
-const linkProviders = {douyin:'tikhub',xiaohongshu:'tikhub',bilibili:'tikhub',wechat:'tikhub'} as const;
+const linkProviders = {douyin:'tikhub',xiaohongshu:'tikhub',bilibili:'tikhub',wechat:'tikhub',wechat_channels:'justone'} as const;
 const id = '697c0eee000000000a03c308';
 const note = 'https://www.xiaohongshu.com/explore/'+id;
 const douyin = 'https://www.douyin.com/video/7372484719365098803';
@@ -148,13 +148,13 @@ describe('TikHub protocol using synthetic responses',()=>{
     });
     await status.checkOfficial(fetchImpl);
     const result=await status.snapshot();
-    expect(result.filter(item=>item.level==='HEALTHY')).toHaveLength(7);
+    expect(result.filter(item=>item.level==='HEALTHY')).toHaveLength(9);
     expect(result.find(item=>item.path.endsWith('get-note-detail/v6'))?.level).toBe('UNHEALTHY_ZERO');
     expect(result.filter(item=>item.provider==='tikhub'&&item.level===null)).toHaveLength(6);
     expect(await status.platformHealth()).toEqual({tikhub:{level:'HEALTHY',checked:expect.any(Number)}});
     expect([...values.values()].join()).not.toContain('secret');
     expect(JSON.stringify(result)).not.toContain('secret');
-    expect(fetchImpl).toHaveBeenCalledTimes(9);
+    expect(fetchImpl).toHaveBeenCalledTimes(11);
     for(const [input,init] of fetchImpl.mock.calls){
       const url=new URL(String(input));
       if(url.hostname==='api.tikhub.io')expect(url.href).toBe('https://api.tikhub.io/api/v1/health/deep');

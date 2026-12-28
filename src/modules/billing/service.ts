@@ -23,13 +23,19 @@ export class BillingService {
  // then use the owned records loaded/created in this transaction.
  private async requireReferences(tx: pg.PoolClient,userId:string,input:{taskId?:string|null;reservationId?:string|null;runId?:string|null}) {
   if(input.taskId){
-   const task=(await tx.query<{workspace_id:string|null}>(`SELECT t.workspace_id FROM tasks t
+   const task=(await tx.query<{workspace_id:string|null;kind:string}>(`SELECT t.workspace_id,t.kind FROM tasks t
      LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id
      WHERE t.id=$1 AND t.user_id=$2 AND (w.id IS NOT NULL OR
-       (t.workspace_id IS NULL AND t.kind=$3 AND t.external_reference='funasr:'||t.id::text))
-     FOR SHARE OF t`,[input.taskId,userId,funAsrTaskKind])).rows[0];
+       (t.workspace_id IS NULL AND t.kind=$3 AND t.external_reference='funasr:'||t.id::text) OR
+       (t.workspace_id IS NULL AND t.kind=$4 AND starts_with(t.external_reference,'link-transcript:dataxapi:')
+         AND t.cancel_requested_at IS NULL AND t.state IN ('running','failed')))
+     FOR SHARE OF t`,[input.taskId,userId,funAsrTaskKind,linkExtractionKind])).rows[0];
    if(!task)throw new DomainError(404,'TASK_NOT_FOUND');
-   if(task.workspace_id===null && !(await tx.query(`SELECT 1 FROM funasr_jobs j WHERE j.task_id=$1 AND (
+   if(task.workspace_id===null && task.kind===linkExtractionKind) {
+    const owned=await tx.query(`SELECT 1 FROM tasks t JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
+      WHERE t.id=$1 AND t.user_id=$2 AND i.workspace_id IS NULL`,[input.taskId,userId]);
+    if(!owned.rowCount)throw new DomainError(404,'TASK_NOT_FOUND');
+   } else if(task.workspace_id===null && !(await tx.query(`SELECT 1 FROM funasr_jobs j WHERE j.task_id=$1 AND (
      EXISTS (SELECT 1 FROM content_assets a WHERE a.content_asset_id=j.asset_id AND a.user_id=$2 AND a.state='active')
      OR EXISTS (SELECT 1 FROM chat_attachment_contents c JOIN resources r USING(user_id,resource_id,object_version)
        WHERE j.chat_media_kind IS NOT NULL AND c.task_id=j.task_id AND c.resource_id=j.resource_id

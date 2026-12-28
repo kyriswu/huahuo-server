@@ -1,9 +1,9 @@
 import { createTestTaskEngine } from '../support/task-engine.js';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { loadConfig } from '../../src/config/config.js';
-import { migrate } from '../../src/db/migrate.js';
+import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { ApplicationMetrics, listenMetrics, closeMetrics } from '../../src/plugins/metrics.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
@@ -12,12 +12,11 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { hash, queues, type QueueName } from '../../src/modules/tasks/model.js';
 import { insertFixtureUser } from './jwt-fixture.js';
 
-const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL;
-if (!migrationUrl || !/^huahuo_test_/.test(new URL(migrationUrl).pathname.slice(1))) throw new Error('TEST_DB_REQUIRED');
-const cfg = loadConfig('worker', { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'silent',
-  DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL, REDIS_KEY_PREFIX: 'metrics-' + randomUUID() });
-const migrator = loadConfig('migrate', { DATABASE_URL: migrationUrl });
-const root = poolFor(migrator), workerPool = poolFor(cfg);
+// Due counts scan the entire Outbox. Other tests' delayed deliveries can mature between scrapes.
+const databases = isolatedDatabaseFixture('metrics');
+let database: ReturnType<typeof databases.open>;
+let cfg: ReturnType<typeof loadConfig>;
+let root: ReturnType<typeof poolFor>, workerPool: ReturnType<typeof poolFor>;
 const userId = randomUUID(), workspaceId = randomUUID();
 const total = (body: string, kind: string, result: string) => body.split('\n')
   .filter(line => line.startsWith('task_processing_attempts_total{') && line.includes(`kind="${kind}"`) && line.includes(`result="${result}"`))
@@ -35,11 +34,21 @@ async function queued(kind = 'demo.digest', queue: QueueName = 'maintenance') {
     VALUES(gen_random_uuid()::text,$1,$2,$3,'queued',$4,$5,$6,now()-interval '1 second')`, [id, kind, queue, userId, workspaceId,input]);
   return id;
 }
-beforeAll(async () => {
-  await migrate(migrator); await insertFixtureUser(root, userId);
+beforeAll(() => databases.prepare(), 30_000);
+beforeEach(async () => {
+  database = databases.open();
+  cfg = loadConfig('worker', { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'silent',
+    DATABASE_URL: database.url('WORKER'), REDIS_KEY_PREFIX: 'metrics-' + randomUUID() });
+  root = poolFor(loadConfig('migrate', { DATABASE_URL: database.url('MIGRATION') }));
+  workerPool = poolFor(cfg);
+  await insertFixtureUser(root, userId);
   await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'metrics fixture',true,$3)", [workspaceId, userId, randomUUID()]);
 }, 20000);
-afterAll(async () => { await Promise.all([root.end(), workerPool.end()]); });
+afterEach(async () => {
+  await Promise.all([root?.end(), workerPool?.end()]);
+  database?.close();
+}, 15_000);
+afterAll(() => databases.close(), 15_000);
 
 it('counts committed attempt results once, excluding rollback, expired leases, duplicates and unknown external outcomes', async () => {
   const metrics = new ApplicationMetrics(cfg);
@@ -79,7 +88,7 @@ it('counts committed attempt results once, excluding rollback, expired leases, d
 
 it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from the Scheduler', async () => {
   const schedulerCfg = loadConfig('scheduler', { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'silent',
-    DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL, REDIS_KEY_PREFIX: cfg.queuePrefix });
+    DATABASE_URL: database.url('SCHEDULER'), REDIS_KEY_PREFIX: cfg.queuePrefix });
   const pool = poolFor(schedulerCfg);
   const publisher = new QueuePublisher(schedulerCfg);
   const metrics = new ApplicationMetrics(schedulerCfg);
@@ -144,11 +153,6 @@ it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from t
     await publisher.close();
     await closeMetrics(listener);
     await pool.end();
-    await root.query('DELETE FROM task_outbox WHERE task_id=ANY($1::uuid[])', [taskIds]);
-    await root.query('DELETE FROM task_events WHERE task_id=ANY($1::uuid[])', [taskIds]);
-    await root.query('DELETE FROM task_attempts WHERE task_id=ANY($1::uuid[])', [taskIds]);
-    await root.query('DELETE FROM task_results WHERE task_id=ANY($1::uuid[])', [taskIds]);
-    await root.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [taskIds]);
   }
 });
 

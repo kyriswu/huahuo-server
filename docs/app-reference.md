@@ -1,3 +1,7 @@
+## 链接供应商切换（2026-12-28）
+
+只读核对 App `535fcb2`，工作树干净。`lib/features/home/presentation/cd_paste_asset_link_sheet.dart`（SHA-256 前 16 位 `e2c32d32dfa62e2f`）提取链接，`lib/features/home/data/cd_content_asset_repository.dart`（`40932289ac5989b3`）提交并轮询 `/api/v1/link-extractions`。供应商与续查凭证留在服务端。App 仍按两分钟轮询上限处理，长视频可能在客户端停止轮询后才完成。
+
 ## 外部世界检索切片（2026-12-26）
 
 只读核对 App 快照 `2644634d`。`lib/features/home/data/cd_external_world_repository.dart` 第 165、245 行通过 `/api/v1/news/` 读取信息流和领域文章。切片在服务端建索引时生成，客户端接口沿用现有契约。[重建与验收](acceptance/external-world.md#外部世界统一切片与重建)
