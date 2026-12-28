@@ -4,13 +4,14 @@ umask 077
 started_at=$(date +%s)
 
 if [[ $# -lt 1 || $# -gt 2 || ! "$1" =~ ^[a-f0-9]{40}(\.[1-9][0-9]{0,15})?$ || ( $# == 2 && "$2" != --rollout ) ]]; then
-  printf '%s\n' 'Usage: bash verify-from-ecs.sh TEST_COMMIT_SHA [--rollout]' >&2
+  printf '%s\n' 'Usage: bash verify-from-ecs.sh COMMIT_SHA [--rollout]' >&2
   exit 2
 fi
 
 sha=${1%%.*}
 approval=
 if [[ "$1" != "$sha" ]]; then
+  [[ "${HUAHUO_RELEASE_ENVIRONMENT:-test}" == test ]] || exit 2
   [[ "${2:-}" == --rollout ]] || exit 2
   approval=${1#*.}
   if [[ "${HUAHUO_TEST_CONTROL_RUN:-}" != "$approval" ]]; then
@@ -56,28 +57,67 @@ report() {
 }
 trap report EXIT
 
-state_dir=${HUAHUO_TEST_ACK_STATE_DIR:-/var/lib/huahuo-test-ack}
+environment=${HUAHUO_RELEASE_ENVIRONMENT:-test}
+case "$environment" in
+  test)
+    state_dir=${HUAHUO_TEST_ACK_STATE_DIR:-/var/lib/huahuo-test-ack}
+    source_dir=${HUAHUO_TEST_SOURCE_CHECKOUT:?Set the dedicated Server Git checkout}
+    repository=${HUAHUO_TEST_ACR_REPOSITORY:?Set the authorized ACR VPC repository}
+    context=${HUAHUO_TEST_ACK_CONTEXT:?Set the test ACK kubeconfig context}
+    cluster=c9a2fc630daa742ee85b5d0e2e7bbbaac
+    branch=test
+    gateway_host=test-api.hzkeyouxiang.cn
+    h5_host=h5-test.hzkeyouxiang.cn
+    bootstrap=${HUAHUO_TEST_ACK_BOOTSTRAP_EMPTY_DB:-false}
+    build_platform=${HUAHUO_TEST_BUILD_PLATFORM:-}
+    smoke_env=${HUAHUO_TEST_ACK_SMOKE_ENV:-}
+    ;;
+  production)
+    [[ -z "$approval" && "$sha" == "${HUAHUO_PRODUCTION_CONTROL_SHA:?}" && "${HUAHUO_PRODUCTION_CONTROL_RUN:?}" =~ ^[1-9][0-9]{0,15}$ ]] || exit 1
+    state_dir=/var/lib/huahuo-production-ack
+    source_dir=/opt/huahuo-server
+    repository=${HUAHUO_PRODUCTION_ACR_REPOSITORY:?}
+    context=huahuo-server-production
+    cluster=${HUAHUO_PRODUCTION_ACK_CLUSTER_ID:?}
+    branch=main
+    gateway_host=api.huahuoai.net
+    h5_host=h5.huahuoai.net
+    bootstrap=false
+    if [[ -z "$rollout" ]]; then
+      [[ "$sha" == "${HUAHUO_PRODUCTION_BOOTSTRAP_SHA:?}" ]] || exit 1
+      bootstrap=true
+    fi
+    [[ ! -e "$state_dir/maintenance-pending.json" && ! -L "$state_dir" ]] || exit 1
+    [[ -z "${HUAHUO_TEST_CONTROL_RUN:-}" && -z "${HUAHUO_TEST_CONTROL_SHA:-}" ]] || exit 1
+    [[ "$repository" != "${HUAHUO_TEST_ACR_REPOSITORY:-}" && -z "${HUAHUO_TEST_ACK_NODE_IMAGE:-}" ]] || exit 1
+    build_platform=linux/arm64
+    smoke_env=${HUAHUO_PRODUCTION_ACK_SMOKE_ENV:?}
+    [[ -f "$smoke_env" && -r "$smoke_env" && ! -L "$smoke_env" && "$smoke_env" != "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]] || exit 1
+    ;;
+  *) exit 1 ;;
+esac
 mkdir -p -- "$state_dir"
 log_file=$(mktemp "$state_dir/verify.$sha.XXXXXX")
 exec >>"$log_file" 2>&1
 
 control_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$control_dir/release-progress.sh"
-source_dir=${HUAHUO_TEST_SOURCE_CHECKOUT:?Set the dedicated Server Git checkout}
-repository=${HUAHUO_TEST_ACR_REPOSITORY:?Set the authorized ACR VPC repository}
-context=${HUAHUO_TEST_ACK_CONTEXT:?Set the test ACK kubeconfig context}
 if [[ ! "$repository" =~ ^huahuoai-docker-hub-registry-vpc\.cn-beijing\.cr\.aliyuncs\.com/[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$ ]]; then
   stage=registry
-  printf '%s\n' 'The test release requires the Beijing ACR VPC registry and a namespace/repository path.' >&2
+  printf '%s\n' 'The release requires the Beijing ACR VPC registry and a namespace/repository path.' >&2
   exit 1
 fi
 
 exec 9>"$state_dir/verify.lock"
 flock -n 9
 
-bootstrap=${HUAHUO_TEST_ACK_BOOTSTRAP_EMPTY_DB:-false}
 verification_args=(--context "$context")
 db_target() {
+  if [[ "$environment" == production ]]; then
+    verification_args+=(--expected-db-host "${HUAHUO_PRODUCTION_DB_HOST:?}"
+      --expected-db-port "${HUAHUO_PRODUCTION_DB_PORT:-5432}" --expected-database "${HUAHUO_PRODUCTION_DATABASE:?}")
+    return
+  fi
   verification_args+=(--expected-db-host "${HUAHUO_TEST_ACK_EXPECTED_DB_HOST:?Set the designated test database host}"
     --expected-db-port "${HUAHUO_TEST_ACK_EXPECTED_DB_PORT:-5432}"
     --expected-database "${HUAHUO_TEST_ACK_EXPECTED_DATABASE:?Set the designated test database name}")
@@ -85,7 +125,7 @@ db_target() {
 case "$bootstrap" in
   false) ;;
   true)
-    if [[ -n "$rollout" || -e "$state_dir/first-release.json" ]]; then
+    if [[ -n "$rollout" || -e "$state_dir/first-release.json" || -e "$state_dir/last-release.json" ]]; then
       printf '%s\n' 'The first ACK release is already recorded.'
       exit 1
     fi
@@ -95,12 +135,12 @@ case "$bootstrap" in
   *) printf '%s\n' 'The ACK bootstrap setting must be true or false.'; exit 1 ;;
 esac
 
-# The fixed caller has already verified a successful push CI for this test SHA.
+# The fixed caller has verified successful push CI for the selected branch.
 # Recheck the tip on the build host and use only the committed Git archive.
-verify_test_tip() {
-  git -C "$source_dir" fetch --quiet --no-tags origin refs/heads/test
+verify_branch_tip() {
+  git -C "$source_dir" fetch --quiet --no-tags origin "refs/heads/$branch"
   if [[ "$(git -C "$source_dir" rev-parse --verify FETCH_HEAD)" != "$sha" ]]; then
-    printf '%s\n' 'The requested candidate is no longer the test tip.'
+    printf '%s\n' 'The requested candidate is no longer the branch tip.'
     exit 1
   fi
 }
@@ -117,7 +157,7 @@ if [[ -n "$approval" ]]; then
       and .actor.id==5120703 and .triggering_actor.id==5120703) | .display_title')
   [[ "$run_title" == "Test ACK maintenance $sha" ]] || exit 1
 fi
-verify_test_tip
+verify_branch_tip
 if [[ -n "$approval" ]]; then
   curl --noproxy '*' -fsS --max-time 12 \
     "https://api.github.com/repos/kyriswu/huahuo-server/actions/workflows/release-smoke-check.yml/runs?branch=test&event=push&status=success&head_sha=$sha&per_page=10" |
@@ -137,9 +177,9 @@ else
   mkdir -m 0700 -- "$credentials_dir"
 fi
 chmod 0700 "$credentials_dir"
-export KUBECONFIG="$credentials_dir/test-kubeconfig"
+export KUBECONFIG="$credentials_dir/$environment-kubeconfig"
 if ! credential_result=$(bash "$control_dir/refresh-test-credentials.sh" cn-beijing \
-    c9a2fc630daa742ee85b5d0e2e7bbbaac "$KUBECONFIG" "$context" 2>&1); then
+    "$cluster" "$KUBECONFIG" "$context" 2>&1); then
   reason=CREDENTIAL_REFRESH_FAILED
   if [[ "$credential_result" =~ ^TEST_ACK_CREDENTIAL_[A-Z_]+$ ]]; then reason=${credential_result#TEST_ACK_}; fi
   failure_report=$(mktemp "$state_dir/credential-failure.XXXXXX")
@@ -149,7 +189,7 @@ fi
 [[ "$credential_result" == TEST_ACK_CREDENTIAL_REFRESHED ]]
 stage=source
 
-if [[ "$rollout" == --rollout ]]; then
+if [[ "$rollout" == --rollout && "$environment" == test ]]; then
   scope=$(python3 -I "$control_dir/test-release-scope.py" "$source_dir" "$sha")
   if [[ -n "${HUAHUO_TEST_CONTROL_LANE:-}" && "$scope" != "$HUAHUO_TEST_CONTROL_LANE" ]]; then
     # A voiceprint merge may also carry an older unshipped Server plan. The
@@ -176,7 +216,6 @@ if [[ "$rollout" == --rollout ]]; then
   esac
 fi
 
-gateway_host=test-api.hzkeyouxiang.cn
 gateway=https://$gateway_host
 gateway_smoke() {
   local path response status
@@ -207,7 +246,7 @@ read_release_deployments() {
 deployment_matches() {
   local expected_digests="$1"
   shift
-  if [[ "$check_h5" == false ]]; then set -- "$@" --allow-unready-h5; fi
+  if [[ "$check_h5" == false && "$environment" == test ]]; then set -- "$@" --allow-unready-h5; fi
   read_release_deployments "$expected_digests" |
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository" "$@"
 }
@@ -269,7 +308,7 @@ if [[ -n "$rollout" ]]; then
   release_progress services "${selected_services[@]/api-server/api}"
   update_web=$(jq -r '.services | index("web") != null' <<<"$prepared_state")
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
-  if [[ "$with_h5" == true && -z "$approval" ]]; then
+  if [[ "$environment" == test && "$with_h5" == true && -z "$approval" ]]; then
     check_h5=$(jq -r '.services | any(. == "h5" or . == "api-server")' <<<"$prepared_state")
   fi
   resume_queue_maintenance=false
@@ -306,6 +345,9 @@ if [[ -n "$rollout" ]]; then
     # The live role digests and the required gateway checks just passed.
     # Never rebuild or replay SQL to recover a missing Actions receipt.
     digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' "$last_release")
+    if [[ "$environment" == production ]]; then
+      deployment_details=$(jq -ce '.deployment | select(.services | length > 0)' "$last_release")
+    fi
     result=deployed
     release_progress verified
     exit 0
@@ -333,7 +375,7 @@ cd -- "$source_dir"
 stage=build
 release_progress building
 build_started=$SECONDS
-image=$(bash "$control_dir/build-and-push.sh" "$sha" "$repository" "${HUAHUO_TEST_BUILD_PLATFORM:-}")
+image=$(bash "$control_dir/build-and-push.sh" "$sha" "$repository" "$build_platform")
 build_seconds=$((SECONDS - build_started))
 digest=${image##*@}
 if [[ "$image" != "$repository@$digest" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
@@ -343,22 +385,29 @@ fi
 printf 'Candidate %s -> %s\n' "$sha" "$digest"
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   stage=source
-  verify_test_tip
+  verify_branch_tip
 fi
 if [[ -n "$rollout" ]]; then
   stage=baseline
   deployment_matches "$baseline_digests" "${baseline_flags[@]}"
 fi
+if [[ "$environment" == production ]]; then
+  stage=gateway-preflight
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --env-file "$smoke_env" --env "SMOKE_BASE_URL=$gateway" \
+    --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
+    "$image" node --input-type=module -e 'import {readSmokeConfig} from "/tmp/release-smoke.mjs"; readSmokeConfig()'
+fi
 if [[ "$update_h5" == true ]]; then
   stage=h5-preflight
   docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --env APP_ENV=test --env SERVICE_ROLE=h5 --env HOST=0.0.0.0 --env PORT=3000 \
-    --env H5_PUBLIC_BASE_URL=https://h5-test.hzkeyouxiang.cn \
+    --env "APP_ENV=$environment" --env SERVICE_ROLE=h5 --env HOST=0.0.0.0 --env PORT=3000 \
+    --env "H5_PUBLIC_BASE_URL=https://$h5_host" \
     "$image" node --input-type=module -e '
       import {access} from "node:fs/promises";
       import {loadH5Config} from "./dist/config/h5.js";
       const config = loadH5Config();
-      if (config.publicBaseUrl !== "https://h5-test.hzkeyouxiang.cn" || config.port !== 3000) throw new Error("H5_CONFIG_INVALID");
+      if (config.publicBaseUrl !== process.env.H5_PUBLIC_BASE_URL || config.port !== 3000) throw new Error("H5_CONFIG_INVALID");
       await access("dist/h5-ui/index.html");'
   python3 "$control_dir/release-h5.py" --context "$context" --image "$image" --check-only
 fi
@@ -380,13 +429,13 @@ if [[ -n "$approval" ]]; then
     'length == 1 and (.[0] | .database == "complete" and .deployments == "complete" and .lastApplied == $target)' \
     "$failure_report" >/dev/null
 fi
-if [[ -n "$rollout" ]]; then
+if [[ -n "$rollout" || "$environment" == production ]]; then
   stage=gateway-smoke
   release_progress gateway
   gateway_smoke
-  if [[ -z "$approval" && -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
+  if [[ -z "$approval" && -n "$smoke_env" ]]; then
     docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
-      --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
+      --env-file "$smoke_env" --env "SMOKE_BASE_URL=$gateway" \
       --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
       "$image" node /tmp/release-smoke.mjs
   fi
@@ -398,8 +447,8 @@ if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
 fi
 if [[ "$check_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-smoke
-    curl --noproxy '*' --resolve h5-test.hzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
-      https://h5-test.hzkeyouxiang.cn/health/ready |
+    curl --noproxy '*' --resolve "$h5_host:443:127.0.0.1" -fsS --max-time 8 \
+      "https://$h5_host/health/ready" |
       jq -e '.success==true and .data.service=="h5" and .data.status=="ready"' >/dev/null
     if [[ "$update_h5" == true ]]; then release_progress checked h5; fi
 fi
@@ -444,14 +493,14 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
     deployment_details=null
   fi
   release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
-  jq -c --arg run "$approval" --arg control "${HUAHUO_TEST_CONTROL_SHA:-}" --arg run_id "${HUAHUO_TEST_CONTROL_RUN:-}" \
+  jq -c --arg run "$approval" --arg control "${HUAHUO_PRODUCTION_CONTROL_SHA:-${HUAHUO_TEST_CONTROL_SHA:-}}" --arg run_id "${HUAHUO_PRODUCTION_CONTROL_RUN:-${HUAHUO_TEST_CONTROL_RUN:-}}" \
     --argjson deployment "$deployment_details" '
     if $deployment == null then . else . + {deployment:$deployment} end
     | if $control=="" then . else . + {controlSha:$control,runId:$run_id} end
     | if $run=="" then . else . + {maintenanceRun:$run} end' \
     <<<"$release_record_json" >"$release_record"
   mv -- "$release_record" "$state_dir/$record_name"
-  if [[ -n "$rollout" ]]; then
+  if [[ -n "$rollout" || "$environment" == production ]]; then
     result=deployed
     release_progress verified
   fi

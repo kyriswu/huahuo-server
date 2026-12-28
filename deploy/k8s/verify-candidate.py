@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Verify a candidate Server image and optionally release it to test ACK."""
+"""Verify a candidate Server image and optionally release it to the selected ACK cluster."""
 
 import argparse
 import copy
 import json
+import os
 import re
 import subprocess
 import sys
@@ -13,6 +14,9 @@ from pathlib import Path
 from release_progress import emit
 
 NAMESPACE = "ns-applications"
+ENVIRONMENT = os.environ.get("HUAHUO_RELEASE_ENVIRONMENT", "test")
+if ENVIRONMENT not in ("test", "production"):
+    raise ValueError("invalid release environment")
 RUNTIME_ROLES = ("api", "worker", "scheduler", "admin")
 QUEUE_RESET_VERSIONS = [52]
 ROLES = (*RUNTIME_ROLES, "migrate")
@@ -35,7 +39,7 @@ try {
   const rolling = ['rollout-config', 'migrate-incremental'].includes(action);
   const config = loadConfig(process.env.SERVICE_ROLE);
   const url = new URL(config.databaseUrl);
-  if (config.appEnv !== 'test' || url.hostname.toLowerCase() !== host.toLowerCase()
+  if (config.appEnv !== '__DEPLOY_ENV__' || url.hostname.toLowerCase() !== host.toLowerCase()
       || (url.port || '5432') !== port || url.search || url.hash
       || decodeURIComponent(url.pathname.slice(1)) !== database
       || decodeURIComponent(url.username) !== expectedRole) throw new Error();
@@ -109,7 +113,10 @@ def kubectl(context, operation, *arguments, source=None, timeout=COMMAND_TIMEOUT
 
 def read_workload(context, role, image):
     renderer = Path(__file__).with_name("render.py")
-    manifest = run([sys.executable, str(renderer), role, "--image", image], f"render {role}")
+    command = [sys.executable, str(renderer), role, "--image", image]
+    if ENVIRONMENT == "production":
+        command.extend(["--environment", ENVIRONMENT])
+    manifest = run(command, f"render {role}")
     operation = f"parse {role} workload"
     parsed = kubectl(
         context, operation, "create", "--dry-run=client", "--validate=false", "-o", "json", "-f", "-",
@@ -127,7 +134,7 @@ def read_workload(context, role, image):
         expected_role = "api-server" if role == "api" else role
         env = {entry["name"]: entry.get("value") for entry in container["env"]}
         if (pod.get("initContainers") or container["image"] != image
-                or env.get("APP_ENV") != "test" or env.get("SERVICE_ROLE") != expected_role):
+                or env.get("APP_ENV") != ENVIRONMENT or env.get("SERVICE_ROLE") != expected_role):
             raise ValueError
     except (KeyError, ValueError, AttributeError, TypeError):
         raise VerificationError(f"unexpected manifest for {role}") from None
@@ -136,7 +143,7 @@ def read_workload(context, role, image):
 
 def target_command(role, target, action):
     host, port, database = target
-    return ["node", "--input-type=module", "-e", TARGET_GUARD, host, str(port), database, DB_ROLES[role], action]
+    return ["node", "--input-type=module", "-e", TARGET_GUARD.replace("__DEPLOY_ENV__", ENVIRONMENT), host, str(port), database, DB_ROLES[role], action]
 
 
 def submit_job(context, job):
@@ -238,7 +245,7 @@ def wait_for_job(context, job, timeout=JOB_WAIT_SECONDS):
 def verify_result(source, success, role, stage, *, allowed_migrations=(), maintenance=False):
     if not success:
         if source == {"status": "failed", "code": "RELEASE_DATABASE_NOT_INITIALIZED"}:
-            raise VerificationError("database is uninitialized; initialize the test database separately",
+            raise VerificationError("database is uninitialized; initialize the database separately",
                                     reason="DATABASE_NOT_INITIALIZED")
         if isinstance(source, dict) and source.get("status") == "failed":
             code = source.get("code")
@@ -332,7 +339,7 @@ def check_shared_resources(context, workloads):
             or spec.get("selector") != selector or not any(
                 port.get("port") == 3000 and port.get("targetPort") == "http"
                 for port in spec.get("ports", []))):
-        raise VerificationError("existing API Service does not match the test API Deployment")
+        raise VerificationError("existing API Service does not match the API Deployment")
     kubectl(context, "read workload ServiceAccount", "get", "serviceaccount/sa-huahuo-server", "-o", "name")
 
 
@@ -358,7 +365,7 @@ def migrate_empty_database(context, workload, target):
             or type(current) is not int or not 1 <= current <= 9999
             or result.get("applied") != list(range(1, current + 1))):
         raise VerificationError(f"first database migration did not report a complete fresh history ({job})")
-    print(f"Initialized test database with migrations 1–{current} ({job})", flush=True)
+    print(f"Initialized {ENVIRONMENT} database with migrations 1–{current} ({job})", flush=True)
 
 
 def migrate_existing_database(context, workload, target, history, progress, *, maintenance=False, queue_worker=None):
@@ -433,7 +440,7 @@ def deploy_first(context, workloads):
         kubectl(context, f"create {role} Deployment", "create", "-f", "-", source=json.dumps(workloads[role]))
         kubectl(context, f"wait for {role} readiness", "rollout", "status", f"deployment/huahuo-{role}",
                 f"--timeout={ROLLOUT_SECONDS}s", timeout=ROLLOUT_SECONDS + 5)
-    print("Created four test Server Deployments and verified their readiness", flush=True)
+    print(f"Created four {ENVIRONMENT} Server Deployments and verified their readiness", flush=True)
 
 
 def get_deployment(context, role, *, timeout=COMMAND_TIMEOUT_SECONDS):
@@ -495,10 +502,10 @@ def prepare_rollout(context, workloads, image, *, roles=RELEASE_ORDER, resume_qu
                 or (role == "scheduler" and replicas not in ((0, 1) if resume_queue else (1,)))
                 or template["serviceAccountName"] != candidate["template"]["spec"]["serviceAccountName"]
                 or template.get("initContainers") or len(containers) != 1 or containers[0]["name"] != role
-                or env.get("APP_ENV") != "test" or env.get("SERVICE_ROLE") != expected_role
+                or env.get("APP_ENV") != ENVIRONMENT or env.get("SERVICE_ROLE") != expected_role
                 or not re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", containers[0]["image"])
                 or (not resume_queue and not deployment_ready(deployment))):
-            raise VerificationError(f"existing {role} is not a ready test Deployment matching the release controls")
+            raise VerificationError(f"existing {role} is not a ready Deployment matching the release controls")
         deployments[role] = deployment
         # An image-only patch preserves the live configuration. Verify against that same configuration.
         pods[role] = {**template, "containers": [{**containers[0], "image": image}]}
@@ -743,13 +750,13 @@ def release_maintenance(context, original, workloads, pods, target, history, ima
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--context", required=True, help="Explicit test cluster kubeconfig context")
+    parser.add_argument("--context", required=True, help="Explicit cluster kubeconfig context")
     parser.add_argument("--image", required=True, help="Image pinned by sha256 digest")
     parser.add_argument("--services", nargs="+", choices=("api-server", "worker", "scheduler", "admin", "h5", "web"),
                         help="Reviewed plan services to update; static web services are released by the caller")
     release_mode = parser.add_mutually_exclusive_group()
-    release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh test database")
-    release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")
+    release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh database")
+    release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing Deployments by digest")
     parser.add_argument("--check-external", action="store_true",
                         help="Run the reviewed plan's external checks even when API is not updated")
     parser.add_argument("--automatic-migrations", type=migration_versions,
@@ -790,6 +797,8 @@ def main():
                 or args.rollout_deadline is None or args.automatic_migrations or roles != RELEASE_ORDER):
             parser.error("maintenance requires approved versions, a bounded existing rollout and all database roles")
     target = None
+    if ENVIRONMENT == "production" and maintenance:
+        parser.error("test maintenance is unavailable for production")
     if args.bootstrap_empty_db or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", args.expected_database or "")):

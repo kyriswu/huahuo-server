@@ -24,6 +24,18 @@ class VerifierJobDiagnosticsTest(unittest.TestCase):
                 manifest = (manifests / f"{role}.yaml").read_text(encoding="utf-8")
                 self.assertRegex(manifest, r"(?m)^ {6}nodeSelector:\n {8}kubernetes\.io/arch: arm64$")
 
+    def test_production_manifests_use_the_production_environment_and_h5_origin(self):
+        for role in (*ROLES, "h5", "web", "migrate"):
+            with self.subTest(role=role):
+                manifest = release.run([release.sys.executable, str(Path(__file__).with_name("render.py")),
+                                        role, "--image", NEW, "--environment", "production"], "render")
+                self.assertIn("value: production", manifest)
+                self.assertNotIn("hzkeyouxiang.cn", manifest)
+                if role == "h5":
+                    self.assertIn("https://h5.huahuoai.net", manifest)
+                if role == "migrate":
+                    self.assertIn("config.appEnv !== 'production'", manifest)
+
     def test_reports_the_worker_outline_collection_check(self):
         source = {"status": "passed", "stage": "config", "role": "worker",
                   "automaticReleaseReady": True, "result": {"checkCount": 1, "assetOutlines": "accessible"}}

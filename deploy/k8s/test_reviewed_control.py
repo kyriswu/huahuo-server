@@ -48,6 +48,9 @@ set -eu
 printf '%s' "$1" >"$REVIEWED_CALL"
 printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\\n' "${1%%.*}" "$FIXTURE_DIGEST"
 """)
+        smoke = self.repo / "scripts/release/smoke.mjs"
+        smoke.parent.mkdir(parents=True)
+        smoke.write_text("export {}")
         self.git("add", ".")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "reviewed control")
         self.control = self.git("rev-parse", "HEAD")
@@ -92,6 +95,36 @@ printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\\n' "${1%%.*}
         self.assertEqual(self.call.read_text(), CANDIDATE)
         self.assertEqual(json.loads(result.stdout), {"version": 1, "sha": CANDIDATE, "status": "deployed",
                          "digest": self.digest, "controlSha": self.control, "runId": RUN})
+
+    def test_production_requires_the_active_approved_job_and_exact_main(self):
+        self.run_info.update(workflow_id=419300434, path=".github/workflows/main-release-readiness.yml")
+        self.job.update(name="部署到正式 K8S 集群", steps=[
+            {"name": "核对正式环境身份和主线提交", "conclusion": "success"},
+            {"name": "执行部署并核对正式 K8S 集群回执", "status": "in_progress"},
+        ])
+        wrapper = self.root / "production.sh"
+        script = WRAPPER.with_name("run-production-control.sh").read_text()
+        wrapper.write_text(script.replace("/opt/huahuo-server", str(self.repo))
+                           .replace("/var/lib/huahuo-production-ack", str(self.root)))
+        fixture = self.root / "api.json"
+        env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+               "REVIEWED_API_FIXTURE": str(fixture), "REVIEWED_CALL": str(self.call), "FIXTURE_DIGEST": self.digest}
+
+        def invoke():
+            fixture.write_text(json.dumps({"run": self.run_info, "jobs": {"total_count": 1, "jobs": [self.job]}}))
+            return subprocess.run(["bash", str(wrapper), self.control + "." + RUN],
+                                  env=env, capture_output=True, text=True, timeout=10)
+
+        self.assertNotEqual(invoke().returncode, 0)
+        env["HUAHUO_PRODUCTION_BOOTSTRAP_SHA"] = self.control
+        self.job["steps"][1]["status"] = "queued"
+        self.assertNotEqual(invoke().returncode, 0)
+        self.assertFalse(self.call.exists())
+        self.job["steps"][1]["status"] = "in_progress"
+        result = invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.call.read_text(), self.control)
+        self.assertEqual(json.loads(result.stdout)["runId"], RUN)
 
     def test_main_advancing_before_the_command_is_received_stops_before_execution(self):
         self.git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "new main")
