@@ -100,7 +100,9 @@ export async function sendVersion(v, read, post, current, applied = readAppliedR
   const { test } = await verifySource(read, v);
   const delivered = await existingDelivery(read, v, test);
   if (delivered) return delivered;
-  const state = await applied(read, { onlyLane: 'server' });
+  // The deployment job records the image. The separate public check confirms the applied SHA.
+  // onlyLane is for identifying the current target before that check runs.
+  const state = await applied(read, { voiceprint: false });
   check(state.server.verified && !state.server.uncertain, 'VERSION_TEST_ENVIRONMENT');
   const { direct, tree, candidatePlan } = findOrBuildTree(test, v.head, state.server.sha);
   let branch = v.ref,
@@ -294,8 +296,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           ? e.message
           : 'VERSION_OPERATION_FAILED'),
     );
-    if (e.message === 'VERSION_BRANCH_RULES')
-      console.error('请在仓库设置的 server-version-branches 规则中加入登记的原分支。versions/ 下的分支自动匹配。');
     process.exitCode = 1;
   }
 }
