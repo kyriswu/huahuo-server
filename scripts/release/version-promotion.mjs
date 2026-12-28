@@ -294,6 +294,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           ? e.message
           : 'VERSION_OPERATION_FAILED'),
     );
+    if (e.message === 'VERSION_BRANCH_RULES')
+      console.error('请在仓库设置的 server-version-branches 规则中加入登记的原分支。versions/ 下的分支自动匹配。');
     process.exitCode = 1;
   }
 }

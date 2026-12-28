@@ -53,10 +53,29 @@ export async function branchHead(read, ref) {
   check(row.ref === 'refs/heads/' + ref && row.object?.type === 'commit' && isSha(row.object.sha), 'VERSION_REF');
   return row.object.sha;
 }
+async function verifyVersionRules(read, v) {
+  if (v.kind === 'hotfix' && v.prs.length === 1 && v.prs[0] === null) return;
+  const rules = await read('/rules/branches/' + encodeURIComponent(v.ref));
+  check(
+    Array.isArray(rules) &&
+      rules.some((r) => r.type === 'pull_request') &&
+      rules.some((r) => r.type === 'non_fast_forward') &&
+      rules.some(
+        (r) =>
+          r.type === 'required_status_checks' &&
+          r.parameters?.strict_required_status_checks_policy &&
+          r.parameters.required_status_checks?.some(
+            (c) => c.context === 'Server CI' && (c.integration_id == null || c.integration_id === 15368),
+          ),
+      ),
+    'VERSION_BRANCH_RULES',
+  );
+}
 export async function verifySource(read, v) {
   validVersion(v);
   const [main, head, test] = await Promise.all(['main', v.ref, 'test'].map((ref) => branchHead(read, ref)));
   check(main === v.main && head === v.head && head !== main && ancestor(main, head), 'VERSION_MOVED');
+  await verifyVersionRules(read, v);
   // A new name cannot turn test's integration merges into a release branch.
   const testCommits = git('rev-list', '--first-parent', test, '^' + main)
     .split('\n')
@@ -109,7 +128,8 @@ export async function verifyTasks(read, v) {
     // A clean merge of updated main can be verified independently of commit messages.
     if (ps.length === 2 && isMainSync(commit, v.main)) continue;
     check(
-      ps.length === 1 && paths(ps[0], commit).every((p) => p === planPath || p.startsWith('scripts/release/changes/')),
+      (ps.length === 1 || ps.length === 2) &&
+        paths(ps[0], commit).every((p) => p === planPath || p.startsWith('scripts/release/changes/')),
       'VERSION_UNASSIGNED_COMMIT',
     );
   }

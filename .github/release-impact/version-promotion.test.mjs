@@ -42,8 +42,12 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
   git('switch', '-q', 'spring');
   git('merge', '--no-ff', '-qm', 'A', 'task-a');
   const mergeA = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'plan-review');
   write('scripts/release/plan.json', plan(main, 'spring'));
-  const head = commit('reviewed plan');
+  commit('reviewed plan');
+  git('switch', '-q', 'spring');
+  git('merge', '--no-ff', '-qm', 'release plan PR', 'plan-review');
+  const head = git('rev-parse', 'HEAD');
   const repo = { id: 1415659399, full_name: 'kyriswu/huahuo-server' };
   const describe = (name, sha) => ({ ref: name, sha, repo });
   const prs = new Map([
@@ -63,7 +67,19 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
     posted = [],
     trees = new Map();
   let num = 10;
+  let rules = [
+    { type: 'non_fast_forward' },
+    { type: 'pull_request' },
+    {
+      type: 'required_status_checks',
+      parameters: {
+        strict_required_status_checks_policy: true,
+        required_status_checks: [{ context: 'Server CI', integration_id: 15368 }],
+      },
+    },
+  ];
   async function read(path) {
+    if (path.startsWith('/rules/branches/')) return rules;
     const ref = path.split('/git/ref/heads/')[1];
     if (ref) return { ref: 'refs/heads/' + ref, object: { type: 'commit', sha: refs[ref] } };
     if (path.startsWith('/git/matching-refs/heads/')) return [];
@@ -130,6 +146,10 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
   };
   const current = async () => true;
   const applied = async () => ({ server: { sha: refs.test, verified: true } });
+  const enforced = rules;
+  rules = [];
+  await assert.rejects(verifySource(read, draft), /VERSION_BRANCH_RULES/);
+  rules = enforced;
   const sent = await sendVersion(draft, read, post, current, applied);
   assert.equal(sent.head.ref, 'spring');
   assert.equal(sent.base.ref, 'test');

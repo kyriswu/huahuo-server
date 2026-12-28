@@ -10,6 +10,8 @@
 
 版本和热修从 main 切出。AI 根据已审记录选择所属版本，任务 PR 只进该版本。所有人都可提 PR。原版本或热修分支送测后保留，最终从同一个原分支向 main 提 PR。
 
+已登记的版本分支使用 GitHub 的 PR、合并前更新分支并通过 `Server CI`和禁止强推规则。`versions/` 下的名字自动匹配，例如 `versions/spring`。使用其他名字时，由仓库 owner 在[版本分支规则](https://github.com/kyriswu/huahuo-server/rules/30677803)追加该原分支的完整名称。Actions 送测前读取这个分支实际生效的规则。单项热修可以直接从 main 建立修复分支，再走送测、独立 CI 和本人主线确认。
+
 ## 权限与当前状态
 
 | 操作 | 已保存的权限限制 |
