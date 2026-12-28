@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error Release tooling uses dependency-free JavaScript.
-import { candidateTree, preparePromotion, propose, releaseEvidence } from '../../scripts/release/promote-test.mjs';
+import { candidateTree, preparePromotion, releaseEvidence } from '../../scripts/release/promote-test.mjs';
 
 const repo = { id: 1415659399, full_name: 'kyriswu/huahuo-server' };
 const main = 'a'.repeat(40), test = 'b'.repeat(40), tree = 'c'.repeat(40), sha = 'd'.repeat(40);
@@ -44,47 +44,24 @@ function fixture() {
     if (!(key in data)) throw Error('Unexpected read ' + key);
     return data[key];
   };
-  const writes: string[] = [];
-  const post = async (path: string, body: Record<string, unknown>) => {
-    writes.push(path);
-    if (path === '/git/trees') return { sha: tree };
-    if (path === '/git/commits') {
-      expect(body.parents).toEqual([main, test]);
-      return { sha };
-    }
-    if (path === '/git/refs') {
-      expect(body).toEqual({ ref: 'refs/heads/' + branch, sha });
-      data['/git/ref/heads/' + branch] = ref(branch, sha);
-      return {};
-    }
-    if (path === '/pulls') {
-      expect(body).toMatchObject({ head: branch, base: 'main' });
-      return { number: 99, head: { sha }, base: { sha: main } };
-    }
-    throw Error('Unexpected write ' + path);
-  };
-  return { context, read, post, data, writes, ci, run, check, deploy };
+  return { context, read, data, ci, run, check, deploy };
 }
 
 describe('test to main proposals', () => {
-  it('binds the server receipt to its public check and opens only a PR', async () => {
-    const { context, read, post, writes } = fixture();
+  it('binds the read-only preview to public evidence', async () => {
+    const { context, read } = fixture();
     const plan = await preparePromotion(context, read, build);
     expect(plan).toMatchObject({ status: 'ready', ci: 11, runId: 22, services: ['h5'], branch });
-    expect(await propose(context, plan, read, post)).toMatchObject({ status: 'created', number: 99 });
-    expect(writes).toEqual(['/git/trees', '/git/commits', '/git/refs', '/pulls']);
+
   });
 
   it('keeps manual runs read-only and skips already merged or stale versions', async () => {
-    const { context, read, data, post, writes } = fixture();
+    const { context, read, data } = fixture();
     expect((await preparePromotion(context, read, () => null)).status).toBe('already-synced');
-    const plan = await preparePromotion(context, read, build);
-    await expect(propose({ ...context, eventName: 'workflow_dispatch' }, plan, read, post)).rejects.toThrow('PROPOSAL_ONLY');
     data['/git/ref/heads/test'] = ref('test', sha);
     expect((await preparePromotion(context, read, build)).status).toBe('no-current-deployment');
     data['/git/ref/heads/main'] = ref('main', sha);
     expect((await preparePromotion(context, read, build)).status).toBe('main-moved');
-    expect(writes).toEqual([]);
   });
 
   it.each(['fork', 'wrong-ci', 'failed', 'newer-ci', 'attempt', 'skipped', 'missing-ack', 'other-run', 'incomplete'])('rejects %s evidence', async kind => {
@@ -105,24 +82,6 @@ describe('test to main proposals', () => {
     const { context, read, data } = fixture();
     data['/pulls?state=all&base=main&head=kyriswu:' + branch + '&per_page=1'] = [{ number: 42, state }];
     expect(await preparePromotion(context, read, build)).toMatchObject({ number: 42, status: state === 'closed' ? 'closed-pr' : 'existing-pr' });
-  });
-
-  it('stops before creating refs on drift or a mismatched remote tree', async () => {
-    const { context, read, post, writes, data } = fixture();
-    const plan = await preparePromotion(context, read, build);
-    await expect(propose(context, plan, read, async () => ({ sha: test }))).rejects.toThrow('TREE_MISMATCH');
-    data['/git/ref/heads/main'] = ref('main', sha);
-    await expect(propose(context, plan, read, post)).rejects.toThrow('REF_MOVED');
-    expect(writes).toEqual(['/git/trees', '/git/commits']);
-  });
-
-  it('does not overwrite a colliding proposal branch', async () => {
-    const { context, read, post, writes, data } = fixture();
-    const plan = await preparePromotion(context, read, build);
-    data['/git/matching-refs/heads/' + branch] = [ref(branch, sha)];
-    data['/git/commits/' + sha] = { tree: { sha: tree }, parents: [{ sha: main }] };
-    await expect(propose(context, plan, read, post)).rejects.toThrow('BRANCH_COLLISION');
-    expect(writes).toEqual([]);
   });
 
   it('uses Git to preserve main controls, including file additions and removals', () => {
@@ -158,10 +117,8 @@ describe('test to main proposals', () => {
 
   it('keeps the App out of preview and excludes production, approval and merge actions', () => {
     const workflow = readFileSync('.github/workflows/promote-test.yml', 'utf8');
-    expect(workflow).toContain("vars.SERVER_PROMOTION_ENABLED == 'true'");
-    expect(workflow).toContain("github.event_name == 'workflow_run' && github.ref == 'refs/heads/main'");
-    expect(workflow).toContain('environment: server-promotion');
-    expect(workflow.split('  propose:')[0]).not.toContain('secrets.');
+    expect(workflow).toContain('workflow_dispatch:');
+    expect(workflow).not.toMatch(/workflow_run:|SERVER_PROMOTION_ENABLED|environment: server-promotion|secrets\./);
     expect(workflow).not.toMatch(/production|id-token:|pull_request_target|gh pr merge|--auto|allow-auto-merge/i);
     expect(readFileSync('scripts/release/promote-test.mjs', 'utf8')).not.toMatch(/\/merge['`"]|\/reviews|enablePullRequestAutoMerge/);
   });

@@ -5,10 +5,10 @@
 ## 分支与环境的含义
 
 - `main` 是受保护的发布控制分支。
-- `test` 是 Git 分支：提供测试服务器实际运行的业务代码和本期发布清单，镜像按选定的 test 提交构建。
+- `test` 只提供验证用业务代码和测试执行清单，允许含有其他版本的内容。
 - 测试／生产环境是部署目标及各自配置，不是分支名称；正式生产尚未接入，不能从 main 的存在推定生产已部署。
 
-团队通过 PR 合入 `test`，等待合并提交的 push CI。main/test 同步通过 PR 完成，本地开发使用 `test`。
+版本和热修从 main 切出。AI 根据已审记录选择所属版本，任务 PR 只进该版本。所有人都可提 PR。原版本或热修分支送测后保留，最终从同一个原分支向 main 提 PR。
 
 ## 权限与当前状态
 
@@ -34,7 +34,7 @@ main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求
 ## 发布测试版本
 
 1. 用测试环境实际成功 SHA 整理本期影响，准备 release plan 与 PR 上线清单。业务、SQL、ENV 变化必须修改 `scripts/release/plan.json`；计划更新表达本次需要发布，原数据库/配置/兼容验收仍执行。
-2. 创建 test PR 后启用 GitHub 原生 Auto-merge；CI 与负责人审核满足后由 GitHub 合并。AI 可直接设置，无需 owner 对普通 test 业务逐次确认。发布控制变更与 Skill 先由 owner 审核合入 main，再同步 test；main 不自动合并。
+2. 确认来源与清单。允许直接送测时优先取原分支。若最新 test 未被包含或清单基准不同，从 test 建临时送测分支，合入原 SHA 并单独审查测试清单。拒绝把 test 并回原分支。确认能保留原分支和提交历史再对送测 PR 用原生 Auto-merge。控制变更与 Skill 先由 owner 审核合入 main。
 3. 核对合并提交的 push CI 和 `release:review` 输出。兼容项存在 `false` 的候选应先完成发布前置条件。
 4. 按[测试服务器发布](test-server-release.md)完成 ACK 切换与验收。CI 结果和发布结果分别记录。
 
@@ -48,23 +48,18 @@ main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求
 
 ## main 的自动准备与生产门禁
 
-### 从通过验收的 test 准备主线 PR
+### 原分支提案
 
-任何有提案权限的成员都可以手动向 main 提 PR。自动化只代为准备普通 Server 变更。**仅 owner 在 PR 页面手动合并**。核对 PR 的提交、累计差异、迁移和配置、最新 Server CI 与目标测试版本后，选择 Create a merge commit，保留 test 的祖先关系。PR 过期时关闭旧提案，核对新版本。不要启用 main 自动合并。
+业务 PR 限原版本或热修分支。逐项核对已审范围、来源与基准 SHA、送测 PR、test 合并 SHA、对应 push CI、部署回执、实际服务镜像、公网及业务验收。详见[发布 Skill](../../.agents/skills/huahuo-release/SKILL.md)。混合测试或无法证明完全一致时，另行独立验证原候选。缺少证据先暂停。
 
-[准备 test 到 main 的 PR](../../.github/workflows/promote-test.yml) 默认关闭。合入 main 后可随时从 Actions 选 main 手动运行，手动入口只有只读预览，不会取用 App 密钥。自动入口仅接受受保护 main 的「发布到测试环境」成功事件。执行器复核当前 test 头、同一次 push CI、测试集群回执、镜像摘要和公网验收。用 main 的脚本和 Git 对象生成双亲候选，不执行 test 代码。通过 GitHub App 创建提案分支与 PR，后续由现有 PR CI 检查。
+### Harness 的操作入口
 
-- `already-synced` 表示已覆盖。`no-current-deployment` 表示当前 test 缺少本次 Server 部署证据。仅文档、跳过部署、手动维护和仅声纹服务不走自动晋级。
-- `main-moved`、`release-control-moved`、冲突、发布控制文件变化、未验证的业务差异或回执异常都停止自动提案。确认原因后走人工 PR 或等待下一次正常测试发布。不要为开 PR 重跑有写入的部署。
-- 同一对 test/main 提交固定一个分支。已开或关闭的同名 PR 不重开。若创建分支后网络中断，可重跑原自动提案任务，仅当提交树和两个父提交完全匹配才复用。不同版本各自保留，不覆盖原 PR。
-
-### Owner 启用与停用
-
-1. 在 main 合入控制变更后，先运行一次手动预览。确认 `main-owner-merge` 仍限制更新，只给 owner 保留通过 PR 更新的资格，strict Server CI 仍必需。保留生产环境审批。
-2. 使用仅安装到本仓库的专用 GitHub App。除默认元数据读取外仅给 Contents 与 Pull requests 读写。禁止给它分支规则例外、管理、工作流写入或生产权限。使用 [App 临时安装令牌](https://github.com/actions/create-github-app-token) 让 [PR 事件正常触发检查](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)。
-3. 建立独立的 `server-promotion` 环境，只允许 main 分支，禁止标签。环境变量 `SERVER_PROMOTION_CLIENT_ID` 和环境 Secret `SERVER_PROMOTION_PRIVATE_KEY` 由 owner 安全配置。不要把私钥放在仓库级 Secret、代码、PR 或日志中。
-4. 最后才将仓库 Actions 变量 `SERVER_PROMOTION_ENABLED` 设为小写 `true`。下一次普通 Server 测试验收通过后，核对只出现一个提案、PR CI 启动、main 仍未变化。owner 点击合并后核对主线 CI 及摘要。不会自动部署生产。
-5. 停用时删除开关或设为 `false`，核对并取消在途的提案任务，必要时撤销专用 App 授权。已创建的 PR 留给 owner 处理。现有测试发布和主线摘要独立运行。
+1. 在测试 Harness 的「发布管理 → 版本管理」登记原分支、任务、依赖和每项业务验收条件。分支从 main 创建，团队成员可以复制任务说明给 AI。任务 PR 合入原版本，回填对应 PR 编号。单项热修可直接在热修分支开发。
+2. 点击「冻结并送测」记录源提交和当前 main。GitHub 云端工作流准备测试 PR。直接送测需要原分支包含最新 test 且清单使用测试实际基准，否则仅在送测分支合入两方提交并调整测试清单基准。测试 PR 使用自身 CI、清单审查及现有 ACK 发布。业务冲突或未部署的累计改动需要按完整差异人工整理测试 PR。
+3. 测试部署和公网校验通过后，按任务清单体验本期功能。在版本页选择送测 PR 并核对测试提交，点击确认可交付。中途联调可以停留在送测阶段。再次修改时退回开发、更新任务及清单并重新送测。
+4. [版本分支送测与主线提案](../../.github/workflows/version-promotion.yml)从受保护 main 读取已登记候选。它核对每个任务 PR 的归属、实际合并历史、送测树和部署证据，在独立 GitHub Runner 上对原提交跑完整 CI，通过后从原分支向 main 提案。在「主线合并」核对 PR、验收和本 PR 的 CI，再由 owner 本人点击合并。历史记录见「操作记录」。
+5. 新流程使用 `SERVER_VERSION_RELEASE_ENABLED=true` 才能写入。在 main 选 `preview` 可立即只读预览，`advance` 可立即处理。正常测试发布完成会唤起流程，半小时的定时任务接续之后提交的业务验收。暂停时设为 `false`。旧预览只接受手动只读请求。
+6. 主线或来源变化时，先把新 main 合回版本，重新冻结与验收。已有开放 PR 会复用，同一提交的已关闭提案由团队处理。生产仍使用既有独立审批。
 
 owner 合入 main 后，main push CI 成功自动触发「生成主分支发布摘要」。只复核准确 CI/main SHA 并生成 plan id、角色、迁移数量和配置键摘要，不输出真实配置值。生产尚未接入：基准仍未初始化，不取得生产身份、执行生产迁移或更新容器。
 

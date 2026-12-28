@@ -37,6 +37,8 @@ const controlFiles = new Set([
   '.github/workflows/test-server-release.yml', '.github/workflows/main-release-readiness.yml',
   '.github/workflows/release-smoke-check.yml', '.github/pull_request_template.md',
   'scripts/release/release-events.mjs', 'scripts/release/test-release-source.mjs',
+  '.github/workflows/version-promotion.yml', '.github/workflows/version-delivery.yml', '.github/workflows/promote-test.yml',
+  'scripts/release/version-candidate.mjs', 'scripts/release/version-promotion.mjs', 'scripts/release/promote-test.mjs',
   'scripts/release/test-release-trigger.mjs', 'scripts/release/test-release-history.mjs', 'scripts/release/main-release-readiness.mjs',
   'scripts/release/deployment-policy.py',
   'src/release/plan.ts',
