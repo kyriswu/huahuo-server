@@ -66,6 +66,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/version-delivery.yml
     secrets:
+      SERVER_HARNESS_PRIVATE_KEY: ${{ secrets.SERVER_HARNESS_PRIVATE_KEY }}
       SERVER_PROMOTION_PRIVATE_KEY: ${{ secrets.SERVER_PROMOTION_PRIVATE_KEY }}
     with:
       id: ${{ matrix.item.id }}
