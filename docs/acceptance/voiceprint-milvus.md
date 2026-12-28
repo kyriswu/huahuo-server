@@ -38,14 +38,16 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 | `DELETE /api/v1/voiceprints/:personId` | 撤销人物各模型的模板并移出名单，返回 `personId` 和剩余人数。 |
 
 1. 每个账号最多 5 人，其中本人最多 1 人。已登录的有效账号均可管理声纹，列表中的 `eligible` 固定返回 `true`。无会员记录的账号首次打开开关时，沿用已有的免费账号记录初始化逻辑保存偏好。
-2. 先通过 `POST /api/v1/media/upload-token` 上传独立音频，再调用 `POST /api/v1/media/uploads/:uploadId/complete`。使用当前账号新完成上传的 `resourceId` 提交录入。音频上限 7 MiB，模型返回的总时长需为 10 至 15 秒，有效语音至少 5 秒。
+2. 先通过 `POST /api/v1/media/upload-token` 上传独立音频，再调用 `POST /api/v1/media/uploads/:uploadId/complete`。使用当前账号新完成上传的 `resourceId` 提交录入。音频上限 7 MiB，模型返回的总时长需为 10 至 60 秒，有效语音至少 5 秒。
 3. 新增和重录返回 HTTP 202 及 `data.task`。通过 `GET /api/v1/tasks/:taskId` 查询，或用 `POST /api/v1/tasks/:taskId/cancel` 取消。成功后刷新名单。临时故障由 Worker 自动重试，任务最终失败或取消后重新上传样本发起新任务。
 4. 声纹任务的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
 5. `effective` 要求用户开启、系统开启关联，并能读取当前模型和授权版本下的候选模板。FunASR 转写完成后按独讲区间匹配，确认每个关联前再次核对名单和权限。匹配结算后为本次转写的未命名分段填写已确认的 `speakerName`。手动名称优先，未命中或依赖异常时保留原发言人编号，历史资产沿用既有结果。
 
 ### App 录入质量与提示（2026-12-18）
 
-App 录满 10 秒后允许手动结束，14 秒自动停止，给音频封装及计时预留 1 秒。Worker 调用声纹服务时标记 App 样本，推理前校验解码时长 10～15 秒。Worker 也会复核实际解码时长及有效人声时长，以兼容旧版推理服务回执。有效人声至少 5 秒，人声削波比例不得超过 2%，分段最低余弦相似度不得低于 0.20。
+新增和重录共用时长校验。Worker 传入 `X-Voiceprint-App-Sample: true`，声纹服务按 16 kHz 单声道解码后的采样数校验 10～60 秒，含两端。超出 60 秒的样本在推理前拒绝。Worker 复核返回的总时长及有效人声时长。有效人声至少 5 秒，人声削波比例不得超过 2%，分段最低余弦相似度不得低于 0.20。
+
+新手引导、设置页新增和重录共用 App 的 `CDVoiceprintRecordingPage`。原版本 `a5af969d` 在 14 秒自动停录。配套的 App 修改将自动停录延至 59 秒，给停录和 AAC 封装预留 1 秒。用户随时可以手动停录，满 10 秒才提交，最后 10 秒显示倒计时。
 
 信噪比 `snrDb` 与人声平均音量 `speechRmsDbfs` 仅用于观测。参考阈值分别为 10 dB（推荐 15 dB）和 -40 dBFS。SNR 用 500 ms 以上的 VAD 非人声帧估计背景噪声，无足够背景样本时记录 `null`。可在声纹服务日志筛选 `voiceprint.enrollment.quality`，通过 `traceId` 与任务日志关联。真实设备阈值需通过独立样本标定。
 
@@ -53,7 +55,7 @@ App 录满 10 秒后允许手动结束，14 秒自动停止，给音频封装及
 
 | 错误码 | 原因 |
 | --- | --- |
-| `VOICEPRINT_DURATION_INVALID` | 解码音频总时长不在 10～15 秒范围 |
+| `VOICEPRINT_DURATION_INVALID` | 解码音频总时长不在 10～60 秒范围 |
 | `VOICEPRINT_SPEECH_SHORT` | 有效人声不足 |
 | `VOICEPRINT_CLIPPED` | 削波导致录音失真 |
 | `VOICEPRINT_INCONSISTENT` | 不同语音分段的声纹特征差异过大 |
@@ -93,6 +95,16 @@ Compose 的 Worker 将录音暂存在挂载于 `/tmp` 的本机磁盘卷。每�
 运行 `pnpm test:integration --milvus --voiceprint`，用隔离 PostgreSQL、Redis 和 Milvus 测试 App 录入。OSS、CAM++ 和 FunASR 使用替身，转写流程的向量存储也使用替身。去掉 `--milvus` 可使用向量存储替身复测 App 录入。两种模式各通过 15 项，覆盖 10 秒及 15 秒边界、重录、任务取消、会员过期、并发、跨模型删除、事务回滚、写入回执丢失、清理重试和保留手工名称。迁移从 `0031` 升到 `0032` 后重复执行无待处理项，运行角色权限、索引和零物理外键检查通过。
 
 启动本机 CAM++ 服务。给本机终端设置指向回环地址的 `TEST_VOICEPRINT_BASE_URL`，通过环境变量注入测试用 `VOICEPRINT_API_TOKEN`。将有权使用的样例放入同一目录，文件名为 `enroll.wav`、`speaker1_b_cn_16k.wav`、`speaker2_a_cn_16k.wav` 和 `asr.wav`。运行 `pnpm test:integration --milvus --voiceprint-fixtures=/path/to/fixtures` 会启动隔离 PostgreSQL、Redis 和 Milvus，覆盖回调、轮询、回调与 HTTP 410 交错、回调在超时收尾时落库四条路径。模型和 Milvus 使用真实服务，FunASR 回执使用替身。
+
+### App 录入时长验收（2026-12-28）
+
+声纹服务 23 项测试、Worker 18 项单元测试和 32 项声纹集成测试通过。集成测试使用隔离 PostgreSQL、Redis、Manticore 和 OSS、Milvus、推理服务替身，验证 10 秒新增、60 秒重录成功以及 60.001 秒拒绝后保留旧模板。
+
+本机使用真实 FFmpeg、WebRTC VAD 和 CAM++ 模型，将公开测试语音循环至 60 秒后提交 `POST /v1/embeddings`。返回 HTTP 200，解码时长 60000 毫秒，有效语音 57980 毫秒，向量为 192 维。增加一个采样点后返回 HTTP 422 和 `invalid_duration`。
+
+按 App 采集参数（48 kHz 单声道、AAC-LC、128 kbps）将同一测试语音编码为 59 秒 M4A。样本 959097 字节，声纹服务解码得到 59000 毫秒，成功提取 192 维向量。App 的 132 项相关 Flutter 测试通过，覆盖手动提前结束、超过原 14 秒仍在录音、第 59 秒自动提交、重录和退出。录音器和上传使用替身。
+
+已回读核对 Apifox 花火AI 主分支的[新增录入](https://app.apifox.com/project/8965877/apis/api-547233796)、[重新录入](https://app.apifox.com/project/8965877/apis/api-547233805)和[任务详情](https://app.apifox.com/project/8965877/apis/api-544708995)说明。先发布声纹推理服务和 Worker，再发布延长计时的 App。
 
 隔离 PostgreSQL 和 Redis 回归用例使用可暂停的向量存储替身，验证无效重试后原登记仍可成功，以及撤销并清理以后才落下的向量能被补清理。初版迁移演练从 0030 升到 0031，重复执行无待处理迁移，运行角色权限和零物理外键检查通过。
 

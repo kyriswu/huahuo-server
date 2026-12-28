@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261228-h5-app-download",
-  "baseRevision": "d5ddb061395708fdbde71766e8afd6686cb24423",
+  "id": "20261228-voiceprint-enrollment-60s",
+  "baseRevision": "ef60ba1e2a780c476f784e11bbb0422e773c8a25",
   "services": [
-    "h5"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新增公开的 H5 下载页面。只加载静态资源和已有下载地址，无数据读写、迁移或回填。"
+      "reason": "App 声纹录入任务复核推理服务返回的解码时长，沿用现有任务、模板和资源结构，无迁移或回填。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 H5 在 /download/app 和 /download/app/ 下加载独立下载页。沿用首页下载链接和二维码，根页面、协议、帮助、图谱和其他入口维持原有行为。接口、管理后台、Worker、Scheduler 与独立 Web 均无改动。",
-    "steps": "只更新测试环境 H5。检查就绪接口、入口脚本和静态资源。在电脑和手机宽度下直达并刷新下载页，核对二维码、iOS 与安卓链接、电脑端开发中状态和返回官网入口。",
-    "recovery": "如加载异常或下载入口不正确，按测试服恢复流程恢复已验收的上一个 H5 镜像并复查根页面、原有入口和就绪状态。无需数据库或配置恢复。"
+    "impact": "仅 Worker 的 voiceprint.enroll 新增和重录任务复核 10 至 60 秒的 App 样本。API 受理任务及内部登记沿用原接口，只有 Worker 传入 App 样本标记。既有模板、任务和短样本可继续使用。",
+    "steps": "核对独立声纹推理服务已部署 60 秒校验后更新测试环境 Worker。确认集群回执和公网就绪，使用独立测试账号提交 60 秒单人音频，核对任务成功、名单可见并清理本次测试模板。验收后再推送 App。",
+    "recovery": "如录入异常，暂停长样本验收，核对在途任务后按测试服恢复流程恢复上一版 Worker，复查短样本录入与名单。无需恢复数据库或配置。"
   },
   "smoke": "health"
 }

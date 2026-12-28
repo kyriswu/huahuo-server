@@ -84,8 +84,8 @@ const provider = createServer((request, response) => {
       const axis = body.includes('second-fixture-sample') ? 1 : 0;
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
         modelId, dimension: 192, vector: Array.from({ length: 192 }, (_, i) => Number(i === axis)),
-        durationMs: body.includes('long-fixture-sample') ? 15_001
-          : body.includes('lower-fixture-sample') ? 10_000 : body.includes('upper-fixture-sample') ? 15_000 : 12_000,
+        durationMs: body.includes('long-fixture-sample') ? 60_001
+          : body.includes('lower-fixture-sample') ? 10_000 : body.includes('upper-fixture-sample') ? 60_000 : 12_000,
         speechMs: 7000,
       }));
     }
