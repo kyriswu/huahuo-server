@@ -30,11 +30,35 @@ class VerifierJobDiagnosticsTest(unittest.TestCase):
                 manifest = release.run([release.sys.executable, str(Path(__file__).with_name("render.py")),
                                         role, "--image", NEW, "--environment", "production"], "render")
                 self.assertIn("value: production", manifest)
-                self.assertNotIn("hzkeyouxiang.cn", manifest)
+                self.assertNotIn("hzkeyouxiang.cn", manifest.replace("https://auth.hzkeyouxiang.cn", ""))
+                if role in ROLES:
+                    self.assertIn('name: REDIS_KEY_PREFIX\n              value: "huahuo-online"', manifest)
+                if role in ("api", "worker"):
+                    self.assertNotIn("vectordb.zilliz.com.cn", manifest)
+                    for key in ("MILVUS_ADDRESS", "ZILLIZ_ENDPOINT"):
+                        self.assertEqual(manifest.count(f"name: {key}"), 1)
+                        self.assertIn(f"name: huahuo-api-env\n                  key: {key}", manifest)
+                    self.assertIn('value: "http://huahuo-agent:4111"', manifest)
+                    self.assertIn('value: "http://huahuo-voiceprint.ns-applications.svc.cluster.local:8000"', manifest)
+                    for key in ("MILVUS_DATABASE", "VOICEPRINT_MILVUS_DATABASE"):
+                        self.assertIn(f'name: {key}\n              value: "huahuo_online"', manifest)
+                if role == "admin":
+                    for key in ("HUAHUO_AUTH_URL", "HUAHUO_AUTH_PUBLIC_ORIGIN"):
+                        self.assertIn(f'name: {key}\n              value: "https://auth.hzkeyouxiang.cn"', manifest)
                 if role == "h5":
                     self.assertIn("https://h5.huahuoai.net", manifest)
                 if role == "migrate":
                     self.assertIn("config.appEnv !== 'production'", manifest)
+
+    def test_test_workloads_keep_their_own_service_settings(self):
+        for role in ROLES:
+            manifest = release.run([release.sys.executable, str(Path(__file__).with_name("render.py")),
+                                    role, "--image", NEW, "--environment", "test"], "render")
+            self.assertIn("value: test", manifest)
+            self.assertNotIn("huahuo_online", manifest)
+            self.assertNotIn("huahuo-online", manifest)
+            self.assertNotIn("-privatelink.", manifest)
+            self.assertNotIn("https://auth.hzkeyouxiang.cn", manifest)
 
     def test_reports_the_worker_outline_collection_check(self):
         source = {"status": "passed", "stage": "config", "role": "worker",

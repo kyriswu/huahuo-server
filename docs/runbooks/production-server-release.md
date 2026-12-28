@@ -10,6 +10,14 @@
 - 核对正式集群的命名空间、工作负载账号、Service、配置和 Secrets。核对正式 PostgreSQL 的 `HUAHUO_PRODUCTION_DB_HOST`、`HUAHUO_PRODUCTION_DATABASE` 和可选 `HUAHUO_PRODUCTION_DB_PORT`，使用 `verify-full` 和正式 CA，区分迁移与运行账号。核对 Redis、OSS、Auth 及应用密钥来源。`HUAHUO_PRODUCTION_ACK_SMOKE_ENV` 指向宿主私有文件，使用专用验收账号、工作区和短期授权。凭据留在宿主。
 - 核对 Master01 反向代理和 ACK 上游。正式入口为 `api.huahuoai.net`、`h5.huahuoai.net` 和 `huahuoai.net`。确认 `www.huahuoai.net` 指向首页。正式配置准备完成后再启用仓库开关。
 
+## 首发依赖核对
+
+- Server 使用 `online` 实例的 `huahuo-online` 库。迁移账号 `huahuo_migrator` 持有数据库和迁移对象。四个服务通过 `huahuo-db-runtime` 使用 `huahuo_normal`，仅授予连接和 `public` 的 `USAGE`，由迁移任务按表授权。首发前核实基线引用的 `huahuo_api`、`huahuo_worker`、`huahuo_scheduler` 三个不可登录角色和已有 `huahuo_admin`，核实运行账号没有角色成员资格、建表权限或授权权限。
+- Agent 使用独立库 `huahuo-agent` 和普通账号 `huahuo_agent`。提前准备 Agent 仓库的 production overlay 和独立凭据。先让 Server API 就绪，再启动 Agent。Agent 的预检需要 `huahuo-api:3000` 返回就绪状态，匿名内部鉴权返回 401。再核对 `huahuo-agent:4111` 可达。Server 的发布清单只管理 Server 工作负载。
+- `huahuo-redis` 中的 `REDIS_CACHE_URL` 和 `REDIS_QUEUE_URL` 指向正式 apiserver 的 Redis，分别使用 `/0` 和 `/1`，业务键前缀为 `huahuo-online`。核对正式声纹服务 `huahuo-voiceprint.ns-applications.svc.cluster.local:8000` 和其独立令牌。先确认这两个依赖可用，再启动 Server。
+- API 和 Worker 从正式 `huahuo-api-env` 读取北京 Zilliz 的 PrivateLink 地址。`MILVUS_ADDRESS` 使用主机名和端口，`ZILLIZ_ENDPOINT` 在同一地址前加 `https://`。向量检索和声纹分别通过 `MILVUS_DATABASE` 和 `VOICEPRINT_MILVUS_DATABASE` 显式选择 `huahuo_online`。两个环境使用同一集群中的独立 Database，测试继续使用 `default`。提前在正式 VPC 内验证私网解析、TLS、正式令牌权限及目标库。单独准备声纹集合时也须显式指定该库，避免命令行默认库。
+- Admin 的组织登录使用 `https://auth.hzkeyouxiang.cn`，在 `huahuo-admin-env` 配置对应 production 客户端密钥和正式回调。正式 API 使用阿里云短信，沿用已核准的短信签名和模板，核对 `SMS_ALIYUN_SIGN_NAME` 和 `SMS_ALIYUN_TEMPLATE_CODE`。正式 OSS 使用私有桶 `huahuo-online`。
+
 ## 首发与后续发布
 
 首发在宿主配置 `HUAHUO_PRODUCTION_BOOTSTRAP_SHA` 为本次批准的完整 SHA。没有正式回执时必须核实空库、账号和无现有业务 Deployment。执行完整迁移历史并启动四个运行角色、H5 和 Web。成功后记录各角色镜像摘要。已有正式回执时核对实际镜像和清单基准，只更新清单指定的角色。正式清单要求 `smoke: authenticated`。
