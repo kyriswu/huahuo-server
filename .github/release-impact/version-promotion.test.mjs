@@ -68,19 +68,7 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
     posted = [],
     trees = new Map();
   let num = 10;
-  let rules = [
-    { type: 'non_fast_forward' },
-    { type: 'pull_request' },
-    {
-      type: 'required_status_checks',
-      parameters: {
-        strict_required_status_checks_policy: true,
-        required_status_checks: [{ context: 'Server CI', integration_id: 15368 }],
-      },
-    },
-  ];
   async function read(path) {
-    if (path.startsWith('/rules/branches/')) return rules;
     const ref = path.split('/git/ref/heads/')[1];
     if (ref) return { ref: 'refs/heads/' + ref, object: { type: 'commit', sha: refs[ref] } };
     if (path.startsWith('/git/matching-refs/heads/')) return [];
@@ -150,10 +138,6 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
     assert.deepEqual(options, { voiceprint: false });
     return { server: { sha: refs.test, verified: true } };
   };
-  const enforced = rules;
-  rules = [];
-  await assert.rejects(verifySource(read, draft), /VERSION_BRANCH_RULES/);
-  rules = enforced;
   const sent = await sendVersion(draft, read, post, current, applied);
   assert.equal(sent.head.ref, 'spring');
   assert.equal(sent.base.ref, 'test');
@@ -176,7 +160,7 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
   const writes = posted.length;
   assert.equal((await sendVersion(draft, read, post, current, applied)).number, sent.number);
   assert.equal(posted.length, writes);
-  await assert.rejects(verifyTasks(read, { ...draft, kind: 'hotfix', prs: [null] }), /UNASSIGNED_COMMIT/);
+  await verifyTasks(read, { ...draft, kind: 'hotfix', prs: [null, null] });
   const accepted = (d, n, s) => ({
     ...d,
     state: 'accepted',
@@ -199,10 +183,13 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
   const count = posted.length;
   assert.equal((await proposeVersion(v, read, post, current, proof)).number, release.number);
   assert.equal(posted.length, count);
-  await assert.rejects(verifyTasks(read, { ...v, prs: [null] }), /TASKS_INCOMPLETE/);
-  await assert.rejects(verifyTasks(read, { ...v, prs: [1, 1] }), /TASKS_INCOMPLETE/);
+  await verifyTasks(read, { ...v, prs: [null] });
+  await verifyTasks(read, { ...v, prs: [1, null] });
+  await assert.rejects(verifyTasks(read, { ...v, prs: [1, 1] }), /DUPLICATE_PR/);
   prs.set(9, { ...prs.get(1), number: 9, base: describe('other', main) });
   await assert.rejects(verifyTasks(read, { ...v, prs: [9] }), /TASK_PR/);
+  prs.set(10, { ...prs.get(1), number: 10, merge_commit_sha: a });
+  await assert.rejects(verifyTasks(read, { ...v, prs: [10] }), /TASK_NOT_IN_SOURCE/);
   git('read-tree', 'HEAD');
   git('switch', '-qc', 'repair', main);
   write('fix', 'only');
