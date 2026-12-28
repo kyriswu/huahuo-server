@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { deliveryBranch, verifySource, verifyTasks, verifyTestPR } from '../../scripts/release/version-candidate.mjs';
+import { readAppliedReleases } from '../../scripts/release/test-release-history.mjs';
 import { existingPR, proposeVersion, sendVersion } from '../../scripts/release/version-promotion.mjs';
 
 test('original release, mixed test, independent hotfix and a retry keep the original PR head', async (t) => {
@@ -145,7 +146,10 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
     prs: [1],
   };
   const current = async () => true;
-  const applied = async () => ({ server: { sha: refs.test, verified: true } });
+  const applied = async (_, options) => {
+    assert.deepEqual(options, { voiceprint: false });
+    return { server: { sha: refs.test, verified: true } };
+  };
   const enforced = rules;
   rules = [];
   await assert.rejects(verifySource(read, draft), /VERSION_BRANCH_RULES/);
@@ -230,4 +234,42 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
   hotPR.state = 'closed';
   await assert.rejects(existingPR(read, 'repair', 'main', h), /PR_CLOSED/);
   assert.ok(jobs.every((j) => [t1, t2].includes(j.sha)));
+});
+
+test('a separate public job must confirm the deployed Server SHA for version delivery', async () => {
+  const sha = 'a'.repeat(40);
+  const control = 'b'.repeat(40);
+  const repo = { id: 1415659399, full_name: 'kyriswu/huahuo-server' };
+  const run = {
+    id: 44, run_attempt: 1, status: 'completed', repository: repo, head_repository: repo,
+    head_branch: 'main', head_sha: control, event: 'workflow_run', path: '.github/workflows/test-server-release.yml',
+  };
+  const step = (name) => ({ name, conclusion: 'success' });
+  const job = {
+    id: 52, run_id: run.id, run_attempt: 1, head_branch: 'main', head_sha: control, status: 'completed',
+    steps: [
+      step('发布候选 · ' + sha), step('发布服务 · server'), step('执行部署并核对测试 K8S 集群回执'),
+      step('集群回执 · server · ' + sha + ' · sha256:' + 'c'.repeat(64)), step('集群已更新 · ' + sha),
+    ],
+  };
+  const publicJob = {
+    name: '核对已部署版本的公网入口', run_id: run.id, head_sha: control, conclusion: 'success',
+    steps: [step('发布成功 · ' + sha)],
+  };
+  const read = async (path) => {
+    if (path.startsWith('/deployments?')) return [{
+      id: 70, ref: 'main', environment: 'test', sha: control, performed_via_github_app: { slug: 'github-actions' },
+    }];
+    if (path.startsWith('/deployments/70/statuses?')) return [{
+      state: 'success', log_url: 'https://github.com/' + repo.full_name + '/actions/runs/44/job/52',
+    }];
+    if (path === '/actions/runs/44') return run;
+    if (path === '/actions/jobs/52') return job;
+    if (path === '/actions/runs/44/jobs?filter=latest&per_page=100') return { total_count: 1, jobs: [publicJob] };
+    throw Error('Unexpected read ' + path);
+  };
+  const readBaseline = () => readAppliedReleases(read, { voiceprint: false });
+  assert.equal((await readBaseline()).server.verified, true);
+  publicJob.steps = [step('发布成功 · ' + 'd'.repeat(40))];
+  assert.equal((await readBaseline()).server.verified, false);
 });

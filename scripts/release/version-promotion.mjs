@@ -100,7 +100,9 @@ export async function sendVersion(v, read, post, current, applied = readAppliedR
   const { test } = await verifySource(read, v);
   const delivered = await existingDelivery(read, v, test);
   if (delivered) return delivered;
-  const state = await applied(read, { onlyLane: 'server' });
+  // The deployment job records the image. The separate public check confirms the applied SHA.
+  // onlyLane is for identifying the current target before that check runs.
+  const state = await applied(read, { voiceprint: false });
   check(state.server.verified && !state.server.uncertain, 'VERSION_TEST_ENVIRONMENT');
   const { direct, tree, candidatePlan } = findOrBuildTree(test, v.head, state.server.sha);
   let branch = v.ref,
