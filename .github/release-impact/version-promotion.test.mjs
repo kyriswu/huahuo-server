@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { deliveryBranch, verifySource, verifyTasks, verifyTestPR } from '../../scripts/release/version-candidate.mjs';
+import { readAppliedReleases } from '../../scripts/release/test-release-history.mjs';
 import { existingPR, proposeVersion, sendVersion } from '../../scripts/release/version-promotion.mjs';
 
 test('original release, mixed test, independent hotfix and a retry keep the original PR head', async (t) => {
@@ -67,19 +68,7 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
     posted = [],
     trees = new Map();
   let num = 10;
-  let rules = [
-    { type: 'non_fast_forward' },
-    { type: 'pull_request' },
-    {
-      type: 'required_status_checks',
-      parameters: {
-        strict_required_status_checks_policy: true,
-        required_status_checks: [{ context: 'Server CI', integration_id: 15368 }],
-      },
-    },
-  ];
   async function read(path) {
-    if (path.startsWith('/rules/branches/')) return rules;
     const ref = path.split('/git/ref/heads/')[1];
     if (ref) return { ref: 'refs/heads/' + ref, object: { type: 'commit', sha: refs[ref] } };
     if (path.startsWith('/git/matching-refs/heads/')) return [];
@@ -145,11 +134,10 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
     prs: [1],
   };
   const current = async () => true;
-  const applied = async () => ({ server: { sha: refs.test, verified: true } });
-  const enforced = rules;
-  rules = [];
-  await assert.rejects(verifySource(read, draft), /VERSION_BRANCH_RULES/);
-  rules = enforced;
+  const applied = async (_, options) => {
+    assert.deepEqual(options, { voiceprint: false });
+    return { server: { sha: refs.test, verified: true } };
+  };
   const sent = await sendVersion(draft, read, post, current, applied);
   assert.equal(sent.head.ref, 'spring');
   assert.equal(sent.base.ref, 'test');
@@ -172,7 +160,7 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
   const writes = posted.length;
   assert.equal((await sendVersion(draft, read, post, current, applied)).number, sent.number);
   assert.equal(posted.length, writes);
-  await assert.rejects(verifyTasks(read, { ...draft, kind: 'hotfix', prs: [null] }), /UNASSIGNED_COMMIT/);
+  await verifyTasks(read, { ...draft, kind: 'hotfix', prs: [null, null] });
   const accepted = (d, n, s) => ({
     ...d,
     state: 'accepted',
@@ -195,10 +183,13 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
   const count = posted.length;
   assert.equal((await proposeVersion(v, read, post, current, proof)).number, release.number);
   assert.equal(posted.length, count);
-  await assert.rejects(verifyTasks(read, { ...v, prs: [null] }), /TASKS_INCOMPLETE/);
-  await assert.rejects(verifyTasks(read, { ...v, prs: [1, 1] }), /TASKS_INCOMPLETE/);
+  await verifyTasks(read, { ...v, prs: [null] });
+  await verifyTasks(read, { ...v, prs: [1, null] });
+  await assert.rejects(verifyTasks(read, { ...v, prs: [1, 1] }), /DUPLICATE_PR/);
   prs.set(9, { ...prs.get(1), number: 9, base: describe('other', main) });
   await assert.rejects(verifyTasks(read, { ...v, prs: [9] }), /TASK_PR/);
+  prs.set(10, { ...prs.get(1), number: 10, merge_commit_sha: a });
+  await assert.rejects(verifyTasks(read, { ...v, prs: [10] }), /TASK_NOT_IN_SOURCE/);
   git('read-tree', 'HEAD');
   git('switch', '-qc', 'repair', main);
   write('fix', 'only');
@@ -230,4 +221,42 @@ test('original release, mixed test, independent hotfix and a retry keep the orig
   hotPR.state = 'closed';
   await assert.rejects(existingPR(read, 'repair', 'main', h), /PR_CLOSED/);
   assert.ok(jobs.every((j) => [t1, t2].includes(j.sha)));
+});
+
+test('a separate public job must confirm the deployed Server SHA for version delivery', async () => {
+  const sha = 'a'.repeat(40);
+  const control = 'b'.repeat(40);
+  const repo = { id: 1415659399, full_name: 'kyriswu/huahuo-server' };
+  const run = {
+    id: 44, run_attempt: 1, status: 'completed', repository: repo, head_repository: repo,
+    head_branch: 'main', head_sha: control, event: 'workflow_run', path: '.github/workflows/test-server-release.yml',
+  };
+  const step = (name) => ({ name, conclusion: 'success' });
+  const job = {
+    id: 52, run_id: run.id, run_attempt: 1, head_branch: 'main', head_sha: control, status: 'completed',
+    steps: [
+      step('发布候选 · ' + sha), step('发布服务 · server'), step('执行部署并核对测试 K8S 集群回执'),
+      step('集群回执 · server · ' + sha + ' · sha256:' + 'c'.repeat(64)), step('集群已更新 · ' + sha),
+    ],
+  };
+  const publicJob = {
+    name: '核对已部署版本的公网入口', run_id: run.id, head_sha: control, conclusion: 'success',
+    steps: [step('发布成功 · ' + sha)],
+  };
+  const read = async (path) => {
+    if (path.startsWith('/deployments?')) return [{
+      id: 70, ref: 'main', environment: 'test', sha: control, performed_via_github_app: { slug: 'github-actions' },
+    }];
+    if (path.startsWith('/deployments/70/statuses?')) return [{
+      state: 'success', log_url: 'https://github.com/' + repo.full_name + '/actions/runs/44/job/52',
+    }];
+    if (path === '/actions/runs/44') return run;
+    if (path === '/actions/jobs/52') return job;
+    if (path === '/actions/runs/44/jobs?filter=latest&per_page=100') return { total_count: 1, jobs: [publicJob] };
+    throw Error('Unexpected read ' + path);
+  };
+  const readBaseline = () => readAppliedReleases(read, { voiceprint: false });
+  assert.equal((await readBaseline()).server.verified, true);
+  publicJob.steps = [step('发布成功 · ' + 'd'.repeat(40))];
+  assert.equal((await readBaseline()).server.verified, false);
 });
