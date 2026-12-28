@@ -523,6 +523,50 @@ class ExistingRolloutTest(unittest.TestCase):
                 self.assertEqual(cluster.live, before)
                 self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
 
+    def test_first_release_waits_using_named_reads_without_deployment_list_or_watch(self):
+        cluster = FakeCluster()
+        manifests = {role: cluster.candidate(role) for role in ROLES}
+
+        def kube(context, operation, *args, **kw):
+            if args[0] == "create":
+                manifest = json.loads(kw["source"])
+                cluster.live[manifest["metadata"]["name"].removeprefix("huahuo-")] = manifest
+                return json.dumps(manifest)
+            self.assertEqual(args[0], "get")
+            self.assertNotEqual(args[1], "deployments")
+            return cluster.kubectl(context, operation, *args, **kw)
+
+        with patch.object(release, "kubectl", side_effect=kube):
+            release.deploy_first("test-ack", manifests)
+        self.assertTrue(all(release.deployment_ready(item) for item in cluster.live.values()))
+
+    def test_first_release_resumes_only_the_pinned_ready_worker(self):
+        cluster = FakeCluster()
+        manifests = {role: cluster.candidate(role) for role in ROLES}
+        digest = OLD.split("@")[1]
+        worker = cluster.live["worker"]
+        pod = cluster.pod("worker", False)
+
+        def kube(context, operation, *args, **kw):
+            if args[:2] == ("get", "pods"):
+                return json.dumps({"items": [pod]})
+            if args[:2] in (("get", "deployment/huahuo-api"), ("get", "deployment/huahuo-scheduler"),
+                             ("get", "deployment/huahuo-admin")):
+                return ""
+            return cluster.kubectl(context, operation, *args, **kw)
+
+        with patch.object(release, "kubectl", side_effect=kube):
+            with self.assertRaises(release.VerificationError):
+                release.check_initial_cluster("test-ack", manifests)
+            with self.assertRaises(release.VerificationError):
+                release.check_initial_cluster("test-ack", manifests, worker_digest=NEW.split("@")[1])
+            self.assertEqual(cluster.events, [])
+            self.assertEqual(release.check_initial_cluster("test-ack", manifests, worker_digest=digest), worker)
+            self.assertEqual(cluster.events, ["dry:worker"])
+            pod["metadata"]["uid"] = "unexpected"
+            with self.assertRaises(release.VerificationError):
+                release.check_initial_cluster("test-ack", manifests, worker_digest=digest)
+
     def test_prepared_first_release_requires_complete_history_and_never_migrates(self):
         arguments = ["verify-candidate.py", "--context", "production", "--image", NEW,
                      "--bootstrap-prepared-db", "--expected-db-host", "db.example", "--expected-database", "prod"]
