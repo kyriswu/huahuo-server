@@ -96,10 +96,14 @@ x-app-env: &app-env
   SCHEDULER_INTERVAL_MS: ${SCHEDULER_INTERVAL_MS:-1000}
   REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-huahuo-dev}
 
+x-egress-env: &egress-env
+  HTTPS_PROXY: ${HTTPS_PROXY:-}
+  NO_PROXY: ${NO_PROXY:-}
+  NODE_USE_ENV_PROXY: ${NODE_USE_ENV_PROXY:-}
+
 x-jev-env: &jev-env
   JEV_PROVIDER: ${JEV_PROVIDER:-}
   TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
-  TYPESAFE_PROXY_URL: ${TYPESAFE_PROXY_URL:-}
   JEVMODEL_API_KEY: ${JEVMODEL_API_KEY:-}
   JEVMODEL_API_KEYS: ${JEVMODEL_API_KEYS:-}
   JEVMODEL_MODEL: ${JEVMODEL_MODEL:-}
@@ -148,7 +152,7 @@ services:
     <<: *backend
     command: ['node', '--enable-source-maps', 'dist/entrypoints/api-server.js']
     environment:
-      <<: [*app-env, *voiceprint-env, *jev-env]
+      <<: [*app-env, *voiceprint-env, *jev-env, *egress-env]
       SERVICE_ROLE: api-server
       WORLD_SEARCH_ENABLED: ${WORLD_SEARCH_ENABLED:-false}
       WORLD_SEARCH_MTLS_ENABLED: ${WORLD_SEARCH_MTLS_ENABLED:-false}
@@ -182,7 +186,6 @@ services:
       SMS_ALIYUN_CODE_PARAM: ${SMS_ALIYUN_CODE_PARAM:-code}
       SMS_ALIYUN_CONNECT_TIMEOUT_MS: ${SMS_ALIYUN_CONNECT_TIMEOUT_MS:-3000}
       SMS_ALIYUN_READ_TIMEOUT_MS: ${SMS_ALIYUN_READ_TIMEOUT_MS:-3000}
-      TENCENT_ASR_PROXY_URL: ${TENCENT_ASR_PROXY_URL:-}
       TENCENT_ASR_ENABLED: ${TENCENT_ASR_ENABLED:-false}
       TENCENT_ASR_APP_ID: ${TENCENT_ASR_APP_ID:-}
       TENCENT_ASR_SECRET_ID: ${TENCENT_ASR_SECRET_ID:-}
@@ -304,7 +307,8 @@ services:
     tmpfs: []
     command: ['node', '--enable-source-maps', 'dist/entrypoints/worker.js']
     environment:
-      <<: [*app-env, *processing-nodes-env, *voiceprint-env, *jev-env]
+      WORKER_DOWNLOAD_HTTPS_PROXY: ${WORKER_DOWNLOAD_HTTPS_PROXY:-}
+      <<: [*app-env, *processing-nodes-env, *voiceprint-env, *jev-env, *egress-env]
       JUSTONE_API_TOKEN: ${JUSTONE_API_TOKEN:-}
       TIKHUB_API_TOKEN: ${TIKHUB_API_TOKEN:-}
       DATAXAPI_KEY: ${DATAXAPI_KEY:-}

@@ -114,17 +114,3 @@ it('passes the HTTPS proxy to the SDK and respects NO_PROXY', async () => {
   expect(sdk.mock.contexts[1]).toHaveProperty('profile.httpProfile.proxy', undefined);
   expect(sdk.mock.contexts[1]).toHaveProperty('profile.httpProfile.agent', expect.any(Object));
 });
-
-it('validates the dedicated proxy and prioritizes it over ambient proxies', async () => {
-  expect(loadSpeechConfig('api-server', { ...enabled, TENCENT_ASR_PROXY_URL: 'http://proxy.example:3128' })?.proxyUrl).toBe('http://proxy.example:3128');
-  for (const proxy of ['file:///tmp/proxy', 'http://user:password@proxy.example', 'http://proxy.example/path']) {
-    expect(() => loadSpeechConfig('api-server', { ...enabled, TENCENT_ASR_PROXY_URL: proxy })).toThrow('INVALID_CONFIG:TENCENT_ASR_PROXY_URL');
-  }
-  vi.stubEnv('HTTPS_PROXY', 'http://ambient.example:3128');
-  const c = credentials();
-  const sdk = vi.spyOn(sts.v20180813.Client.prototype, 'GetFederationToken').mockResolvedValue({
-    Credentials: { TmpSecretId: c.tmpSecretId, TmpSecretKey: c.tmpSecretKey, Token: c.token }, ExpiredTime: c.expiresAt,
-  });
-  await new TencentSpeechSts({ ...speech, proxyUrl: 'http://dedicated.example:3128' }).issue();
-  expect(sdk.mock.contexts[0]).toHaveProperty('profile.httpProfile.proxy', 'http://dedicated.example:3128');
-});

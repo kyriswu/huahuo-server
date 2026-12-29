@@ -1,7 +1,6 @@
 import { JevError, parseResult, questionLimit, type Questions } from '../../lib/jev/contracts.js';
 import { ServiceHttpClient, ServiceHttpError, readJsonResponse } from '../http-client.js';
 import type { JevConfig } from '../../config/jev.js';
-import { ProxyAgent } from 'undici';
 
 function retryAfter(value: string | null) {
   if (!value) return;
@@ -13,14 +12,7 @@ function retryAfter(value: string | null) {
 export function jevTransport(config: JevConfig, fetchImpl?: typeof fetch) {
   const provider = config.provider ?? 'typesafe';
   const url = provider === 'jevmodel' ? 'https://jevmodel.org/v1/systemone' : 'https://coze-js-api.devtool.uk/typesafe/v1/systemone';
-  if (!fetchImpl && config.provider !== 'jevmodel' && config.proxyUrl) {
-    const dispatcher = new ProxyAgent(config.proxyUrl);
-    fetchImpl = (input, init) => {
-      const options = { ...init, dispatcher };
-      return fetch(input, options);
-    };
-  }
-  const http = new ServiceHttpClient({ dependency: provider, operation: 'system_one', fetchImpl });
+  const http = new ServiceHttpClient({ publicEndpoint: true, dependency: provider, operation: 'system_one', fetchImpl });
   const maxQuestions = provider === 'jevmodel' ? 8 : questionLimit;
   let nextKey = 0;
   function apiKey() {

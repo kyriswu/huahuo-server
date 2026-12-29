@@ -113,7 +113,7 @@ Jev Lib 每次调用最多发送一次上游 HTTP 请求。数据库授权在发
 | --- | --- |
 | `JEV_PROVIDER` | `typesafe` 或 `jevmodel`。未指定时优先使用已配置的 TypeSafe 密钥，只有 JevModel 密钥时自动选用 JevModel |
 | `TYPESAFE_API_KEY` | TypeSafe 单个密钥 |
-| `TYPESAFE_PROXY_URL` | TypeSafe 可选专用 HTTP(S) CONNECT 代理，测试 ACK 使用现有出网代理；留空时直连 |
+| `HTTPS_PROXY`、`NO_PROXY`、`NODE_USE_ENV_PROXY` | API 和 Worker 的通用出网配置，TypeSafe 和 JevModel 使用同一出口。 |
 | `JEVMODEL_API_KEY` | JevModel 单个密钥 |
 | `JEVMODEL_API_KEYS` | 逗号分隔的 JevModel 密钥列表，优先于单密钥配置 |
 | `JEVMODEL_MODEL` | JevModel 独立固定模型版本，测试环境使用 `jev-1.14.0`；留空时沿用 `JEV_MODEL` |

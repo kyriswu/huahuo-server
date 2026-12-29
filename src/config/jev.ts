@@ -5,7 +5,7 @@ type JevConnection = {
   timeoutMs: number;
 };
 export type JevConfig = JevConnection & (
-  | { provider?: 'typesafe'; apiKey: string; proxyUrl?: string }
+  | { provider?: 'typesafe'; apiKey: string }
   | { provider: 'jevmodel'; apiKeys: readonly string[] }
 );
 
@@ -31,13 +31,6 @@ export function loadJevConfig(env: Env, options: {allowMissingModel?: boolean} =
     return Object.freeze({ provider, apiKeys: Object.freeze(apiKeys), model, timeoutMs });
   }
   if (!apiKey || !/^[!-~]+$/.test(apiKey)) throw new Error('INVALID_CONFIG:TYPESAFE_API_KEY');
-  const proxyUrl = env.TYPESAFE_PROXY_URL?.trim();
-  if (proxyUrl) {
-    const proxy = URL.parse(proxyUrl);
-    if (!proxy || !['http:', 'https:'].includes(proxy.protocol) || !proxy.hostname
-        || proxy.username || proxy.password || proxy.pathname !== '/' || proxy.search || proxy.hash)
-      throw new Error('INVALID_CONFIG:TYPESAFE_PROXY_URL');
-  }
   if (!model) return;
-  return Object.freeze({ apiKey, model, timeoutMs, ...(proxyUrl ? { proxyUrl } : {}) });
+  return Object.freeze({ apiKey, model, timeoutMs });
 }

@@ -15,7 +15,10 @@ vi.mock('node:dns',async importOriginal => ({
 }));
 const allowOnce = () => lookup.mockImplementationOnce((_host,_opts,done) =>
   done(null,[{address:'93.184.216.34',family:4}]));
-const cluster = {KUBERNETES_SERVICE_HOST:'10.0.0.1'};
+const cluster = {
+  KUBERNETES_SERVICE_HOST:'10.0.0.1', HTTPS_PROXY:'http://proxy.example:3128',
+  NODE_USE_ENV_PROXY:'1', NO_PROXY:'localhost,127.0.0.1,.svc',
+};
 
 const noteId = '6b320b97000000000f03096c';
 const xhs: LinkTarget = {platform:'xiaohongshu',itemId:noteId,sourceUrl:'https://xhslink.com/o/abc',scope:'public'};

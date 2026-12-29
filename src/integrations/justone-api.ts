@@ -14,7 +14,7 @@ const endpoints = {
 export class JustOneApiAdapter implements LinkProvider {
   private readonly http: ServiceHttpClient;
   constructor(private readonly token?: string, private readonly fetchImpl: typeof fetch = fetch, private readonly record?: RecordCall) {
-    this.http = new ServiceHttpClient({fetchImpl});
+    this.http = new ServiceHttpClient({ publicEndpoint: true, fetchImpl});
   }
   private async get(path: string, params: Record<string,string>, signal: AbortSignal) {
     if (!this.token) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');

@@ -47,16 +47,11 @@ kubectl --context "$ACK_CONTEXT" -n net-ops get endpointslices -o wide
 
 ### 通用代理
 
-在 Worker 所在命名空间创建 [代理环境变量 ConfigMap](examples/worker-proxy-env.yaml)，在 Worker 的 Deployment 容器 `envFrom` 中加入：
+API、Worker 和 Agent 使用各自的部署配置，普通公网出口统一由 `HTTPS_PROXY` 指定。启用 `NODE_USE_ENV_PROXY=1`，在 `NO_PROXY` 中按实际目标列出本机、集群服务、内网 OSS、百炼 VPC、ACK 私网 API 和内网遥测端点。使用精确主机名或以点开头的域名后缀。按需保留 Worker 的 `WORKER_DOWNLOAD_HTTPS_PROXY`。
 
-```yaml
-- configMapRef:
-    name: egress-proxy-env
-```
+测试 ACK 使用现有受控 `api.env`、`worker.env` 和 Agent 的 `huahuo-agent-config`。发布前核对三个运行角色的实际配置，移除旧的 TypeSafe 和腾讯 STS 专用代理变量。以已批准的配置快照运行候选验收，并保留上一成功版本对应的配置供恢复。跨命名空间可参考[代理配置示例](examples/worker-proxy-env.yaml)。
 
-测试环境已有受控 `worker.env` 时，也可以按[现有配置同步流程](../README.md#首次准备集群)只更新该角色的三个代理变量。同步后单独滚动更新 Worker，后续创建的 Pod 自动继承配置。使用 `worker.env` 回滚时，先在源文件和集群中恢复原配置，再重启 Worker。示例的 `NO_PROXY` 包含测试环境的内网 OSS 和 ACK VPC API 地址，按实际环境补齐其他内网服务。在测试环境用 Worker 验证 JustOneAPI、短链接跳转和内网 OSS。
-
-其他需要调用公网 HTTPS 的 Deployment 或 Job 可以引用同一份 ConfigMap（跨命名空间时在各自命名空间创建）。如果原先通过宿主机中转 URL 调用供应商，切换时恢复供应商原 URL 并启用代理。如果原先已经使用 `HTTPS_PROXY`，更新代理地址即可。迁移前确认供应商是否限制来源 IP，各节点的公网出口 IP 可能不同。等调用方验证通过后再下线旧出网路由。
+原文检测使用独立连接池，逐跳校验平台、路径和 DNS 地址。普通供应商请求复用 Node 的连接池，SDK 与下载使用同一套环境变量解析目标。发布时校验内网直连和公网代理选择。代理故障时，下载池可按既有条件回退普通池。
 
 供应商凭据继续由应用持有。代理不解密 TLS，也不记录 URL 路径、查询参数和请求头。
 

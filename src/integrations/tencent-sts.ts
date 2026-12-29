@@ -1,5 +1,5 @@
 import { Agent } from 'node:https';
-import { getProxyForUrl } from 'proxy-from-env';
+import { publicProxyForUrl } from './egress.js';
 import { sts } from 'tencentcloud-sdk-nodejs-sts';
 import type { SpeechConfig } from '../config/speech.js';
 import { DomainError } from '../lib/domain-error.js';
@@ -37,7 +37,7 @@ export function usableSpeechCredentials(value: unknown, appId: string, now: numb
 export class TencentSpeechSts implements SpeechCredentialIssuer {
   private readonly client;
   constructor(private readonly config: SpeechConfig) {
-    const proxy = config.proxyUrl ?? getProxyForUrl('https://sts.tencentcloudapi.com');
+    const proxy = publicProxyForUrl('https://sts.tencentcloudapi.com');
     this.client = new sts.v20180813.Client({
       credential: { secretId: config.secretId, secretKey: config.secretKey },
       region: 'ap-beijing',

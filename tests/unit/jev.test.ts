@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, expectTypeOf, it, vi } from 'vitest';
-import { ProxyAgent } from 'undici';
 import { loadJevConfig } from '../../src/config/jev.js';
 import { createJevClient } from '../../src/lib/jev/index.js';
 import { parseResult, prepare } from '../../src/lib/jev/contracts.js';
@@ -82,27 +81,16 @@ it('selects only the configured provider credentials and accepts the JevModel si
   expect(() => loadJevConfig({...settings, JEV_PROVIDER: 'unknown'})).toThrow('INVALID_CONFIG:JEV_PROVIDER');
 });
 
-it('applies the configured proxy only to TypeSafe requests without replacing global fetch', async () => {
-  const proxyUrl = 'http://egress-proxy.net-ops:3128';
-  const proxyConfig = loadJevConfig({ ...settings, TYPESAFE_PROXY_URL: proxyUrl })!;
-  expect(proxyConfig).toEqual({ ...cfg, proxyUrl });
-  expect(loadJevConfig({ ...settings, JEV_PROVIDER: 'jevmodel', JEVMODEL_API_KEYS: 'fixture-a',
-    TYPESAFE_PROXY_URL: proxyUrl })).toEqual({ provider: 'jevmodel', apiKeys: ['fixture-a'],
-    model: cfg.model, timeoutMs: cfg.timeoutMs });
-  for (const invalid of ['ftp://proxy.example', 'http://proxy.example/path', 'http://user:pass@proxy.example'])
-    expect(() => loadJevConfig({ ...settings, TYPESAFE_PROXY_URL: invalid })).toThrow('INVALID_CONFIG:TYPESAFE_PROXY_URL');
+it('uses the process fetch transport for both providers', async () => {
   const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(response));
   vi.stubGlobal('fetch', fetchImpl);
-  let dispatcher: ProxyAgent | undefined;
   try {
-    await createJevClient(proxyConfig).evaluate(input);
-    dispatcher = (fetchImpl.mock.calls[0]?.[1] as RequestInit & { dispatcher?: ProxyAgent }).dispatcher;
-    expect(dispatcher).toBeInstanceOf(ProxyAgent);
+    await createJevClient(cfg).evaluate(input);
     await createJevClient(gatewayConfig).evaluate(input);
-    expect(fetchImpl.mock.calls[1]?.[1]).not.toHaveProperty('dispatcher');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    for (const [, options] of fetchImpl.mock.calls) expect(options).not.toHaveProperty('dispatcher');
   } finally {
     vi.unstubAllGlobals();
-    await dispatcher?.close();
   }
 });
 

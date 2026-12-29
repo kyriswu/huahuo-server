@@ -1,3 +1,4 @@
+import { publicProxyForUrl } from './egress.js';
 import { traceHeaders, currentTraceId, currentTaskId } from '../lib/trace.js';
 import { SpanKind } from '@opentelemetry/api';
 import { startOperation, logClientObservation } from '../observability/telemetry.js';
@@ -44,7 +45,7 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
  * Keep response consumption inside request() so its deadline includes the body.
  */
 export class ServiceHttpClient {
-  constructor(private readonly options: { fetchImpl?: typeof fetch; dependency?: string; operation?: string } = {}) {}
+  constructor(private readonly options: { fetchImpl?: typeof fetch; dependency?: string; operation?: string; publicEndpoint?: boolean } = {}) {}
 
   async request<T>(url: string | URL, init: RequestInit, options: { timeoutMs: number; operation?: string; inputChunkCount?: number },
     consume: (response: Response) => Promise<T>): Promise<T> {
@@ -64,6 +65,7 @@ export class ServiceHttpClient {
     try {
       signal.throwIfAborted();
       inputChunkCount = options.inputChunkCount;
+      if (this.options.publicEndpoint) publicProxyForUrl(url);
       response = await (this.options.fetchImpl ?? fetch)(url, {
         ...init, headers: traceHeaders(init.headers), redirect: 'error', signal,
       });

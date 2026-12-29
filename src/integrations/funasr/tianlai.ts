@@ -1,5 +1,5 @@
 import { Agent } from 'node:https';
-import { getProxyForUrl } from 'proxy-from-env';
+import { publicProxyForUrl } from '../egress.js';
 import { asr } from 'tencentcloud-sdk-nodejs-asr';
 import type { TianlaiConfig } from '../../config/tianlai.js';
 import { parseTranscript, type FunAsrEvent } from './client.js';
@@ -46,7 +46,7 @@ export function tianlaiResult(data: Result, remoteId: string, submissionId: stri
 export class TianlaiClient {
   private readonly client: Client;
   constructor(private readonly config: TianlaiConfig) {
-    const proxy = getProxyForUrl(tianlaiUrl);
+    const proxy = publicProxyForUrl(tianlaiUrl);
     this.client = new asr.v20190614.Client({
       credential: { secretId: config.secretId, secretKey: config.secretKey },
       profile: { httpProfile: { reqTimeout: 12, proxy: proxy || undefined,

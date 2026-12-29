@@ -6,7 +6,8 @@ import { isIP } from 'node:net';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import ipaddr from 'ipaddr.js';
-import { getProxyForUrl } from 'proxy-from-env';
+import { loadEgress } from '../../config/egress.js';
+import { publicProxyForUrl } from '../../integrations/egress.js';
 
 export const videoDownloadByteLimit = 2 * 1024 * 1024 * 1024;
 export interface DownloadBudget { remaining: number }
@@ -52,8 +53,8 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
   }
   const addresses = await addressesFor(url, signal);
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
-  const shared = getProxyForUrl(url.href);
-  const preferred = process.env.WORKER_DOWNLOAD_HTTPS_PROXY?.trim();
+  const shared = publicProxyForUrl(url);
+  const preferred = loadEgress(process.env).download;
   const attempts = addresses.map(address => ({ address, proxy: shared, primary: false }));
   // The test proxy accepts CONNECT to IPv4:443. Preserve NO_PROXY and every original fallback.
   const ipv4 = addresses.find(address => address.family === 4);

@@ -85,9 +85,9 @@ GET /api/v1/links/open?sourceUrl=https%3A%2F%2Fwww.bilibili.com%2Fvideo%2Fav1147
 
 ### 网页检测的网络出口
 
-[API 启动时](../../src/modules/external-links/routes.ts)为原文检测创建[独立连接池](../../src/modules/external-links/transport.ts)，关闭服务时释放。运行环境有 Kubernetes 注入的 `KUBERNETES_SERVICE_HOST` 时，所有页面请求和重定向都经[集群出口代理](../../deploy/k8s/egress-proxy/README.md)建立 HTTPS 隧道。每一跳先排除本地 DNS 中的非公网地址，代理再按实际连接地址执行访问控制。代理请求失败时直接返回无法访问，不改走直连。集群外保留原有直连和连接时地址校验。
+[API 启动时](../../src/modules/external-links/routes.ts)为原文检测创建[独立连接池](../../src/modules/external-links/transport.ts)，关闭服务时释放。集群中从 `HTTPS_PROXY` 读取普通出口，所有页面请求和重定向都经[集群出口代理](../../deploy/k8s/egress-proxy/README.md)建立 HTTPS 隧道。每一跳先排除本地 DNS 中的非公网地址，代理再按实际连接地址执行访问控制。代理请求失败时直接返回无法访问，不改走直连。本地未配置代理时直连，并在连接时校验地址。
 
-代理只用于网页核验。供应商取链仍由 Worker 执行。排查时查看 `external_link.stage` 的 `probe` 阶段，其中 `transport` 为 `proxy` 或 `direct`。仅命中缓存或未取得候选地址时可能没有探测记录。
+网页核验使用独立连接池，Worker 的供应商取链使用通用出网配置。排查时查看 `external_link.stage` 的 `probe` 阶段，其中 `transport` 为 `proxy` 或 `direct`。仅命中缓存或未取得候选地址时可能没有探测记录。
 
 ### 各平台的判定规则
 

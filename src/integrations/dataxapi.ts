@@ -69,7 +69,7 @@ function validateTranscript(item:Item):Result {
 export class DataXApiAdapter implements LinkProvider {
   private readonly http: ServiceHttpClient;
   constructor(private readonly key?:string, private readonly fetchImpl:typeof fetch=fetch, private readonly record?:RecordCall) {
-    this.http = new ServiceHttpClient({fetchImpl,dependency:'dataxapi'});
+    this.http = new ServiceHttpClient({ publicEndpoint: true, fetchImpl,dependency:'dataxapi'});
   }
 
   private async request<T>(path:string, params:{url:string}|{id:string}|{job:string}, signal:AbortSignal,
@@ -113,7 +113,7 @@ export class DataXApiAdapter implements LinkProvider {
     const url = new URL('https://api.bilibili.com/x/web-interface/view');
     url.searchParams.set('bvid',id);
     try {
-      return await new ServiceHttpClient({fetchImpl:this.fetchImpl}).request(url,
+      return await new ServiceHttpClient({ publicEndpoint: true, fetchImpl:this.fetchImpl}).request(url,
         {signal,headers:{referer:'https://www.bilibili.com/','user-agent':'Mozilla/5.0'}},{timeoutMs:8000},async response=>{
           if (!response.ok) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
           const body = object(await readJsonResponse(response,maxBytes));
