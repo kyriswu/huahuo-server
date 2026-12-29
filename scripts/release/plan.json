@@ -1,8 +1,11 @@
 {
   "version": 1,
-  "id": "20261229-diagnostics-original-values",
-  "baseRevision": "c036bcefdc79352961ca90a7e9f5e76f737d5024",
+  "id": "20261229-provider-bridge",
+  "baseRevision": "ef69f46f8929fa2ca4669080b43e7ddb4a0644af",
   "services": [
+    "worker",
+    "scheduler",
+    "api-server",
     "admin"
   ],
   "database": {
@@ -10,7 +13,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "排障对话的原值检索和展示只涉及读路径。"
+      "reason": "仅预先部署兼容读写逻辑，不创建配置、不执行迁移。"
     }
   },
   "configuration": {
@@ -31,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "测试 Admin 排障助手原样处理问题、日志、截图、查询结果及回答。",
-    "steps": "先验证测试 Harness 诊断组件，再滚动测试 Admin，使用合成标识验证日志查询和多轮回答。",
-    "recovery": "按测试发布记录恢复前一版 Admin 或向前修复。"
+    "impact": "为统一供应商管理做准备。四个角色严格识别新增的五个配置键，采集搜索和详情按同一快照读取，后台按数据库约束选择唯一写入位置。未切换前仍沿用原字段和原页面，H5 不变。",
+    "steps": "依次更新 Worker、Scheduler、API、Admin。确认全部旧 Pod 退出、四个角色部署回执和公网健康检查成功后，才允许后续配置迁移。无需手动调整 ENV。",
+    "recovery": "本版无 SQL 或配置变更，后续迁移前可以恢复原镜像。迁移成功后以本兼容版为可回退下限，保留新配置并向前修复。"
   },
   "smoke": "health"
 }
