@@ -2,15 +2,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { digest } from '../../lib/crypto.js';
 import type { Dependencies } from '../../plugins/dependencies.js';
 import { canLookup, localCandidate } from './candidate.js';
-import { isAllowedLink, probeLink } from './probe.js';
+import { isAllowedLink } from './probe.js';
 import { linkKey, type LinkRepository, type SavedLink } from './repository.js';
-import type { LinkTarget, Lookup } from './types.js';
+import type { LinkProbe, LinkTarget, Lookup } from './types.js';
 
 interface Services {
   store: Pick<LinkRepository,'read'|'save'>;
   cache: Dependencies['cache'];
   prefix: string;
-  probe: typeof probeLink;
+  probe: LinkProbe;
   lookup: Lookup;
 }
 

@@ -1,8 +1,7 @@
 import { describe,expect,it,vi } from 'vitest';
 import { DomainError } from '../../src/modules/identity/store.js';
 import { ExternalLinks } from '../../src/modules/external-links/service.js';
-import type { LinkTarget,Lookup } from '../../src/modules/external-links/types.js';
-import type { probeLink } from '../../src/modules/external-links/probe.js';
+import type { LinkProbe,LinkTarget,Lookup } from '../../src/modules/external-links/types.js';
 import type { SavedLink } from '../../src/modules/external-links/repository.js';
 
 const itemId='a'.repeat(24);
@@ -16,7 +15,7 @@ const expired={status:'expired' as const};
 function setup(previous?:SavedLink) {
   const session=vi.fn<()=>Promise<boolean>>().mockResolvedValue(true);
   const store={read:vi.fn().mockResolvedValue(previous),save:vi.fn().mockResolvedValue(true)};
-  const probe=vi.fn<typeof probeLink>().mockResolvedValue(available);
+  const probe=vi.fn<LinkProbe>().mockResolvedValue(available);
   const lookup=vi.fn<Lookup>().mockResolvedValue(next);
   const cache={get:vi.fn().mockResolvedValue('finished'),set:vi.fn().mockResolvedValueOnce('OK').mockResolvedValue(null)};
   const svc=new ExternalLinks({store,cache,prefix:'test',probe,lookup});

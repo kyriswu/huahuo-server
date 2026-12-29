@@ -100,7 +100,7 @@ describe('verified external links with isolated PostgreSQL and Redis',()=>{
     const url='https://www.xiaohongshu.com/discovery/item/'+itemId+'?xsec_token=ab%2Bcd%3D&xsec_source=pc_search';
     probe.mockResolvedValueOnce({status:'available',itemId});
     expect((await app.inject({url:forUrl(url),headers})).headers.location).toBe(url);
-    expect(probe).toHaveBeenLastCalledWith(expect.objectContaining({sourceUrl:url,itemId}),url,expect.any(AbortSignal));
+    expect(probe).toHaveBeenLastCalledWith(expect.objectContaining({sourceUrl:url,itemId}),url,expect.any(AbortSignal),expect.any(Function));
     const otherUrl=url.replace('ab%2Bcd','different');
     const otherResult=await app.inject({url:forUrl(otherUrl),headers});
     expect(otherResult.statusCode).toBe(200);

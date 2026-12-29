@@ -1,26 +1,9 @@
-import { lookup } from 'node:dns';
-import type { LookupFunction } from 'node:net';
-import ipaddr from 'ipaddr.js';
-import { Agent } from 'undici';
 import { readTextResponse } from '../../integrations/http-client.js';
 import { isPlatformShortHost, linkPlatformForUrl } from '../../lib/link-extraction/index.js';
 import type { LinkTarget, ProbeResult } from './types.js';
 import { identifyPage } from './probe-page.js';
 
-// Resolve inside the socket's lookup, so the connection uses exactly the checked
-// addresses. Never forward application credentials, cookies or trace headers.
-const publicLookup: LookupFunction = (host, options, done) => {
-  lookup(host, {all:true}, (error, addresses) => {
-    if (error) return done(error, '');
-    const first = addresses[0];
-    if (!first || addresses.some(a => ipaddr.process(a.address).range() !== 'unicast')) {
-      return done(new Error('LINK_ADDRESS_INVALID'), '');
-    }
-    if (options.all) return done(null, addresses);
-    done(null, first.address, first.family);
-  });
-};
-const dispatcher = new Agent({connect:{lookup:publicLookup}, connections:8});
+// Never forward application credentials, cookies or trace headers.
 const headers = {
   'user-agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
   accept:'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
@@ -95,9 +78,9 @@ async function inspect(target: LinkTarget, original: string, init: RequestInit, 
   return unavailable;
 }
 
-export async function probeLink(target: LinkTarget, url: string, signal: AbortSignal, request = fetch): Promise<ProbeResult> {
+export async function probeLink(target: LinkTarget, url: string, signal: AbortSignal, request: typeof fetch): Promise<ProbeResult> {
   if (!isAllowedLink(target.platform,url) || (!target.itemId && url !== target.sourceUrl)) return unavailable;
-  const init = {method:'GET',redirect:'manual',credentials:'omit',headers,dispatcher,
+  const init = {method:'GET',redirect:'manual',credentials:'omit',headers,
     signal:AbortSignal.any([signal, AbortSignal.timeout(8000)])} as const;
   try {
     const result = await inspect(target,url,init,request);
