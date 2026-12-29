@@ -432,6 +432,35 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     expect(stale.json().error.code).toBe('AI_TEMPLATE_SOURCE_CHANGED');
   });
 
+  it('omits the outline tab and selection from image detail even with a saved outline', async () => {
+    const asset = await contentAssets.createContentAsset(fixture.scope, {
+      assetKind: 'image', sourceKind: 'home_upload', title: '图片笔记', parts: { raw: '图片解读正文' },
+    }, randomUUID());
+    const input = { contentAssetId: asset.contentAssetId, sourceRevision: asset.parts.raw!.partRevisionId };
+    const path = `/api/v1/content-assets/${asset.contentAssetId}`;
+    const run = await generate({ sceneKey: 'content_asset_outline', itemKey: 'work_meeting', input });
+    expect(run.statusCode).toBe(200);
+    const { runId, result } = run.json().data;
+    const selected = await api.inject({
+      method: 'PUT', url: path + '/outline-selection',
+      headers: { ...fixture.headers, 'if-match': asset.etag, 'x-idempotency-key': randomUUID() }, payload: { runId },
+    });
+    expect(selected.statusCode).toBe(200);
+    const updated = selected.json().data;
+    expect(updated.outlineSelection.runId).toBe(runId);
+    expect(updated.parts.outline.contentMarkdown).toBe(result.outlineMarkdown);
+
+    const response = await api.inject({ url: path, headers: fixture.headers, query: { revisionId: updated.contentAssetRevisionId } });
+    expect(response.statusCode).toBe(200);
+    const detail = response.json().data;
+    expect(detail.parts).toEqual([{ part: 'raw', title: '内容' }, { part: 'germination', title: '深度洞察' }]);
+    expect(detail).not.toHaveProperty('outlineSelection');
+    expect(detail.content.text).toBe('图片解读正文');
+    expect(detail.rawPartRevisionId).toBe(input.sourceRevision);
+    const outline = await api.inject({ url: path + '/parts/outline', headers: fixture.headers });
+    expect(outline.json().data).toMatchObject({ status: 'ready', contentMarkdown: result.outlineMarkdown });
+  });
+
   it('reopens the exact selected run and switches between saved outlines without another generation', async () => {
     const asset = await contentAssets.createContentAsset(fixture.scope, {
       sourceKind: 'home_upload', title: '会议', parts: { raw: '切换纲要样例' },
