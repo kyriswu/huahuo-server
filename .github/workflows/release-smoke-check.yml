@@ -8,17 +8,12 @@ on:
   push:
     branches: [main, test]
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      candidate:
-        type: string
-        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: server-ci-${{ github.workflow }}-${{ inputs.candidate || github.ref }}
+  group: server-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,17 +34,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Test CI scope rules
-        run: node --test .github/release-impact/check-ci-scope.test.mjs .github/release-impact/reuse-integration.test.mjs .github/release-impact/version-promotion.test.mjs
+        run: node --test .github/release-impact/check-ci-scope.test.mjs .github/release-impact/reuse-integration.test.mjs
       - name: Select checks using the verified comparison base
         id: mode
         env:
           GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          ISOLATED_CANDIDATE: ${{ inputs.candidate }}
           CI_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
         run: node .github/release-impact/check-ci-scope.mjs
       - name: Check integration evidence for the exact test merge
@@ -80,7 +74,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.scope.outputs.mode == 'full' || needs.scope.outputs.mode == 'release'
         with:
-          ref: ${{ inputs.candidate || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Check release shell syntax and run local release tests
@@ -168,7 +162,7 @@ jobs:
           TARGET: ${{ github.base_ref }}
         run: |
           if [[ -n "$TASK_BASE" && "$TARGET" != main && "$TARGET" != test ]] && git diff --quiet "$TASK_BASE" HEAD -- scripts/release/plan.json; then
-            echo '任务 PR 已保留版本清单，冻结与送测时审查完整清单。'
+            echo '任务 PR 已保留版本清单，合入 test 或 main 前审查完整清单。'
           else
             pnpm release:review
           fi
@@ -196,12 +190,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: ${{ format('Integration checkout · {0} · {1}', github.event.pull_request.base.sha || github.event.before || 'manual', needs.scope.outputs.tree) }}
         env:
-          EXPECTED_COMMIT: ${{ inputs.candidate || github.sha }}
+          EXPECTED_COMMIT: ${{ github.sha }}
           EXPECTED_TREE: ${{ needs.scope.outputs.tree }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
@@ -268,7 +262,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

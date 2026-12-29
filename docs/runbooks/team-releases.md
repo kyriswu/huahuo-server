@@ -48,7 +48,7 @@ main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求
 
 ## main 的自动准备与生产门禁
 
-开发者按[发布 Skill](../../.agents/skills/huahuo-release/SKILL.md)在本机检查来源、差异和上线影响，附验证结果向 main 提 PR。Owner 在 Harness 核对 PR 和 CI 后确认合并。两个自动提案开关均关闭。
+开发者按[发布 Skill](../../.agents/skills/huahuo-release/SKILL.md)在本机检查来源、差异和上线影响，附验证结果向 main 提 PR。Owner 在 Harness 核对 PR 和 CI 后确认合并。
 
 Owner 在 Harness 可选「仅合并」或「合并并发布」。两者都会在 main push CI 成功后生成发布摘要。选择「合并并发布」时，Harness 会为对应提交确认待处理的 production 审批。正式工作流与成功回执见[正式 Server 发布](production-server-release.md)。
 
