@@ -43,14 +43,15 @@ export class RecordingProcessing {
           "SELECT part_revision_id AS revision,trim(content_markdown)<>'' AS has_text FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'", [id])).rows[0]!;
         if (before.failedStage === 'audio_preparation') {
           const {bucket,credits} = videoAdmission(this.config);
-          const job = (await tx.query<{source_resource_id: string; source_version: string}>(`
-            SELECT j.source_resource_id,j.source_version FROM video_transcription_jobs j
+          const job = (await tx.query<{source_resource_id: string; source_version: string; default_title: string | null}>(`
+            SELECT j.source_resource_id,j.source_version,i.body::jsonb->>'defaultTitle' AS default_title FROM video_transcription_jobs j
+            LEFT JOIN task_inputs i ON i.id=j.task_id AND i.user_id=$4 AND i.workspace_id IS NULL
             JOIN content_asset_resource_refs r ON r.content_asset_id=j.asset_id AND r.resource_id=j.source_resource_id AND r.usage='source-video'
-            WHERE j.task_id=$1 AND j.asset_id=$2 AND j.raw_revision_id=$3`, [before.taskId,id,raw.revision])).rows[0];
+            WHERE j.task_id=$1 AND j.asset_id=$2 AND j.raw_revision_id=$3`, [before.taskId,id,raw.revision,scope.userId])).rows[0];
           if (!job) throw new DomainError(409,'VIDEO_SOURCE_CHANGED');
           const source = await requireVideoResource(tx,scope.userId,job.source_resource_id,bucket);
           if (source.object_version !== job.source_version) throw new DomainError(409,'VIDEO_SOURCE_CHANGED');
-          await enqueueVideoPreparation(tx,scope,id,raw.revision,job.source_resource_id,job.source_version,credits);
+          await enqueueVideoPreparation(tx,scope,id,raw.revision,job.source_resource_id,job.source_version,credits,job.default_title ?? undefined);
           await touchVideoAsset(tx,scope.userId,id,'processing');
         } else if (!video && raw.has_text) {
           if (before.stage === 'failed' && before.taskId) {

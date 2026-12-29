@@ -249,6 +249,8 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 - `/video-transcriptions` 接收 `home_upload` 和原视频资源 ID。视频提取、转写、重试和原件保护按任务及资源关联判断。客户端本地提取后通过通用创建提交的音频不会触发服务端提取视频。
 - `/recorder-recordings` 只接收 `recorder_card`，并核对设备绑定、录音键和上传回执。
 
+首页导入音视频时，通过 `/content-assets` 提交的音轨按 [App 默认标题格式](acceptance/content-asset-titles.md#首页音视频导入2026-12-29) 判断是否自动命名。通过 `/video-transcriptions` 提交原视频时，省略 `title` 可先用源文件名，等转写正文发布后异步命名。显式提交的标题始终保留。命名不阻塞正文就绪，刷新列表或详情可读取最新的 `title` 和 `etag`。
+
 缺失来源、未知来源或与入口、资产类型不匹配返回 400 `BAD_REQUEST`。通用创建接口传 `recorder_card` 返回 400 `CONTENT_ASSET_SOURCE_RESERVED`。同一幂等键改传其他合法来源返回 409 `IDEMPOTENCY_CONFLICT`。
 
 `POST /api/v1/content-assets/search` 的 `sourceKinds` 可选，最多 20 项，使用相同的六个来源值，匹配任一值。存量记录保留原始来源，不会因新来源筛选自动归类。[来源定义](../src/contracts/asset-source.ts) · [写入测试](../tests/integration/content-assets.test.ts)

@@ -8,6 +8,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
+import { AssetTitleJobs } from '../../src/modules/content-assets/title-jobs.js';
+import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
+import { transaction } from '../../src/modules/identity/store.js';
+import { titleGenerationKind } from '../../src/modules/tasks/model.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { prepareVideoResourceAudio } from '../../src/modules/tasks/video-resource-audio.js';
@@ -54,7 +58,7 @@ afterEach(async()=>{
 },20_000);
 afterAll(()=>databases.close(),15_000);
 
-async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config.storageQuotaBytes, leaseMs = 60000) {
+async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config.storageQuotaBytes, leaseMs = 60000, title?: string) {
   const userId = await insertFixtureUser(root), scope = {userId,sessionId:randomUUID(),traceId:randomUUID()};
   await insertFixtureSession(root,userId,scope.sessionId);
   const id = randomUUID();
@@ -62,7 +66,7 @@ async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config
   const source = await storage.head(id);
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
     VALUES($1,$2,'sample.mp4','video/mp4',5,$1,$3,'aliyun-oss',$4,'ready')`,[id,userId,source.version,testOssConfig.bucket]);
-  const {taskId,contentAssetId} = await assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId:id},randomUUID());
+  const {taskId,contentAssetId} = await assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId:id,title},randomUUID());
   const output = String((await root.query('SELECT audio_resource_id FROM video_transcription_jobs WHERE task_id=$1',[taskId])).rows[0].audio_resource_id);
   const video = new VideoTranscriptionJobs(worker,{...config,storageQuotaBytes:quota},storage,prepare);
   const engine = createTestTaskEngine(worker, leaseMs, { video: video });
@@ -80,6 +84,36 @@ async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config
 const convert = async (_source: string, wav: string) => { await writeFile(wav,Buffer.alloc(128)); };
 const prepareAudio: typeof prepareVideoResourceAudio = (storage,input,signal,options) =>
   prepareVideoResourceAudio(storage,input,signal,{...options,convert});
+
+it.each([
+  {mode:'implicit file name',title:undefined,generate:true},
+  {mode:'explicit file name',title:'sample.mp4',generate:false},
+  {mode:'explicit title resembling a mobile upload',title:'video_1767225600000_ABC123',generate:false},
+  {mode:'rename during transcription',title:undefined,generate:false},
+])('protects video title intent for $mode',async ({title,generate,mode})=>{
+  const f = await fixture(prepareAudio,undefined,undefined,title);
+  await f.engine.execute(await f.claim());
+  const {userId,traceId} = f.scope;
+  const read = () => assets.getContentAsset(f.scope,f.contentAssetId);
+  const asset = await read();
+  if (mode==='rename during transcription') {
+    await assets.updateContentAsset(f.scope,f.contentAssetId,{title:'手动标题'},asset.etag,randomUUID());
+  }
+  const before = await read();
+  const jobs = async () => (await worker.query<{id:string}>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2',[userId,titleGenerationKind])).rows;
+  expect(await jobs()).toHaveLength(0);
+  expect(await transaction(worker,tx => assets.finishAudioTranscription(tx,{userId,traceId},{
+    assetId:f.contentAssetId,resourceId:f.output,rawRevisionId:asset.parts.raw!.partRevisionId,text:'评审新版本的发布计划'
+  }))).toBe(true);
+  const tasks = await jobs();
+  expect(tasks).toHaveLength(generate?1:0);
+  if (generate) {
+    const agent = new AiTemplateAgentClient('https://model.invalid',async () => Response.json({text:'新版本发布计划'}));
+    const engine = createTestTaskEngine(worker,60_000,{title:new AssetTitleJobs(worker,agent)});
+    await engine.execute((await engine.claim(tasks[0]!.id,randomUUID()))!);
+  }
+  expect((await read()).title).toBe(generate?'新版本发布计划':before.title);
+});
 
 function barrier() {
   let release!: () => void;

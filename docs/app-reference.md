@@ -1,3 +1,12 @@
+## 资产自动命名（2026-12-29）
+
+只读核对 App `main@535fcb2`，工作树干净。以下路径相对 `lib/features/`，括号内为 SHA-256 前 16 位。
+
+- `cd_record_card/cd_record_card_sync.dart:258–269`（`507ed89cd0ba0422`）以录音键作为默认标题。`cd_record_card/data/cd_recorder_bindings_repository.dart:157–170`（`b7a337ddf6b128c7`）提交归档请求并读取处理状态。
+- `home/data/cd_audio_entry_upload.dart:71–75`（`de3dbce33e954894`）提交录音标题。`home/data/cd_photo_asset_import.dart:11,58`（`e812d653cae7afbb`）使用“图片笔记”。沿用现有请求，未修改或运行 App。
+- `home/presentation/cd_home_page.dart:1617–1656`（`1ba1c32ebccaa83b`）在本地导出音轨。`inspiration/data/cd_inspiration_store.dart:34–47,346–361`（`b980fd166f44bdf2`）为文件音频、文件视频和相册视频分别使用 `audio_`、`video_`、`album_video_`，后接毫秒时间戳和临时目录标识。App 根目录 `test/cd_audio_entry_upload_test.dart`（`7ccc7983cc781fba`）含导入示例。
+- `home/data/cd_content_asset_repository.dart:537–554,582–597`（`40932289ac5989b3`）这个本地版本仍为导入音轨省略来源，为手机录音传旧值 `recording`。当前接口要求 `sourceKind=home_upload`。服务端按现行契约测试，未放宽来源校验，未用真机验证当前安装包。
+
 ## 资产列表搜索命中片段（2026-12-29）
 
 只读核对 App `535fcb2`，工作树干净。路径相对 `lib/features/home/`，括号内为 SHA-256 前 16 位。

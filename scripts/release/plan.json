@@ -1,8 +1,9 @@
 {
   "version": 1,
-  "id": "20261229-asset-keyword-match",
-  "baseRevision": "5615f33b201fed3cbebafc495160a68fd3f7d2bd",
+  "id": "20261229-asset-media-titles",
+  "baseRevision": "8bc5c66a48fa7557737eb3efd35aee008f89b472",
   "services": [
+    "worker",
     "api-server"
   ],
   "database": {
@@ -10,7 +11,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "资产列表按已有字段只读提取命中位置和原文片段，文件复用已发布的 Manticore 索引。无写入、迁移、回填或索引重建。"
+      "reason": "沿用现有资产、任务和任务输入。新提交的原视频可在准备任务中记录默认标题，旧任务缺少该值时保留原标题。无迁移、历史回填或失败任务重放。"
     }
   },
   "configuration": {
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 API 在资产列表 keyword 查询中返回可选 match。旧客户端忽略新字段，普通列表、name 筛选、预览、分页和鉴权不变。文件索引只在此查询启用高亮，任务与其他角色行为不变。",
-    "steps": "核对现有配置、迁移账本及各角色镜像，单独滚动 API，检查新副本就绪、旧副本退出和公网入口。客户端搜索页可按 match.snippet 与 UTF-16 区间接入。",
-    "recovery": "若片段或文件搜索异常，按上次成功回执核对 API 镜像和实际切换状态，提交修复版本并复验列表。无需回滚数据库或重建索引。"
+    "impact": "Worker 以已认领的任务身份生成标题，执行和写回仍检查账号、归属与版本。API 与 Worker 在转写发布后识别首页音视频默认标题。API 提交和重试视频时保留省略标题的初值。公开接口和交互鉴权不变。Scheduler 投递与恢复、Admin、H5 和 Web 均无变化。",
+    "steps": "核对账本、配置和镜像。先滚动 Worker，确认旧副本退出再滚动 API。旧任务的会话字段仍可读取，缺少 defaultTitle 的原视频不按文件名猜测。核验各角色就绪、实际镜像与公开入口。",
+    "recovery": "异常时先核对远端回执及实际镜像。保留兼容新旧任务的 Worker，按需先恢复 API，再提交向前修复。旧 Worker 对无会话任务可能拒绝命名。不得重放结果未知的模型请求，不回退数据。"
   },
   "smoke": "health"
 }
