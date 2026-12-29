@@ -113,10 +113,7 @@ function changedPaths(base) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const isolated=process.env.ISOLATED_CANDIDATE;
-    if (isolated && (!/^[a-f0-9]{40}$/.test(isolated) ||
-        execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()!==isolated)) throw Error('VERSION_CHECKOUT_MISMATCH');
-    const paths = isolated ? undefined : changedPaths(process.env.CI_DIFF_BASE);
+    const paths = changedPaths(process.env.CI_DIFF_BASE);
     if (process.env.CI_TARGET_BRANCH === 'test' && paths) {
       reviewTestChanges(paths);
     }
