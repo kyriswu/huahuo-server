@@ -86,7 +86,7 @@ let extractedFixtureText: string | undefined;
 const requests:Array<{inputs:Array<{kind:string;uri:string;mime_type:string}>;contexts:Array<FileContext|null>;config:unknown;traceId?:string}> = [];
 const remoteJobs=new Map<string,{response:ExtractionResponse;cancelled:boolean;consumed?:boolean;callbackUrl:string}>();
 const errors:unknown[]=[];
-let interpretImage: ((request:{imageUrl:string;prompt:string},session:unknown)=>Promise<string>)|undefined;
+let interpretImage: ((request:{imageUrl:string;prompt:string;mimeType:string},session:unknown)=>Promise<string>)|undefined;
 let fileStoreStatuses:number[]|undefined;
 let fileStoreCalls=0;
 const server=createServer((req,res)=>{void(async()=>{
@@ -1427,6 +1427,64 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(detail.parts.outline!.contentMarkdown).toBe('');
   }finally{await files.close();await s.close();}
  },10000);
+ it.each(['success','partial','metadata'] as const)('writes tiled image results atomically (%s)',async mode=>{
+  const s=await setup('async');
+  const config={...mockOssUploadConfig(s.workerConfig),agentBaseUrl:baseUrl};
+  const api=await buildApiServer({config:mockOssUploadConfig(s.apiConfig)});
+  const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,new ContentAssetService(s.workerPool,'',config));
+  const engine=createTestTaskEngine(s.workerPool,120000,{fileExtraction:files});
+  const ids:string[]=Array.from({length:mode==='success'?3:1},()=>randomUUID());
+  const headers=fixtureScopeHeaders(s.bearer);
+  const overlap='这里是一段跨片文字';
+  const calls:string[]=[];
+  let active=0,peak=0;
+  try{
+   for(const id of ids)await root.query(`INSERT INTO resources
+    (resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,'long.png','image/png',5353174,$1,'oss-version:fixture','aliyun-oss',$3,'ready')`,[id,s.scope.userId,testOssConfig.bucket]);
+   vi.spyOn(s.storage,'imageDimensions').mockImplementation(async()=>{
+    if(mode==='metadata')throw Error('unavailable');
+    return {width:1080,height:12064};
+   });
+   interpretImage=async({imageUrl,mimeType})=>{
+    const url=new URL(imageUrl);
+    const index=ids.indexOf(url.pathname.split('/').at(-1)!);
+    const crop=url.searchParams.get('x-oss-process');
+    const y=Number(crop?.match(/,y_(\d+)/u)?.[1]);
+    expect(crop).toBe('image/crop,x_0,y_'+y+',w_1080,h_4200/format,jpg/quality,Q_95');
+    expect(mimeType).toBe('image/jpeg');
+    expect(url.searchParams.get('versionId')).toBe('fixture');
+    expect(index).toBeGreaterThanOrEqual(0);
+    calls.push(index+'-'+y);
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setTimeout(resolve,y===0?50:5));
+    active--;
+    if(y===3932 && mode==='partial')return '';
+    return y===0?'上段'+index+'\n'+overlap:y===3932?overlap+'\n中段'+index:'下段'+index;
+   };
+   const raw=ids.map(id=>'![图片](asset://'+id+')').join('\n\n');
+   const created=await api.inject({method:'POST',url:'/api/v1/content-assets',headers:{...headers,'x-idempotency-key':randomUUID()},
+    payload:{sourceKind:'home_upload',assetKind:'image',title:'图片笔记',parts:{raw}}});
+   expect(created.statusCode,created.body).toBe(200);
+   const assetId=created.json().data.contentAssetId;
+   const detail=async()=>(await api.inject({url:'/api/v1/content-assets/'+assetId,headers})).json().data;
+   const initial=await detail();
+   const {rows:[job]}=await root.query("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.extract-original'",[s.scope.userId]);
+   await s.run(await s.attempt(job.id),engine);
+   const data=await detail();
+   expect(data.content.resources.map((r:{resourceId:string})=>r.resourceId)).toEqual(ids);
+   expect(peak).toBeLessThanOrEqual(3);
+   expect(calls).toHaveLength(mode==='metadata'?0:3*ids.length);
+   if(mode!=='success'){
+    expect(data.ocrStatus).toBe('failed');
+    expect(data.rawPartRevisionId).toBe(initial.rawPartRevisionId);
+   }else{
+    expect(data.ocrStatus).toBe('succeeded');
+    expect(data.content.text.replace(/!\[.*?\]\(<[^>]+>\)\n\n/gu,'')).toBe(
+     ids.map((_,i)=>'上段'+i+'\n'+overlap+'\n中段'+i+'\n\n下段'+i).join('\n\n'));
+   }
+  }finally{interpretImage=undefined;await files.close();await api.close();await s.close();}
+ },15000);
  it.each(['one','nine','long','edited','cleared','failed','unclosed','revoked','queued','legacy','gallery-only'] as const)('saves uploaded image interpretations without automatic outlines (%s)',async mode=>{
   const s=await setup('async','success',false,false,{ASSET_GRAPH_ENABLED:'true'});
   const apiConfig=mockOssUploadConfig(s.apiConfig), config=mockOssUploadConfig(s.workerConfig);

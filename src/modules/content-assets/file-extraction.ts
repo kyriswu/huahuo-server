@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { fullDocumentPages, nativeDocumentOptions } from './file-formats.js';
 import { transaction, type Scope } from '../identity/store.js';
+import { WorkGate } from '../../lib/work-gate.js';
 import { DomainError } from '../../lib/domain-error.js';
 import { kbImages } from '../../lib/kb-images.js';
 import { ManagedDocumentExtractor, ManagedExtractionError } from '../ingestion/document-extraction.js';
@@ -11,7 +12,7 @@ import { DocumentPreparationError } from '../rag/document-preparation.js';
 import type { StoragePort } from '../storage/port.js';
 import { StorageService } from '../storage/service.js';
 import type { TemporaryUploadStore } from '../storage/temporary-uploads.js';
-import { createImageInterpretations } from '../image-interpretations/service.js';
+import { createImageInterpretations, imageConcurrency } from '../image-interpretations/service.js';
 import type { Attempt } from '../tasks/execution.js';
 import { enqueueIntent, event, extractOriginalKind, fileDocumentParseKind, hash, newTaskMaxAttempts } from '../tasks/model.js';
 import { replaceContentAssetImages } from './content-asset-word-count.js';
@@ -116,12 +117,14 @@ export class AssetFileExtractionJobs {
       WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.asset_kind='image'
         AND p.part_revision_id=$3`,[input.assetId,userId,input.rawRevision])).rowCount===1;
     const texts: string[] = [];
+    // Each original can submit a full batch of tiles. Share one limit across this note.
+    const modelCalls = new WorkGate(imageConcurrency, imageConcurrency * (imageConcurrency - 1));
     // Keep each batch bounded while preserving the image order in the saved note.
-    for (let offset=0;offset<input.resourceIds.length;offset+=3) {
+    for (let offset=0;offset<input.resourceIds.length;offset+=imageConcurrency) {
       a.signal?.throwIfAborted();
       if (!await current()) return outcome('superseded');
-      const results=await Promise.allSettled(input.resourceIds.slice(offset,offset+3)
-        .map(resourceId=>this.images.interpret(scope,resourceId,a.signal)));
+      const results=await Promise.allSettled(input.resourceIds.slice(offset,offset+imageConcurrency)
+        .map(resourceId=>this.images.interpret(scope,resourceId,a.signal,modelCalls)));
       for (const result of results) {
         if (result.status==='rejected') {
           if (result.reason instanceof DomainError) throw new DocumentPreparationError(result.reason.code);

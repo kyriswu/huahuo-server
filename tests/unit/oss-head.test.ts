@@ -188,3 +188,18 @@ it('exposes fixture HEAD overrides without confusing metadata with byte validati
     expect(await storage.head('resource-id')).toMatchObject({ bytes: 99, contentType: 'image/png', etag: '"fixture-resource-id"' });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+it('reads image/info and signs a crop on the same OSS version', async () => {
+  const storage=new AliyunOssStorageAdapter(testOssConfig);
+  const request=vi.spyOn(OSS.prototype,'request').mockResolvedValue({
+    status:200, data:Buffer.from('{"ImageWidth":{"value":"1080"},"ImageHeight":{"value":"12064"}}'),
+  });
+  const version='oss-version:original';
+  expect(await storage.imageDimensions('photo',version)).toEqual({width:1080,height:12064});
+  expect(request.mock.calls[0]![0]).toMatchObject({subres:{versionId:'original','x-oss-process':'image/info'}});
+  const crop={x:0,y:3932,width:1080,height:4200};
+  const params=new URL(await storage.signUrl('photo',900,{version,jpegCrop:crop})).searchParams;
+  expect(params.get('versionId')).toBe('original');
+  expect(params.get('x-oss-process')).toBe('image/crop,x_0,y_3932,w_1080,h_4200/format,jpg/quality,Q_95');
+  expect(()=>storage.signUrl('photo',900,{jpegCrop:{...crop,y:-1}})).toThrow('STORAGE_CROP_INVALID');
+});

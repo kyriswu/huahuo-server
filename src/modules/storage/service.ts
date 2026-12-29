@@ -7,7 +7,7 @@ import { storageJob } from './jobs.js';
 import { transaction, assertScope, DomainError, type Scope, type TransactionBudget } from '../identity/store.js';
 import { drainWork } from '../../lib/work-gate.js';
 import type { AppConfig } from '../../config/config.js';
-import { storageFor, type ObjectMetadata, type StoragePort } from './port.js';
+import { storageFor, type ImageCrop, type ObjectMetadata, type StoragePort } from './port.js';
 import { RedisTemporaryUploads, type TemporaryUpload, type TemporaryUploadStore } from './temporary-uploads.js';
 import { findUploadedObject, validateUploadedObject, withUploadLock } from './upload-session.js';
 import { isClientLogUpload } from '../client-logs/archive.js';
@@ -211,9 +211,10 @@ export class StorageService {
   });
  }
  async playbacks(scope:Scope,ids:string[],workspaceId?:string,view?:'thumbnail',budget?:TransactionBudget){
-  return this.readPlaybacks(scope,ids,workspaceId,view,false,budget);
+  return this.readPlaybacks(scope,ids,workspaceId,view,'session',budget);
  }
- private async readPlaybacks(scope:Scope,ids:string[],workspaceId:string|undefined,view:'thumbnail'|undefined,claimedOnly:boolean,budget?:TransactionBudget){
+ private async readPlaybacks(scope:Scope,ids:string[],workspaceId:string|undefined,view:'thumbnail'|undefined,mode:'session'|'task'|'image',budget?:TransactionBudget){
+  const claimedOnly=mode!=='session';
   const unique=[...new Set(ids)];
   if(unique.some(id=>!uuid(id))||unique.length>1000)throw new DomainError(400,'RESOURCE_IDS_INVALID');
   if(!unique.length)return [];
@@ -267,7 +268,11 @@ export class StorageService {
    const thumbnail=view==='thumbnail' && sizeBytes<=20*1024*1024 && /^image\/(?:jpeg|png|bmp|gif|webp|tiff|heic|avif)$/iu.test(row.mime_type);
    const url=row.default_asset_file_id ? defaultAssetFileUrl(this.config,row.resource_id,exp) : await signUrl!(row.object_key,900,{contentDisposition:`inline; filename="${row.file_name.replace(/[^A-Za-z0-9._-]/gu,'_')}"`,
     contentEncoding:'identity',version:row.object_version,...(thumbnail && {thumbnail:true})});
-   return {resourceId:row.resource_id,url,mimeType:row.mime_type,fileName:row.file_name,sizeBytes,expiresAt:new Date(exp).toISOString()};
+   const source=mode==='image' && !row.default_asset_file_id && this.storage.imageDimensions ? {
+    dimensions:this.storage.imageDimensions.bind(this.storage,row.object_key,row.object_version),
+    crop:(jpegCrop:ImageCrop)=>signUrl!(row.object_key,900,{version:row.object_version,contentEncoding:'identity',jpegCrop}),
+   }:undefined;
+   return {...(source && {source}),resourceId:row.resource_id,url,mimeType:row.mime_type,fileName:row.file_name,sizeBytes,expiresAt:new Date(exp).toISOString()};
   });
   return budget?drainWork(signed):Promise.all(signed);
  }
@@ -279,12 +284,12 @@ export class StorageService {
  }
  async playbackForTask(scope:Scope,id:string){
   if(!uuid(id))throw new DomainError(404,'RESOURCE_NOT_FOUND');
-  const [result]=await this.playbacksForTask(scope,[id]);
+  const [result]=await this.readPlaybacks(scope,[id],undefined,undefined,'image');
   if(!result)throw new DomainError(404,'RESOURCE_NOT_FOUND');
   return result;
  }
  async playbacksForTask(scope:Scope,ids:string[]){
-  return this.readPlaybacks(scope,ids,undefined,undefined,true);
+  return this.readPlaybacks(scope,ids,undefined,undefined,'task');
  }
  async remove(scope:Scope,workspaceId:string,id:string,key:string){return transaction(this.pool,async tx=>{await this.authorize(tx,scope,workspaceId);return idempotent(tx,this.config.appTokenSecret!,scope.userId,'media.delete',key,{workspaceId,id},async()=>{
   const {rows:[resource]}=await tx.query("SELECT * FROM resources WHERE resource_id=$1 AND user_id=$2 FOR UPDATE",[id,scope.userId]);

@@ -11,10 +11,12 @@ export interface StoredObject { bytes:number; sha256:string; contentType:string;
 export interface ObjectMetadata { bytes:number; contentType:string; version:string; etag?:string; uploadSessionId?:string; }
 export interface UploadedPart { bytes:number; etag:string; }
 export interface SignedUpload { url:string; headers:Record<string,string>; }
-export interface SignedObjectOptions { contentDisposition?:string; contentEncoding?:string; version?:string; thumbnail?:boolean; }
+export interface ImageCrop { x:number; y:number; width:number; height:number; }
+export interface SignedObjectOptions { jpegCrop?:ImageCrop; contentDisposition?:string; contentEncoding?:string; version?:string; thumbnail?:boolean; }
 export interface StoragePort {
  put(key:string,input:Readable,contentType:string,maxBytes:number):Promise<StoredObject>;
  stat(key:string,contentType:string):Promise<StoredObject>;
+ imageDimensions?(key:string, version:string, signal?:AbortSignal):Promise<{width:number;height:number}>;
  head?(key:string):Promise<ObjectMetadata>;
  read(key:string,range?:{start:number;end:number},version?:string,signal?:AbortSignal):Promise<Readable>;
  remove(key:string,version?:string):Promise<void>;
