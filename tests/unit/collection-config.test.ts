@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { canonical, planIssue, platforms, totals, type Settings } from '../../src/modules/collection-config/plan.js';
-import { defaultProviders, validProviders } from '../../src/modules/collection-config/providers.js';
+import { defaultProviders, validProviders } from '../../src/modules/data-providers/collection.js';
 
 function fixture(): Settings {
   return {revision:'test', topics:[
@@ -8,7 +8,7 @@ function fixture(): Settings {
     {id:'b',path:['科技','智能体'],available:true},
     {id:'c',path:['科技','停用项'],available:false},
   ], plan:{enabled:true,times:['06:00','18:00'],platforms:platforms.map((platform,i) => ({
-    platform,enabled:i===0,defaultCount:20,providers:defaultProviders(platform),
+    platform,enabled:i===0,defaultCount:20,
     topics:[{tagId:'a',count:null},{tagId:'b',count:50},{tagId:'c',count:15}],
   }))}};
 }
@@ -16,14 +16,13 @@ describe('collection quota and eligibility', () => {
   it('keeps provider choices independent of topic quotas, object key order and other platforms', () => {
     const current = fixture();
     const plan = structuredClone(current.plan);
-    const bili = plan.platforms[2]!;
-    expect(bili.providers).toEqual({search:'tikhub',detail:'justone',fallback:'tikhub',media:'tikhub'});
-    bili.providers = {media:'tikhub',fallback:'tikhub',detail:'justone',search:'tikhub'};
-    expect(JSON.stringify(canonical(plan))).toBe(JSON.stringify(current.plan));
-    bili.providers.detail='tikhub';
-    expect(planIssue(plan,current)).toBe('COLLECTION_PROVIDER_INVALID');
-    bili.providers.fallback='justone';
-    expect(planIssue(plan,current)).toBeUndefined();
+    const bili=defaultProviders('bilibili');
+    expect(bili).toEqual({search:'tikhub',detail:'justone',fallback:'tikhub',media:'tikhub'});
+    bili.detail='tikhub';
+    expect(validProviders('bilibili',bili)).toBe(false);
+    bili.fallback='justone';
+    expect(validProviders('bilibili',bili)).toBe(true);
+    expect(canonical(plan)).toEqual(current.plan);
     expect(totals(plan,current.topics)).toEqual(totals(current.plan,current.topics));
     expect(defaultProviders('bilibili').detail).toBe('justone');
   });

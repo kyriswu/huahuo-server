@@ -1,3 +1,4 @@
+import { collectionProviderPrefix } from '../data-providers/collection.js';
 import { coolingDown, recordFailure } from './backoff.js';
 import { randomUUID } from 'node:crypto';
 import { Type, type Static } from '@sinclair/typebox';
@@ -85,7 +86,8 @@ const enabledTopics = `
     SELECT t.platform || ':topic:' || t.tag_id::text AS source_key,
            t.platform, t.tag_id AS "tagId", p.name AS keyword,
            COALESCE(t.item_count, (c.platforms->t.platform->>'default_count')::integer) AS quota,
-           c.platforms->t.platform->'providers' AS providers, c.daily_minutes AS times, statement_timestamp() AS now
+           (SELECT "values"->('${collectionProviderPrefix}' || t.platform) FROM runtime_configuration WHERE singleton) AS providers,
+           c.daily_minutes AS times, statement_timestamp() AS now
       FROM collection_config c CROSS JOIN collection_topics t
       JOIN system_tags p ON p.id=t.tag_id AND p.enabled
       JOIN system_tags r ON r.id=p.parent_id AND r.enabled AND r.parent_id IS NULL

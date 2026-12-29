@@ -1550,6 +1550,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const readOutline=async()=> (await api.inject({url:'/api/v1/content-assets/'+assetId+'/parts/outline',headers:fixtureScopeHeaders(s.bearer)})).json().data;
    const pending=(await detail()).json().data;
    expect(pending.ocrStatus).toBe('processing');
+   expect(pending.parts).toEqual([{part:'raw',title:'内容'},{part:'germination',title:'深度洞察'}]);
+   expect(pending).not.toHaveProperty('outlineSelection');
    expect(pending.content.resources.map((ref:{resourceId:string})=>ref.resourceId)).toEqual(resourceIds);
    const imageIds=(value:string)=>Array.from(value.matchAll(/!\[.*?\]\(<([^>]+)>\)/gu),m=>new URL(m[1]!).pathname.split('/').at(-1));
    if(mode!=='gallery-only') expect(imageIds(pending.content.text)).toEqual(resourceIds);
@@ -1584,6 +1586,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     await root.query('UPDATE user_sessions SET revoked_at=NULL WHERE id=$1',[s.scope.sessionId]);
    }
    const data=(await detail()).json().data;
+   expect(data.parts).toEqual(pending.parts);
+   expect(data).not.toHaveProperty('outlineSelection');
    const raw=data.content.text;
    expect(data.content.resources.map((ref:{resourceId:string})=>ref.resourceId)).toEqual(resourceIds);
    expect(data.content.resources.every((ref:{usage:string})=>ref.usage==='original')).toBe(true);

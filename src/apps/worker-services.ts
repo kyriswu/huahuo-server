@@ -1,14 +1,18 @@
 import { AssetTitleJobs } from '../modules/content-assets/title-jobs.js';
 import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { worldHandler } from '../modules/external-world/runtime.js';
+import { handleLookup, linkLookupJob } from '../modules/external-links/lookup.js';
+import { createLinkProvider } from '../modules/external-links/provider.js';
+import { RuntimeSettings } from '../modules/runtime-settings/service.js';
 import { worldAudioCleaner } from '../modules/external-world/asr.js';
 import { UnrecoverableError, type Job } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { AppConfig } from '../config/config.js';
-import { createLinkExtractor, configuredProviders } from '../integrations/link-resolution/index.js';
+import { configuredProviders } from '../integrations/data-providers/credentials.js';
+import { createLinkExtractor } from '../integrations/link-resolution/index.js';
 import { milvusOperationGate } from '../integrations/search-index/milvus.js';
-import { LinkProviderStatus } from '../integrations/link-resolution/status.js';
+import { ProviderStatus } from '../integrations/data-providers/status.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { BillingService } from '../modules/billing/service.js';
 import { PositioningJobs } from '../modules/basic-positioning/jobs.js';
@@ -71,7 +75,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const linkMedia = audioStorage && new LinkMediaJobs(pool,config,audioStorage);
   const assets = new ContentAssetService(pool,'',config);
   const fileExtraction = new AssetFileExtractionJobs(pool,config,storage,assets,uploads);
-  const providerStatus = new LinkProviderStatus(config.queuePrefix,cache);
+  const providerStatus = new ProviderStatus(config.queuePrefix,cache);
   const links = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const modelStorage = new StorageService(pool,config,storage,uploads);
@@ -94,8 +98,11 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const worldTarget = config.worldRemote && config.storageAliyunOss
     ? {storage,bucket:config.storageAliyunOss.bucket,lockPool:worldLockPool} : undefined;
   const cleanAudio = maintenance && worldTarget ? worldAudioCleaner(pool,worldTarget) : undefined;
-  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget}) : undefined;
+  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget,record:providerStatus.recordCollection}) : undefined;
+  const settings=new RuntimeSettings(pool,config);
+  const lookup=createLinkProvider(config,fetch,providerStatus.recordAccess);
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
+    ['extraction:'+linkLookupJob]: {run:job=>settings.run(()=>handleLookup(job,config.queuePrefix,cache,lookup))},
     'maintenance:world.process': { run: async job => { if (world) await withApplicationMetrics(metrics,()=>world(job.data)); } },
     ...Object.fromEntries(worldQueues.map(queue=>[queue+':world.process',{
       run:async (job:Job)=>{ if (world) await withApplicationMetrics(metrics,()=>world(job.data,queue)); },
@@ -128,6 +135,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     } : undefined,
     onConfiguration: () => {
       if (config.milvus.address && config.workerQueues.includes('indexing')) milvusOperationGate(config);
+      if (world && config.worldRemote) void providerStatus.publishConfigured(configuredProviders(config),'collection');
       if (extraction) void providerStatus.publishConfigured(configuredProviders(config));
     },
     startDedicated: transcription && voice && voiceprints?.jobs ? (run,concurrency) => new VoiceprintDispatch(engine,config.instanceId,

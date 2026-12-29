@@ -4,6 +4,14 @@
 
 通过 Apifox New MCP 更新并回读花火AI `main` 的[读取资产列表](https://app.apifox.com/project/8965877/apis/api-539018656)，补齐现有响应的可空 `folderId`、文件正文分词说明及关键词搜索示例。普通列表与搜索示例均通过服务端 OpenAPI 和回读的响应 Schema 校验。
 
+## 三方平台统一管理（2026-12-29）
+
+管理端 `GET /admin/api/v1/link-providers` 增加采集配置、凭据状态与按业务区分的接口统计。新增 `PUT /admin/api/v1/link-providers/collection/:source`。管理端 `/admin/api/v1/collection-config` 不再读取或接受供应商字段，升级时刷新旧页面。花火客户端既有接口契约不变。新增的原文访问入口见下方说明。[配置与迁移](acceptance/data-providers.md)
+
+## 原文访问供应商（2026-12-29）
+
+管理端 `GET /admin/api/v1/link-providers` 新增 `accessSources`。原文访问使用独立写入路径 `PUT /admin/api/v1/link-providers/access/:source`，资产导入保留原路径。未改变花火客户端接口契约，未更新 Apifox。[配置说明](acceptance/external-links.md#供应商独立配置)
+
 ## 指定号码验证码（2026-12-29）
 
 通过 Apifox New MCP 回读 `POST /api/v1/auth/sms-code` 与 `POST /api/v1/auth/login`。号码匹配仅影响服务端发码，公开请求、响应、错误码和鉴权契约保持不变。接口仍不返回验证码，未改写 Apifox。
@@ -13,6 +21,10 @@
 `POST /api/v1/auth/sms-code` 保留 `smsRequestId`。成功和有效幂等重放的 `cooldownSeconds` 均表示当前剩余秒数。冷却期的 `429 SMS_RATE_LIMITED` 使用 `Retry-After` 返回剩余秒数，重复申请不扣额度。重发成功后，`POST /api/v1/auth/login` 对旧票据返回 `401 SMS_CODE_EXPIRED`。详见[重发和幂等规则](runbooks/sms.md#登录验证码)。
 
 已通过 Apifox New MCP 更新并回读花火 AI 主分支的原条目 `532920378`、`532920379`。请求参数、鉴权和路径保持不变，两者均返回 JSON。同步补齐登录响应已有的 `workspace` 和账号停用错误 `403 AUTH_ACCOUNT_DISABLED`。
+
+## 统一原文入口（2026-12-28）
+
+新增 `GET /api/v1/links/open`，用户携带登录态按资讯或资产 ID 打开原文。返回 302 或 200 HTML 提示页，鉴权与请求错误沿用原有错误响应。既有资讯、资产、链接导入接口和 `sourceUrl` 字段契约不变。未新增 Apifox 条目。[参数和客户端接入](acceptance/external-links.md#接入方式)
 
 ## DataXAPI 链接导入（2026-12-28）
 

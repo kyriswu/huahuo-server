@@ -1,3 +1,5 @@
+import {readFile} from 'node:fs/promises';
+import {createCollectionRegistry} from '../../src/integrations/collection/registry.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import {afterAll,beforeAll,describe,it,expect,vi} from 'vitest';
 import {randomUUID,createHash} from 'node:crypto';
@@ -25,9 +27,11 @@ import {sampleExtraction} from '../support/document-extraction.js';
 import {DocumentCallbacks} from '../../src/modules/ingestion/document-callbacks.js';
 import {defaultDocumentApi} from '../../src/config/document-extraction.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
-import {LinkProviderStatus} from '../../src/integrations/link-resolution/status.js';
+import {ProviderStatus} from '../../src/integrations/data-providers/status.js';
 import {createLinkExtractor} from '../../src/integrations/link-resolution/index.js';
-import {sourceIds,providerKey} from '../../src/integrations/link-resolution/catalog.js';
+import {createLinkProvider} from '../../src/modules/external-links/provider.js';
+import {externalLinkProviderKey,lookupSources} from '../../src/modules/data-providers/access.js';
+import {sourceIds,providerKey} from '../../src/integrations/data-providers/catalog.js';
 import {ComputeStatusCache} from '../../src/modules/processing-nodes/compute-status.js';
 
 const database=process.env.TEST_DATABASE_MIGRATION_URL,redisUrl=process.env.REDIS_QUEUE_URL;
@@ -108,7 +112,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
  });
  it('keeps the manual link provider per source across executions, audits switches, and never fails over',async()=>{
   const route='/admin/api/v1/link-providers';
-  const status=new LinkProviderStatus(workerConfig.queuePrefix,cache);
+  const status=new ProviderStatus(workerConfig.queuePrefix,cache);
   const revision=(await get()).revision;
   const change=(version:number,provider:string,custom=headers())=>app.inject({
    url:route+'/douyin',method:'PUT',headers:custom,payload:{provider,revision:version},
@@ -155,7 +159,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect(info.statusCode,info.body).toBe(200);
   expect(info.body).not.toContain('fixture-');
   expect(info.json().data.platformHealth.tikhub).toEqual({level:'DEGRADED',checked:expect.any(Number)});
-  expect(probe).toHaveBeenCalledTimes(11);
+  expect(probe).toHaveBeenCalledTimes(14);
   expect(info.json().data.sources).toContainEqual(expect.objectContaining({id:'wechat_channels',selected:'justone'}));
   expect(info.json().data.endpoints.filter((e:{provider:string;level:string|null})=>e.provider==='tikhub'&&e.level===null)).toHaveLength(6);
   expect(info.json().data.sources).toContainEqual(expect.objectContaining({id:'douyin',selected:'tikhub'}));
@@ -174,6 +178,171 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect((await change(third.json().data.revision,'justone')).statusCode).toBe(200);
   await expect(settings.run(execute)).rejects.toMatchObject({code:'LINK_PROVIDER_UNAVAILABLE'});
   expect(fetchImpl.mock.calls.map(([url])=>new URL(String(url)).hostname)).toEqual(['api.justoneapi.com','api.tikhub.io','api.dataxapi.com','api.justoneapi.com']);
+ });
+ it('only offers supported original-link providers with Worker credentials and enforces the dedicated write path',async()=>{
+  const route='/admin/api/v1/link-providers';
+  const status=new ProviderStatus(workerConfig.queuePrefix,cache);
+  const revision=(await get()).revision;
+  const op={...headers(),cookie:operatorCookie,'x-csrf-token':operatorCsrf};
+  const change=(source:string,provider:string,custom=headers())=>app.inject({
+   url:route+'/access/'+source,method:'PUT',headers:custom,payload:{provider,revision},
+  });
+  await status.publishConfigured(['justone','dataxapi']);
+  const info=await app.inject({url:route,headers:op});
+  expect(info.statusCode,info.body).toBe(200);
+  expect(info.json().data.sources).toContainEqual(expect.objectContaining({id:'xiaohongshu',available:['justone','dataxapi']}));
+  expect(info.json().data.accessSources).toEqual(expect.arrayContaining([
+   expect.objectContaining({id:'xiaohongshu',mode:'lookup',selected:'justone',available:['justone'],lastCall:null}),
+   expect.objectContaining({id:'douyin',mode:'local-first',selected:'justone',available:['justone']}),
+   expect.objectContaining({id:'bilibili',mode:'local',selected:null,available:[]}),
+   expect.objectContaining({id:'wechat',mode:'original',selected:null,available:[]}),
+   expect.objectContaining({id:'wechat_channels',mode:'unverified',selected:null,available:[]}),
+  ]));
+  expect((await change('xiaohongshu','justone',op)).statusCode).toBe(403);
+  expect((await change('xiaohongshu','justone',{...headers(),'x-csrf-token':'invalid'})).statusCode).toBe(403);
+  expect((await change('xiaohongshu','tikhub')).statusCode).toBe(503);
+  for(const id of ['xiaohongshu','douyin'])expect((await change(id,'dataxapi')).statusCode).toBe(400);
+  for(const id of ['bilibili','wechat','wechat_channels'])expect((await change(id,'justone')).statusCode).toBe(400);
+  expect((await save('link-providers',{'externalLinkProvider.xiaohongshu':'tikhub'},revision)).statusCode).toBe(400);
+  expect((await get()).revision).toBe(revision);
+ });
+ it('keeps DataXAPI imports independent from TikHub original links through switches, failures and rollback',async()=>{
+  const route='/admin/api/v1/link-providers';
+  const status=new ProviderStatus(workerConfig.queuePrefix,cache);
+  await status.publishConfigured(['justone','tikhub','dataxapi']);
+  const cfg=loadConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
+   JUSTONE_API_TOKEN:'fixture-justone',TIKHUB_API_TOKEN:'fixture-tikhub',DATAXAPI_KEY:'fixture-dataxapi'});
+  const settings=new RuntimeSettings(workerPool,cfg);
+  const itemId='697c0eee000000000a03c308';
+  const target={platform:'xiaohongshu',itemId,title:'原始标题',sourceUrl:'https://www.xiaohongshu.com/explore/'+itemId,scope:'public'} as const;
+  const http=vi.fn<typeof fetch>()
+   .mockResolvedValueOnce(Response.json({code:'ok',meta:{result_status:'complete'},
+    data:{item:{id:itemId,type:'image',title:target.title,images:['https://img.example/note.jpg']}}}))
+   .mockResolvedValueOnce(Response.json({code:200,data:{items:[{id:itemId,note_card:{note_id:itemId},xsec_token:'fixture-tik'}]}}))
+   .mockResolvedValueOnce(new Response(null,{status:503}))
+   .mockResolvedValueOnce(Response.json({code:0,data:{items:[{model_type:'note',note:{id:itemId,xsec_token:'fixture-one'}}]}}));
+  const extractor=createLinkExtractor(cfg,status.record,http);
+  const lookup=createLinkProvider(cfg,http,status.recordAccess);
+  const open=()=>lookup(target,AbortSignal.timeout(3000));
+  const change=(kind:'import'|'access',provider:string,revision:number)=>app.inject({
+   url:route+(kind==='access'?'/access':'')+'/xiaohongshu',method:'PUT',headers:headers(),payload:{provider,revision},
+  });
+  const read=async()=>{
+   const result=await app.inject({url:route,headers:{cookie:operatorCookie}});
+   expect(result.statusCode,result.body).toBe(200);
+   expect(result.body).not.toMatch(/fixture-|xsec_token|原始标题/);
+   return result.json().data;
+  };
+  const initial=await read();
+  const switched=await change('access','tikhub',initial.revision);
+  expect(switched.statusCode,switched.body).toBe(200);
+  expect((await change('import','dataxapi',initial.revision)).statusCode).toBe(409);
+  const audit=await root.query("SELECT reason FROM admin_audit_events WHERE action='configuration.update' AND trace_id=$1",[switched.json().traceId]);
+  expect(JSON.parse(audit.rows[0].reason)).toMatchObject({category:'link-providers',
+   before:{'externalLinkProvider.xiaohongshu':'justone'},after:{'externalLinkProvider.xiaohongshu':'tikhub'}});
+  const imported=await change('import','dataxapi',switched.json().data.revision);
+  expect(imported.statusCode,imported.body).toBe(200);
+  expect((await change('access','justone',switched.json().data.revision)).statusCode).toBe(409);
+  await settings.run(async()=>{
+   expect(cfg.linkProviders?.xiaohongshu).toBe('dataxapi');
+   expect(cfg.externalLinkProviders).toMatchObject({xiaohongshu:'tikhub',douyin:'justone'});
+   await expect(extractor.resolve(target.sourceUrl,AbortSignal.timeout(3000))).resolves.toMatchObject({title:target.title});
+   await expect(open()).resolves.toContain('xsec_token=fixture-tik');
+  });
+  const info=await read();
+  expect(info.sources).toContainEqual(expect.objectContaining({id:'xiaohongshu',selected:'dataxapi'}));
+  expect(info.accessSources).toContainEqual(expect.objectContaining({id:'xiaohongshu',selected:'tikhub',
+   available:['justone','tikhub'],lastCall:{provider:'tikhub',outcome:'success',called:expect.any(Number)}}));
+  expect(info.endpoints).toContainEqual(expect.objectContaining({source:'xiaohongshu',provider:'dataxapi',outcome:'success'}));
+  await settings.run(async()=>{
+   const reset=await change('access','justone',info.revision);
+   expect(reset.statusCode,reset.body).toBe(200);
+   // A switch is visible on the next execution only. A failed call never invokes a second vendor.
+   expect(cfg.externalLinkProviders?.xiaohongshu).toBe('tikhub');
+   await expect(open()).resolves.toBeUndefined();
+  });
+  const after=await read();
+  expect(after.accessSources).toContainEqual(expect.objectContaining({id:'xiaohongshu',selected:'justone',
+   lastCall:{provider:'tikhub',outcome:'failed',called:expect.any(Number)}}));
+  expect(after.sources).toContainEqual(expect.objectContaining({id:'xiaohongshu',selected:'dataxapi'}));
+  await expect(settings.run(open)).resolves.toContain('xsec_token=fixture-one');
+  expect(http.mock.calls.map(([url])=>new URL(String(url)).hostname))
+   .toEqual(['api.dataxapi.com','api.tikhub.io','api.tikhub.io','api.justoneapi.com']);
+  expect((await change('import','justone',after.revision)).statusCode).toBe(200);
+  const stored=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values;
+  expect(stored).not.toHaveProperty(['externalLinkProvider.xiaohongshu']);
+  expect(stored).not.toHaveProperty(['linkProvider.xiaohongshu']);
+ });
+ it('moves existing routes to one configuration without losing choices or permitting a second writer',async()=>{
+  const tx=await root.connect();
+  const sql=await readFile('migrations/0099_provider_routes.sql','utf8');
+  const choice={search:'justone',detail:'tikhub',fallback:'justone',media:'tikhub'};
+  try {
+   await tx.query('BEGIN');
+   await tx.query('ALTER TABLE collection_config DROP CONSTRAINT collection_config_schedule_only');
+   await tx.query(`UPDATE collection_config SET platforms=jsonb_set(platforms,'{bilibili,providers}',$1)`,[choice]);
+   const previous={'linkProvider.bilibili':'dataxapi','externalLinkProvider.douyin':'tikhub'};
+   await tx.query('UPDATE runtime_configuration SET "values"=$1',[previous]);
+   await tx.query(sql);
+   const row=(await tx.query('SELECT platforms,"values" FROM collection_config CROSS JOIN runtime_configuration')).rows[0];
+   expect(row.values).toEqual({...previous,'collectionProvider.bilibili':choice});
+   expect(row.platforms.bilibili).not.toHaveProperty('providers');
+   expect(validateValues(row.values,adminConfig)).toMatchObject(row.values);
+   await tx.query('ALTER TABLE collection_config DROP CONSTRAINT collection_config_schedule_only');
+   await tx.query(`UPDATE collection_config SET platforms=jsonb_set(platforms,'{douyin,providers}',$1)`,[choice]);
+   await expect(tx.query(sql)).rejects.toThrow('Invalid or conflicting');
+  } finally {await tx.query('ROLLBACK');tx.release();}
+ });
+ it('isolates collection writes, credentials, audits and per-module counters for the same physical API',async()=>{
+  const status=new ProviderStatus(workerConfig.queuePrefix,cache);
+  const url='/admin/api/v1/link-providers';
+  const read=async()=> (await app.inject({url,headers:headers()})).json().data;
+  const {revision,sources,accessSources,collectionSources}=await read();
+  const op={...headers(),cookie:operatorCookie,'x-csrf-token':operatorCsrf};
+  const choice={search:'justone',detail:'tikhub',fallback:'justone',media:'tikhub'};
+  const write=(providers:unknown,custom=headers(),version=revision,platform='bilibili')=>app.inject({
+   url:url+'/collection/'+platform,method:'PUT',headers:custom,payload:{providers,revision:version},
+  });
+  await status.publishConfigured(['justone','tikhub','dataxapi']);
+  expect((await write(choice,op)).statusCode).toBe(403);
+  expect((await write(choice,{...headers(),'x-csrf-token':'bad'})).statusCode).toBe(403);
+  expect((await write(choice)).statusCode).toBe(503);
+  await status.publishConfigured(['justone'],'collection');
+  expect((await write(choice)).statusCode).toBe(503);
+  await status.publishConfigured(['justone','tikhub'],'collection');
+  for(const invalid of [{...choice,media:null},{...choice,search:'dataxapi'},{...choice,fallback:'tikhub'},
+   {...choice,url:'https://invalid.test'},{}])expect((await write(invalid)).statusCode).toBe(400);
+  expect((await write(choice,headers(),revision,'wechat')).statusCode).toBe(400);
+  expect((await save('link-providers',{'collectionProvider.bilibili':choice},revision)).statusCode).toBe(400);
+  const saved=await write(choice);
+  expect(saved.statusCode,saved.body).toBe(200);
+  expect((await write(choice)).statusCode).toBe(409);
+  const after=await read();
+  expect(after).toMatchObject({sources,accessSources,revision:revision+1});
+  expect(after.operations).toContainEqual(expect.objectContaining({module:'collection',source:'bilibili',capability:'media'}));
+  expect(after.collectionSources).toContainEqual({platform:'bilibili',providers:choice});
+  const audit=(await root.query("SELECT reason FROM admin_audit_events WHERE trace_id=$1 AND action='configuration.update'",[saved.json().traceId])).rows;
+  expect(JSON.parse(audit[0].reason)).toMatchObject({after:{'collectionProvider.bilibili':choice}});
+  const initial=collectionSources.find((item:{platform:string})=>item.platform==='bilibili');
+  expect((await write(initial.providers,headers(),after.revision)).statusCode).toBe(200);
+  expect((await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values).not.toHaveProperty(['collectionProvider.bilibili']);
+  const metrics=new ProviderStatus(workerConfig.queuePrefix+':isolated',cache);
+  const path='/api/xiaohongshu/search-note/v2';
+  const registry=createCollectionRegistry({...workerConfig,justOneApiToken:'test-token'},
+   async()=>Response.json({code:0,data:{items:[],has_more:false}}),metrics.recordCollection);
+  const adapter=registry.adapters.justone!;
+  const input={platform:'xiaohongshu',keyword:'sensitive-keyword',page:1,tagId:'test',offset:0,limit:20} as const;
+  const signal=new AbortController().signal;
+  await Promise.all(Array.from({length:3},()=>adapter.search!(input,{signal})));
+  await expect(adapter.search!(input,{signal,beforeRequest:async()=>{throw Error('no budget');}})).rejects.toThrow();
+  metrics.recordAccess('xiaohongshu','justone','failed',120);
+  metrics.recordCollection(path+'?token=secret','success',1);
+  const info=await metrics.report();
+  expect(info.operations).toContainEqual(expect.objectContaining({module:'collection',path,
+   today:expect.objectContaining({calls:3,success:3,failed:0})}));
+  expect(info.operations).toContainEqual(expect.objectContaining({module:'access',path,
+   today:expect.objectContaining({calls:1,success:0,failed:1,averageMs:120})}));
+  expect(JSON.stringify(info)).not.toMatch(/sensitive-keyword|test-token|token=secret/);
  });
  it('applies Admin recall updates to public and internal RAG with one stable snapshot per request',async()=>{
   const cfg=loadConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL});
@@ -294,7 +463,8 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const persisted={...view.values};delete persisted['imageInterpretation.prompt'];delete persisted['asr.computePolicy'];
   delete persisted['appReview.ios'];delete persisted['appReview.android'];
   for(const key of [GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY])if(persisted[key]===null)delete persisted[key];
-  for(const source of sourceIds)delete persisted[providerKey(source)];
+  for(const source of sourceIds){delete persisted[providerKey(source)];delete persisted['collectionProvider.'+source];}
+  for(const source of lookupSources)delete persisted[externalLinkProviderKey(source)];
   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(persisted);
  });
  it('exposes the actual database connection budget and audits bounded live concurrency overrides',async()=>{
@@ -358,7 +528,8 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    delete expected['imageInterpretation.prompt'];delete expected['asr.computePolicy'];
   delete expected['appReview.ios'];delete expected['appReview.android'];
    for(const key of [GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY])if(expected[key]===null)delete expected[key];
-   for(const source of sourceIds)delete expected[providerKey(source)];
+   for(const source of sourceIds){delete expected[providerKey(source)];delete expected['collectionProvider.'+source];}
+   for(const source of lookupSources)delete expected[externalLinkProviderKey(source)];
    expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(expected);
    expect((await save('deployment',{'deployment.drainTimeoutMs':599999})).statusCode).toBe(400);
    expect((await save('deployment',{'deployment.drainTimeoutMs':600000},undefined,{cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);

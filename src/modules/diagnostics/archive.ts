@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import { crc32 } from 'node:zlib';
 import { fromBufferPromise } from 'yauzl';
 import { DomainError } from '../../lib/domain-error.js';
-import { appFields, environmentFields, fields, redact } from './log-text.js';
+import { fields } from './log-text.js';
 
 export const maxArchiveBytes = 64 * 1024 * 1024;
 const maxExpanded = 64 * 1024 * 1024;
@@ -19,14 +19,14 @@ export interface LogSummary {
   from: number; to: number; parts: number; count: number; dropped: boolean;
   identity?: LogIdentity; metadata: string[]; chunks: Buffer[]; byteLength: number;
 }
-// Each UTF-8 chunk contains whole JSONL rows. Trace IDs are local join keys only.
+// Each UTF-8 chunk contains whole JSONL rows. Only verified trace IDs in the separate lookup column authorize a lookup.
 export type LogRow = [location: string, time: string, text: string, count: number, trace: string, event?: object];
 
 function eventFields(row: Record<string, unknown>) {
   const event: Record<string, string | number> = {};
   for (const key of ['source', 'type', 'level', 'message', 'result', 'errorCode']) {
     const value = row[key];
-    if (typeof value === 'string') event[key] = redact(value);
+    if (typeof value === 'string') event[key] = value;
   }
   for (const key of ['timestampMs', 'lastTimestampMs', 'durationMs', 'retryCount', 'httpStatus']) {
     const value = row[key];
@@ -124,7 +124,7 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
   }
 
   async function readPart(stream: Readable, part: number, kind: 'app' | 'jsonl' | 'text', declaredCrc?: number) {
-    let carry = '', lineNo = 0, crc = 0, partBytes = 0, inPrivateKey = false;
+    let carry = '', lineNo = 0, crc = 0, partBytes = 0;
     let current: ReturnType<typeof header> | undefined;
     const decoder = new TextDecoder('utf-8', { fatal: true });
     function line(text: string) {
@@ -134,12 +134,7 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
       if (kind === 'text') {
         if (!text.trim()) return;
         if (text.includes('\0')) throw invalid();
-        if (/-----BEGIN .*PRIVATE KEY-----/.test(text)) inPrivateKey = true;
-        if (inPrivateKey) {
-          if (/-----END .*PRIVATE KEY-----/.test(text)) inPrivateKey = false;
-          return;
-        }
-        append([location, '', redact(text), 1, '']);
+        append([location, '', text, 1, '']);
         return;
       }
       const row = record(JSON.parse(text));
@@ -149,7 +144,7 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
         result.identity = identity;
         result.from = result.from ? Math.min(result.from, current.from) : current.from;
         result.to = Math.max(result.to, current.to);
-        const info = '日期 ' + current.date + '，UTC 偏移分钟 ' + current.offset + ' ' + fields(row, environmentFields);
+        const info = '日期 ' + current.date + '，UTC 偏移分钟 ' + current.offset + ' ' + fields(row);
         if (!result.metadata.includes(info)) result.metadata.push(info);
         return;
       }
@@ -171,7 +166,7 @@ export async function parseLogArchive(bytes: Buffer, expected: LogIdentity | und
       }
       const event = eventFor(row);
       if (event && !time.includes(' 至 ')) delete event.lastTimestampMs;
-      append([location, time, fields(row, appFields), count, trace, event]);
+      append([location, time, fields(row), count, trace, event]);
     }
     const abort = () => stream.destroy(new Error('DIAGNOSTICS_CANCELLED'));
     signal.addEventListener('abort', abort, { once: true });

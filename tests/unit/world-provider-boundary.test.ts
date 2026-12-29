@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createJustOneAdapter } from '../../src/integrations/collection/justone.js';
 import { createTikHubAdapter } from '../../src/integrations/collection/tikhub.js';
 import type { WorldCandidate } from '../../src/integrations/collection/types.js';
-import { defaultProviders } from '../../src/modules/collection-config/providers.js';
+import { defaultProviders } from '../../src/modules/data-providers/collection.js';
 import { collectionRoute } from '../../src/modules/external-world/routing.js';
 
 const noteId = '697c0eee000000000a03c308';

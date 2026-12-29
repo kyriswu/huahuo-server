@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261229-sms-fixed-phone",
-  "baseRevision": "00e5703c88aad763a88d86fa4af6225a9ec7ed00",
+  "id": "20261229-asset-keyword-match",
+  "baseRevision": "5615f33b201fed3cbebafc495160a68fd3f7d2bd",
   "services": [
     "api-server"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整登录验证码签发时的号码匹配和数字生成，票据存储、查询、消费和限流沿用原逻辑。无结构变更、历史数据修正或回填。"
+      "reason": "资产列表按已有字段只读提取命中位置和原文片段，文件复用已发布的 Manticore 索引。无写入、迁移、回填或索引重建。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 API 的 IdentityService.sendCode 根据归一化号码选择验证码。测试环境保留现有固定码规则，生产配置仅对指定账号使用固定码。客户端、短信渠道和票据校验不变。此次只发布测试环境。",
-    "steps": "核对测试环境成功版本、各角色镜像及 0097 迁移账本，复用配置。仅滚动 API，确认旧实例退出、API 就绪和公网健康检查。无需人工调整，不发送真实验证码。",
-    "recovery": "异常时先核对测试发布回执和 API 实际镜像，按发布流程恢复上一个成功 API 镜像或向前修复。已签发票据按原有效期校验，无需回滚数据库、重发短信或清空计数。"
+    "impact": "仅 API 在资产列表 keyword 查询中返回可选 match。旧客户端忽略新字段，普通列表、name 筛选、预览、分页和鉴权不变。文件索引只在此查询启用高亮，任务与其他角色行为不变。",
+    "steps": "核对现有配置、迁移账本及各角色镜像，单独滚动 API，检查新副本就绪、旧副本退出和公网入口。客户端搜索页可按 match.snippet 与 UTF-16 区间接入。",
+    "recovery": "若片段或文件搜索异常，按上次成功回执核对 API 镜像和实际切换状态，提交修复版本并复验列表。无需回滚数据库或重建索引。"
   },
   "smoke": "health"
 }

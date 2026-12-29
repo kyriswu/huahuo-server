@@ -108,9 +108,9 @@ B 站和抖音只采视频，直接进入音频准备队列，按需购买详情
 
 ### 在后台选择供应商
 
-在「外部世界 → 采集配置」选择平台，分别设置关键词搜索、作品详情和备用详情。B 站还可设置独立取流。点击「恢复默认供应商」只修改当前平台的草稿，保存配置后生效。配置与个人链接导入的「三方平台配置」独立。普通管理员只读，超级管理员保存，沿用会话、CSRF、版本冲突检查和前后值审计。
+在「配置 → 三方平台配置 → 业务配置」选择平台，点击内容采集列的「配置」，分别设置关键词搜索、作品详情和备用详情。B 站还可设置独立取流。点击「恢复默认供应商」只修改当前平台的草稿，保存配置后生效。另外两列单独设置资产导入和原文访问。普通管理员只读，超级管理员保存，沿用会话、CSRF、版本冲突检查和前后值审计。
 
-`collection_config.platforms` 已有的 JSONB 对象中，每个平台增加 `providers`。下例为 B 站默认选择。现有记录缺失此字段时按默认值读取。已保存的明确选择优先于代码默认值。
+[0099](../../migrations/0099_provider_routes.sql) 将旧选择从采集计划迁至 `runtime_configuration.values` 中的 `collectionProvider.<平台>`。下例为 B 站默认选择。现有记录缺失此字段时按默认值读取。已保存的明确选择优先于代码默认值。
 
 ```json
 {"search":"tikhub","detail":"justone","fallback":"tikhub","media":"tikhub"}
@@ -127,7 +127,7 @@ B 站和抖音只采视频，直接进入音频准备队列，按需购买详情
 
 ### 取流和适配器边界
 
-1. [供应商注册](../../src/integrations/collection/registry.ts)按 Worker 凭据构建适配器。[JustOneAPI](../../src/integrations/collection/justone.ts) 和 [TikHub](../../src/integrations/collection/tikhub.ts) 各自处理固定请求域名、认证、分页和响应格式。[接口](../../src/integrations/collection/types.ts)按能力提供 `search`、`detail` 和 `resolveMedia`。新增供应商时注册适配器、接入其凭据、声明[可选能力](../../src/modules/collection-config/providers.ts)，并提供协议和异常测试。核心入库、转写和索引流程无需了解供应商协议。
+1. [供应商注册](../../src/integrations/collection/registry.ts)按 Worker 凭据构建适配器。[JustOneAPI](../../src/integrations/collection/justone.ts) 和 [TikHub](../../src/integrations/collection/tikhub.ts) 各自处理固定请求域名、认证、分页和响应格式。[接口](../../src/integrations/collection/types.ts)按能力提供 `search`、`detail` 和 `resolveMedia`。新增供应商时注册适配器、接入其凭据、声明[可选能力](../../src/modules/data-providers/collection.ts)，并提供协议和异常测试。核心入库、转写和索引流程无需了解供应商协议。
 2. B 站默认按作品 ID 校验公开状态、分 P 目录及 CID，只将音频挂到匹配的分段。缺流或下载失败时凭 BV 号和当前 CID 调用 TikHub `fetch_video_playurl`，无需重复购买同一目录。反向配置 TikHub 主详情时，首 P 取流失败可用 JustOneAPI 比对目录后补取。不得将第一段音频用于其他分段。
 3. 每段最多尝试 4 个去重地址，跨来源共享 2 GiB 下载额度。调用方只接收规范化的作品与媒体分段。保留临时地址加密、下载白名单、租约保护、每作品轮次及转写幂等键。单段失败时不能将已完成的部分作为整篇发布。
 

@@ -7,6 +7,14 @@
 
 搜索页需传 `keyword` 并读取 [`match` 的片段和高亮](content-assets.md#资产列表关键字搜索)。本次未运行或修改 App。
 
+## 三方平台统一管理（2026-12-29）
+
+只读核对 App `535fcb2` 的 `cd_content_asset_repository.dart` 和 `cd_remote_asset_page.dart`。客户端仍使用链接导入和原文地址，供应商选择、采集计划和统计仅在服务端与管理后台生效。本次没有修改 App，也未改变原文入口的客户端接入状态。
+
+## 原文访问供应商（2026-12-29）
+
+只读复核 App `535fcb2`。相对 `lib/features/home/` 的 `data/cd_content_asset_repository.dart:25,1145`（SHA-256 前 16 位 `40932289ac5989b3`）仍使用 `/api/v1/link-extractions` 和 `linkContent.sourceUrl`，`presentation/cd_remote_asset_page.dart:594`（`9227d90dbd418327`）仍直接取来源地址。供应商选择留在服务端。新原文入口仍待客户端接入。
+
 ## 指定号码验证码（2026-12-29）
 
 只读复核 App `535fcb2` 的 `lib/features/auth/data/cd_http_auth_repository.dart`（SHA-256 前 16 位 `4ec571e9fc41c39e`）。第 53–61 行解析票据与倒计时，第 78–88 行校验六位码并提交手机号、验证码及票据。客户端无需识别指定账号。未修改或运行 App。
@@ -17,6 +25,10 @@
 
 - `data/cd_http_auth_repository.dart`（`4ec571e9fc41c39e`）第 53–61 行读取 `smsRequestId` 和非负 `cooldownSeconds`，第 87–88 行提交登录票据和六位码，第 347 行读取 `Retry-After`。
 - `presentation/cd_login_page.dart`（`e50144cd23c9d776`）第 169–203 行在发送成功后替换票据并启动倒计时，收到限流时采用响应头秒数，缺失时回退到 60。第 131–143 行修改手机号会清除本地倒计时，服务端仍校验冷却。未修改或运行 App。
+
+## 统一原文入口（2026-12-28）
+
+只读核对 App `535fcb2`，下列路径相对 `lib/`，括号内为 SHA-256 前 16 位。`features/home/data/cd_content_asset_repository.dart:1145`（`40932289ac5989b3`）读取原文地址。`features/home/presentation/cd_remote_asset_page.dart:594`（`9227d90dbd418327`）优先取详情中的 `sourceUrl`。`core/platform/cd_web_view.dart:155`（`1e90d528686e4cb9`）直接加载 URL，未显式附加鉴权头。后续由点击动作先访问[登录态原文入口](acceptance/external-links.md#接入方式)，再用 WebView 打开核验后的目标。客户端不需要识别失效原因。
 
 ## 链接供应商切换（2026-12-28）
 

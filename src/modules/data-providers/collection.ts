@@ -1,7 +1,8 @@
-import type { Platform } from './plan.js';
+import { providerNames, vendorsFor } from '../../integrations/data-providers/catalog.js';
+import type { Platform } from '../collection-config/plan.js';
 
 // Shared with the admin bundle. No client implementations or secrets here.
-export const providerLabels = { justone: 'JustOneAPI', tikhub: 'TikHub' };
+export const providerLabels = { justone: providerNames.justone, tikhub: providerNames.tikhub };
 export type CollectionVendor = keyof typeof providerLabels;
 export interface CollectionProviders {
   search: CollectionVendor;
@@ -17,10 +18,16 @@ interface Capabilities {
   media: CollectionVendor[];
 }
 
-const options: Record<Platform, Capabilities> = {
-  bilibili: {videoOnly:true, search:['justone','tikhub'], detail:['justone','tikhub'], media:['tikhub']},
-  douyin: {videoOnly:true, search:['justone','tikhub'], detail:['justone','tikhub'], media:[]},
-  xiaohongshu: {videoOnly:false, search:['justone','tikhub'], detail:['justone','tikhub'], media:[]},
+export const collectionProviderPrefix='collectionProvider.';
+export const collectionProviderKey = (platform:Platform) => collectionProviderPrefix+platform;
+
+function optionsFor(platform:Platform):Capabilities {
+  const vendors = (capability:'search'|'detail'|'media') => vendorsFor(platform,capability)
+    .filter((id):id is CollectionVendor => Object.hasOwn(providerLabels,id));
+  return {videoOnly:platform!=='xiaohongshu',search:vendors('search'),detail:vendors('detail'),media:vendors('media')};
+}
+const options:Record<Platform,Capabilities> = {
+  xiaohongshu:optionsFor('xiaohongshu'), douyin:optionsFor('douyin'), bilibili:optionsFor('bilibili'),
 };
 const defaults: Record<Platform, CollectionProviders> = {
   bilibili: {search:'tikhub', detail:'justone', fallback:'tikhub', media:'tikhub'},

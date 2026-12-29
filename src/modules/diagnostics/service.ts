@@ -10,7 +10,7 @@ import type { BusinessReader, Candidate, RegisteredLog } from './database.js';
 import type { Attachments } from './attachments.js';
 import type { MonitoringReader } from './loki.js';
 import type { DiagnosticComposer } from './remote.js';
-import { fields, redact } from './log-text.js';
+import { fields } from './log-text.js';
 import { literalTerms, needsSearch, readEvidence } from './search.js';
 
 const maxCached = 32;
@@ -165,9 +165,9 @@ export class DiagnosticService {
   async turn(scope: AdminScope, input: DiagnosticTurn, signal: AbortSignal): Promise<DiagnosticResult> {
     const { summary, registered } = await this.material(scope, input, signal);
     const history = (input.history ?? []).map(pair => ({
-      question: redact(pair.question).slice(0, 1500), answer: redact(pair.answer).slice(0, 1500),
+      question: pair.question.slice(0, 1500), answer: pair.answer.slice(0, 1500),
     }));
-    const query = { question: redact(input.question).slice(0, 1500) || '[已隐藏]', history };
+    const query = { question: input.question.slice(0, 1500), history };
     // The business templates only supplement file evidence. They never gate a chat turn.
     const scenario = registered ? businessTopic(input.question, history.map(p => p.question), input.previous) : 'unknown';
     const sources: DiagnosticResult['sources'] = { archive: 'read', database: 'not-requested', loki: 'unscoped' };
@@ -223,7 +223,7 @@ export class DiagnosticService {
         } catch { signal.throwIfAborted(); sources.loki = 'unavailable'; }
         if (sources.loki === 'no-match') facts.push('共享 Loki 中该测试记录在查询时间窗内未匹配到日志。');
         if (sources.loki === 'unavailable') facts.push('本次未能读取 Loki。');
-        facts.push(...evidence.slice(0, 8).map(e => e.source + ' ' + e.at + ' ' + redact(e.summary).slice(0, 1000)));
+        facts.push(...evidence.slice(0, 8).map(e => e.source + ' ' + e.at + ' ' + e.summary.slice(0, 1000)));
       }
     }
     if (registered && direct.length && evidence.length === 0) {
@@ -241,7 +241,7 @@ export class DiagnosticService {
           at: task.at, updatedAt: task.updatedAt }, signal) :
           await this.traceEvidence(direct[0]!.trace, summary, signal, registered.userId);
         sources.loki = log.state; evidence.push(...log.evidence);
-        for (const item of log.evidence.slice(0, 4)) facts.push('Loki ' + item.at + ' ' + redact(item.summary).slice(0, 1000));
+        for (const item of log.evidence.slice(0, 4)) facts.push('Loki ' + item.at + ' ' + item.summary.slice(0, 1000));
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof DomainError && error.code === 'DIAGNOSTICS_DATABASE_NOT_READ_ONLY') throw error;

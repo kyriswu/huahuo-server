@@ -9,7 +9,7 @@ import { DocumentParsePods } from './workload-pods';
 import { AppConfigsPage } from './app-configs';
 import { DefaultContentAssetsPage } from './default-content-assets';
 import brandMark from './brand/brand-mark.svg';
-import { LinkProvidersPage } from './link-providers';
+import { DataProvidersPage, providerTabs } from './data-providers';
 import { ConfigurationPage } from './configuration';
 import { Icon } from './icons';
 import { TabStrip } from './navigation';
@@ -21,7 +21,6 @@ const DiagnosticsPanel = lazy(() => import('./diagnostics/panel'));
 const KubernetesDashboardPage = lazy(() => import('./kubernetes-dashboard').then(module => ({ default: module.KubernetesDashboardPage })));
 import { UserManagement } from './users';
 import { SystemTagsPage } from './system-tags';
-import { CollectionConfigPage } from './collection-config';
 import { DiagnosticsLauncher, readDiagnosticsDock, rememberDiagnosticsDock } from './diagnostics/launcher';
 
 const pages = {
@@ -29,7 +28,6 @@ const pages = {
   users: { label: '用户列表', icon: 'users' },
   'redemption-codes': { label: '兑换码管理', icon: 'ticket' },
   'system-tags': { label: '系统标签', icon: 'tag' },
-  'collection-config': { label: '采集配置', icon: 'settings' },
   'link-providers': { label: '三方平台配置', icon: 'settings' },
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
@@ -52,7 +50,7 @@ const pageParents: Partial<Record<AdminPage, AdminPage>> = {
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes'] },
-  { id: 'external', label: '外部世界', icon: 'world', pages: ['system-tags', 'collection-config'] },
+  { id: 'external', label: '外部世界', icon: 'world', pages: ['system-tags'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs', 'client-logs'] },
   { id: 'infrastructure', label: '运维', icon: 'operations', pages: ['kubernetes'] },
   { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'default-content-assets', 'link-providers', 'ai-templates'] },
@@ -83,8 +81,8 @@ function canOpenPage(page: AdminPage, canManageCodes: boolean, canReadLogs: bool
   return page !== 'redemption-codes' || canManageCodes;
 }
 
-function currentPage(): AdminPage {
-  const hash = window.location.hash.slice(1);
+function pageFromHash(hash:string): AdminPage {
+  if (providerTabs.some(item=>item.key===hash)) return 'link-providers';
   return Object.hasOwn(pages, hash) ? hash as AdminPage : 'users';
 }
 
@@ -217,7 +215,8 @@ interface AdminConsoleProps {
 
 export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, onSessionExpired }: AdminConsoleProps) {
   const [userCount, setUserCount] = useState<number>();
-  const [requestedPage, setRequestedPage] = useState(currentPage);
+  const [hash, setHash] = useState(()=>window.location.hash.slice(1));
+  const requestedPage = pageFromHash(hash);
   const [hasUnsavedTemplateChanges, setHasUnsavedTemplateChanges] = useState(false);
   const [collectionDirty, setCollectionDirty] = useState(false);
   const canManageCodes = admin.role === 'superadmin';
@@ -245,16 +244,17 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
 
   useEffect(() => {
     function onHashChange() {
-      if (collectionDirty && currentPage() !== 'collection-config' && !window.confirm('采集配置还未保存，确认放弃修改并离开？')) {
-        window.history.replaceState(null, '', '#collection-config');
+      const next = window.location.hash.slice(1);
+      if (collectionDirty && pageFromHash(next) !== 'link-providers' && !window.confirm('采集计划还未保存，确认放弃修改并离开？')) {
+        window.history.replaceState(null, '', '#'+hash);
         return;
       }
-      setRequestedPage(currentPage());
+      setHash(next);
       window.scrollTo(0, 0);
     }
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [collectionDirty]);
+  }, [collectionDirty,hash]);
 
   const groupItems = category.pages.filter(key => key !== 'ai-templates' && canOpenPage(key, canManageCodes, canReadLogs))
     .map(key => ({ key, label: pages[key].label }));
@@ -314,9 +314,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
         {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'system-tags' && <SystemTagsPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'collection-config' && <CollectionConfigPage editable={admin.role === 'superadmin'} csrfToken={csrfToken}
-          onDirtyChange={setCollectionDirty} onSessionExpired={onSessionExpired} />}
-        {page === 'link-providers' && <LinkProvidersPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'link-providers' && <DataProvidersPage tab={hash} editable={admin.role === 'superadmin'} csrfToken={csrfToken}
+          planDirty={collectionDirty} onDirtyChange={setCollectionDirty} onSessionExpired={onSessionExpired} />}
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken}
           csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={setHasUnsavedTemplateChanges} />}

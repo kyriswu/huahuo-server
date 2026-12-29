@@ -32,12 +32,12 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 | `POST /api/v1/ai-template-runs` | 传 `sceneKey`、`itemKey`、`input` 与 `X-Idempotency-Key`。可选的顶层 `variables` 为提示词提供变量值。纲要输入为 `{contentAssetId, sourceRevision}`。取资产详情 GET 的 `data.rawPartRevisionId` 作为 `sourceRevision`。润色输入为 `{text}`。 |
 | `GET /api/v1/ai-template-runs/:runId` | 读取同一用户的运行状态或结果。进行中返回 202，成功返回 200，失败使用 Server 错误信封。 |
 | `GET /api/v1/content-assets/:contentAssetId/ai-outline-results` | 返回当前原文版本下每个已生成模板的最新成功记录，用于「已整理」。记录含 `itemKey`、`runId`、`templateVersion` 和生成时间。 |
-| `GET /api/v1/content-assets/:contentAssetId` | `data.parts` 仅含分栏标识和标题。原文版本取 `data.rawPartRevisionId`。顶层 `data.outlineSelection` 是当前选择或 `null`。保留 `data.etag`。 |
+| `GET /api/v1/content-assets/:contentAssetId` | `data.parts` 仅含分栏标识和标题。图片资产省略 `outline` 分栏和 `data.outlineSelection`，其他类型的 `data.outlineSelection` 为当前选择或 `null`。原文版本取 `data.rawPartRevisionId`。保留 `data.etag`。 |
 | `PUT /api/v1/content-assets/:contentAssetId/outline-selection` | JSON 请求体 `{"runId":"<UUID>"}`，请求头 `If-Match` 使用资产 ETag，`X-Idempotency-Key` 使用本次保存的键。200 返回资产写入响应，含新 `data.etag`、`data.outlineSelection` 和按键组织的 `data.parts.outline.contentMarkdown`。 |
 
 ### 纲要切换与恢复
 
-1. 在详情的 `data.parts` 中找到 `part == "outline"` 的一项，用 `title` 显示 Tab，从 `GET /api/v1/content-assets/{contentAssetId}/parts/outline` 读取 `data.status` 和 `data.contentMarkdown`。名称取自已采用结果所用的模板版本，缺少选择时显示「纲要」。`outlineSelection` 有值时包含 `runId`、`itemKey`、`templateVersion` 和 `sourceRevision`。当 `sourceRevision` 与当前 raw 的版本不同，保留该名称，可标记「基于旧版原文」。
+1. 详情的 `data.parts` 中没有 `part == "outline"` 时，隐藏纲要 Tab 并跳过后续步骤。存在该项时，用 `title` 显示 Tab，从 `GET /api/v1/content-assets/{contentAssetId}/parts/outline` 读取 `data.status` 和 `data.contentMarkdown`。名称取自已采用结果所用的模板版本，缺少选择时显示「纲要」。`outlineSelection` 有值时包含 `runId`、`itemKey`、`templateVersion` 和 `sourceRevision`。当 `sourceRevision` 与当前 raw 的版本不同，保留该名称，可标记「基于旧版原文」。
 2. 打开模板面板，按 `itemKey` 合并已发布目录和 `ai-outline-results`。先核对返回的 `sourceRevision` 与详情一致。用结果列表标记「已整理」，用详情的 `outlineSelection` 标记当前选择。同一模板的最新成功结果可能与当前采用的运行不同。已停用的模板仍可按运行 ID 切回已有结果，新生成要求模板可用。
 3. 「切换」直接 PUT 目标结果的 `runId`。「整理 / 重新整理」先 POST 生成，成功后取 `data.runId` 再 PUT。生成成功的 `data` 含 `sceneKey`、`itemKey`、`templateVersion`、`state` 和 `result`。纲要结果为 `{contentAssetId, sourceRevision, outlineMarkdown}`，润色为 `{text}`。
 4. PUT 成功后更新选择、正文和 ETag，或重新 GET 详情。写接口的 parts 是对象，详情 GET 的 parts 是数组。生成成功但保存超时，仅用原请求体、原 ETag 和原保存键重试 PUT。幂等回放返回当时保存的快照，有并发操作时再 GET 最新详情。

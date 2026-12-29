@@ -134,26 +134,31 @@ describe('world discovery with real scheduler and worker roles and an authorized
       }}});
     }});
     const select = async (search:string) => root.query(
-      "UPDATE collection_config SET platforms=jsonb_set(platforms,'{bilibili,providers}',$1) WHERE singleton",
+      `UPDATE runtime_configuration SET "values"=jsonb_set("values",'{collectionProvider.bilibili}',$1) WHERE singleton`,
       [JSON.stringify({search,detail:search,fallback:null,media:'tikhub'})]);
-    await select('tikhub');
-    await sync();
-    await due();
-    await discoverWorldPage(worker,key,remote);
-    expect((await source()).scan_state.cursor).toBe('only-for-tikhub');
-    await select('justone');
-    await due();
-    await discoverWorldPage(worker,key,remote);
-    expect((await source()).scan_state.stop_reason).toBe('source_changed');
-    expect(routes).toHaveLength(1);
-    await due();
-    await discoverWorldPage(worker,key,remote);
-    expect(routes).toEqual(['/api/v1/bilibili/app/fetch_search_by_type','/api/bilibili/search-video/v2']);
-    const works = await articles();
-    expect(works).toHaveLength(1);
-    const current = await claim(worker,Number(works[0].article_id));
-    await select('tikhub');
-    expect(current?.item.providers).toMatchObject({search:'justone',detail:'justone'});
+    const old=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values;
+    try {
+      await select('tikhub');
+      await sync();
+      await due();
+      await discoverWorldPage(worker,key,remote);
+      expect((await source()).scan_state.cursor).toBe('only-for-tikhub');
+      await select('justone');
+      await due();
+      await discoverWorldPage(worker,key,remote);
+      expect((await source()).scan_state.stop_reason).toBe('source_changed');
+      expect(routes).toHaveLength(1);
+      await due();
+      await discoverWorldPage(worker,key,remote);
+      expect(routes).toEqual(['/api/v1/bilibili/app/fetch_search_by_type','/api/bilibili/search-video/v2']);
+      const works = await articles();
+      expect(works).toHaveLength(1);
+      const current = await claim(worker,Number(works[0].article_id));
+      await select('tikhub');
+      expect(current?.item.providers).toMatchObject({search:'justone',detail:'justone'});
+    } finally {
+      await root.query('UPDATE runtime_configuration SET "values"=$1 WHERE singleton',[old]);
+    }
   });
 
   it('preserves the paid request and failure budget across first-page provider changes',async()=>{

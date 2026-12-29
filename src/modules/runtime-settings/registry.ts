@@ -5,7 +5,7 @@ import { defaultTaskConcurrency, queues, DEFAULT_ASSET_GRAPH_CONCURRENCY, MAX_AS
  DEFAULT_SCHEDULER_INTERVAL_MS, MIN_SCHEDULER_INTERVAL_MS, MAX_SCHEDULER_INTERVAL_MS } from '../tasks/task-policy.js';
 import {defaultImageInterpretationPrompt,imageInterpretationPromptKey} from '../image-interpretations/prompt.js';
 import {MAX_INDEX_OPERATION_TIMEOUT_MS} from '../../lib/search-index/operation.js';
-import { sourceIds, sources, providerKey, candidates } from '../../integrations/link-resolution/catalog.js';
+import { providerSettings, linkSelections, validCollectionSetting } from '../data-providers/settings.js';
 import { isReviewVersionList, reviewKey, reviewPlatforms } from './app-review.js';
 export type Category='app-review'|'link-providers'|'asr'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 export const DRAIN_TIMEOUT_KEY='deployment.drainTimeoutMs';
@@ -20,7 +20,7 @@ export interface CapacitySetting {
  environmentKey?:string;
  environmentDefault?:number;
 }
-export interface SettingDefinition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text'|'version-list';default:unknown;min?:number;max?:number;options?:string[];effect:string;capacity?:CapacitySetting;}
+export interface SettingDefinition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text'|'version-list'|'collection-providers';default:unknown;min?:number;max?:number;options?:string[];effect:string;capacity?:CapacitySetting;}
 export const settings:SettingDefinition[]=[
  ...reviewPlatforms.map((platform): SettingDefinition => ({
   key:reviewKey(platform), category:'app-review', type:'version-list', default:[],
@@ -28,10 +28,7 @@ export const settings:SettingDefinition[]=[
   description:'送审时输入安装包版本号并按回车，例如 1.0.1。审核通过后移除对应版本。',
   effect:'保存后，下次 App 冷启动时生效',
  })),
- ...sourceIds.map((source): SettingDefinition=>({
-  key:providerKey(source),category:'link-providers',type:'select',default:'justone',options:candidates(source),
-  label:sources[source],description:'链接解析供应商',effect:'下一次任务执行',
- })),
+ ...providerSettings,
  {key:'asr.computePolicy',category:'asr',label:'新任务调度策略',description:'优先申请 ACS GPU，缺货时可使用已配置的 CPU 算力。也可让新任务直接使用已有 ACK CPU 节点池。',type:'select',options:['gpu-first','ack-cpu'],default:'gpu-first',effect:'只影响新建转写任务，已排队和在途任务沿用原策略'},
  {key:imageInterpretationPromptKey,category:'features',label:'图片解读提示词',description:'单张图片解读时发送给模型的提示词。',type:'text',min:1,max:10000,default:defaultImageInterpretationPrompt,effect:'保存后对后续请求生效'},
  {key:DRAIN_TIMEOUT_KEY,category:'deployment',label:'服务排空上限（毫秒）',description:'旧服务最多等待10–60分钟；工作完成后立即退出，达到上限强制结束。首次排空信号固定本次预算，重复停止信号不延长。',type:'number',min:DEFAULT_DRAIN_TIMEOUT_MS,max:MAX_DRAIN_TIMEOUT_MS,default:DEFAULT_DRAIN_TIMEOUT_MS,effect:'用于后续排空；发布期间请勿调整，不改变已开始的排空预算'},
@@ -86,6 +83,7 @@ export function validateValues(values:Values,base:AppConfig):Values{
   const d=settings.find(d=>d.key===key);if(!d)throw new DomainError(400,'CONFIGURATION_KEY_UNKNOWN');
   if(d.type==='number'&&!(d.default===null&&value===null)&&(!Number.isSafeInteger(value)||Number(value)<d.min!||Number(value)>d.max!)
    ||d.type==='boolean'&&typeof value!=='boolean'||d.type==='select'&&!d.options!.includes(value as string)
+   ||d.type==='collection-providers'&&!validCollectionSetting(key,value)
    ||d.type==='version-list'&&!isReviewVersionList(value)
    ||d.type==='string'&&(typeof value!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(value))
    ||d.type==='text'&&(typeof value!=='string'||value.trim().length<d.min!||value.length>d.max!||value.includes('\u0000')||/\p{Surrogate}/u.test(value)))throw new DomainError(400,'CONFIGURATION_INVALID');
@@ -100,7 +98,8 @@ export function applyValues(base:AppConfig,values:Values,revision:number):AppCon
   schedulerIntervalMs:Number(v[SCHEDULER_INTERVAL_KEY]??base.schedulerIntervalMs),
   assetGraphConcurrency:Number(v[GRAPH_CONCURRENCY_KEY]??base.assetGraphConcurrency),
   voiceprint:base.voiceprint?{...base.voiceprint,dispatchConcurrency:Number(v[VOICEPRINT_CONCURRENCY_KEY]??base.voiceprint.dispatchConcurrency)}:undefined,
-  linkProviders:Object.fromEntries(sourceIds.map(source=>[source,v[providerKey(source)]])) as AppConfig['linkProviders'],maxUploadBytes:Number(v['storage.maxUploadBytes']),storageQuotaBytes:Number(v['storage.quotaBytes']),
+  ...linkSelections(v),
+  maxUploadBytes:Number(v['storage.maxUploadBytes']),storageQuotaBytes:Number(v['storage.quotaBytes']),
   asrComputePolicy:v['asr.computePolicy'] as AppConfig['asrComputePolicy'],
   imageInterpretationPrompt:v[imageInterpretationPromptKey] as string,
   billingPolicyVersion:v['billing.policyVersion'] as string,

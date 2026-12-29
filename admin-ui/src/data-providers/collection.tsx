@@ -1,13 +1,16 @@
 import { Button, Select } from 'antd';
-import { platformNames, type PlatformPlan } from '../../../src/modules/collection-config/plan';
+import { platformNames, type Platform } from '../../../src/modules/collection-config/plan';
 import { defaultProviders, providerLabels, providerOptions, validProviders,
-  type CollectionProviders, type CollectionVendor } from '../../../src/modules/collection-config/providers';
+  type CollectionProviders, type CollectionVendor } from '../../../src/modules/data-providers/collection';
 
-const choices = (ids: CollectionVendor[]) => ids.map(value => ({value, label:providerLabels[value]}));
+export interface CollectionSelection { platform:Platform; providers:CollectionProviders }
 
-export function ProviderSelection({current, editable, update}: {
-  current: PlatformPlan; editable: boolean; update: (providers: CollectionProviders) => void;
+export function ProviderSelection({current, available, update}: {
+  current: CollectionSelection; available:string[]; update: (providers: CollectionProviders) => void;
 }) {
+  const choices = (ids:CollectionVendor[]) => ids.map(value => ({
+    value, label:providerLabels[value]+(available.includes(value)?'':'（无凭据）'), disabled:!available.includes(value),
+  }));
   const {platform, providers} = current;
   const options = providerOptions(platform);
   const defaults = defaultProviders(platform);
@@ -25,26 +28,25 @@ export function ProviderSelection({current, editable, update}: {
   }
   return <section className="collection-providers" aria-label={platformNames[platform]+'采集供应商'}>
     <div className="collection-topics-heading">
-      <h2>采集供应商</h2>
       <span>搜索结果已有可用视频时跳过详情。{options.media.length ? '备用详情和独立取流' : '备用详情'}可能产生额外费用。</span>
-      {editable && <Button size="small" type="link" disabled={isDefault} onClick={() => update(defaults)}>恢复默认供应商</Button>}
+      <Button size="small" type="link" disabled={isDefault} onClick={() => update(defaults)}>恢复默认供应商</Button>
     </div>
     <div className="collection-provider-fields">
       <div>关键词搜索
-        <Select aria-label="关键词搜索" disabled={!editable || options.search.length < 2}
+        <Select aria-label="关键词搜索" disabled={options.search.length < 2}
           value={providers.search} options={choices(options.search)} onChange={search => change({search})} />
       </div>
       <div>作品详情
-        <Select aria-label="作品详情" disabled={!editable || options.detail.length < 2}
+        <Select aria-label="作品详情" disabled={options.detail.length < 2}
           value={providers.detail} options={choices(options.detail)} onChange={detail => change({detail})} />
       </div>
       <div>备用详情
-        <Select<CollectionVendor | ''> aria-label="备用详情" disabled={!editable || options.detail.length < 2}
+        <Select<CollectionVendor | ''> aria-label="备用详情" disabled={options.detail.length < 2}
           value={providers.fallback ?? ''} onChange={fallback => change({fallback:fallback || null})}
           options={[{value:'', label:'不启用'}, ...choices(options.detail.filter(id => id !== providers.detail))]} />
       </div>
       {options.media.length > 0 && <div>独立取流
-        <Select<CollectionVendor | ''> aria-label="独立取流" disabled={!editable || (!canSkipMedia && options.media.length === 1)}
+        <Select<CollectionVendor | ''> aria-label="独立取流" disabled={(!canSkipMedia && options.media.length === 1)}
           value={providers.media ?? ''} onChange={media => change({media:media || null})}
           options={[{value:'', label:'不启用', disabled:!canSkipMedia}, ...choices(options.media)]} />
       </div>}

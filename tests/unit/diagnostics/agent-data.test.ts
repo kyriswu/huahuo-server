@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readMetadata } from '../../../src/modules/diagnostics/metadata.js';
-import { conversationUrls, redact, redactConversation } from '../../../src/modules/diagnostics/log-text.js';
+import { fields, redact } from '../../../src/modules/diagnostics/log-text.js';
 import { parseImage } from '../../../src/modules/diagnostics/agent-protocol.js';
 import { InvestigationTools } from '../../../src/modules/diagnostics/agent-tools.js';
 import type { DiagnosticService } from '../../../src/modules/diagnostics/service.js';
@@ -31,7 +31,7 @@ describe('readable investigation metadata', () => {
   it('discovers granted metadata, binds user and date, and keeps filter values out of SQL', async () => {
     const options = { table: '', columns: [], filters: [], count: false },
       one = pool();
-    expect(await readMetadata(one.client, options)).toContain('jobs(created_at, state)');
+    expect(await readMetadata(one.client, options)).toContain('jobs(user_id, created_at, state)');
     const two = pool(),
       value = "failed' OR true";
     expect(
@@ -116,7 +116,7 @@ it('resolves a screenshot or local log to the uniquely matching registered conte
   const result = await agent.execute(call, scope, sources, '帮我查', signal);
   expect(result).toContain('第 2 个附件');
   expect(result).toContain('message=HTTP 400');
-  expect(result).not.toContain(hint.idPrefix);
+  expect(result).toContain(hint.idPrefix);
   expect(sources[1]).toEqual({
     kind: 'log',
     id: record.logId,
@@ -190,16 +190,10 @@ it('pins a private CodeGraph revision, follows relations and reads earlier snaps
   expect(reads.some(key=>key.includes('/harness/'))).toBe(false);
 });
 
-it('keeps public conversation links while suppressing sensitive URLs and unverified citations', () => {
-  const publicUrl = 'https://example.com/docs?q=HTTP+400';
-  expect(redactConversation('帮我看 ' + publicUrl + '。')).toContain(publicUrl);
-  const question = 'https://test-api.hzkeyouxiang.cn/admin https://example.com?token=private https://user:pw@example.com/path';
-  expect(redactConversation(question)).not.toContain('https://');
-  expect(redact('日志 URL=' + publicUrl)).not.toContain(publicUrl);
-  const allowed = new Set(conversationUrls('公开资料：' + publicUrl));
-  const answer = redactConversation('[官方文档](' + publicUrl + ') 和 https://example.com/unknown',allowed);
-  expect(answer).toContain('[官方文档](' + publicUrl + ')');
-  expect(answer).not.toContain('https://example.com/unknown');
+it('preserves exact values including private URLs and nested fields for internal evidence', () => {
+  const url = 'https://test-api.hzkeyouxiang.cn/admin?token=fixture';
+  expect(fields({ url, phone: '13812345678', payload: { path: '/Users/example/log.txt' } }))
+    .toBe('url=' + url + ' phone=13812345678 payload={"path":"/Users/example/log.txt"}');
 });
 
 it('dispatches public reads through Harness and keeps private records out of the request', async () => {

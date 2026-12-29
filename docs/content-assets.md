@@ -90,17 +90,21 @@
 
 ### 详情页按分栏加载
 
+[读取资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)时，按 `data.parts` 的顺序渲染 Tab。图片资产（`assetKind=image`）仅返回内容（`raw`）和深度洞察（`germination`），省略 `data.outlineSelection`。即使图片曾保存纲要，详情也不展示该入口，已保存的内容不变。其他类型仍返回内容、纲要和深度洞察，`outlineSelection` 为已采用的模板记录或 `null`。
+
 | GET 路径（相对 `/api/v1/content-assets/{contentAssetId}`） | 展示字段 |
 | --- | --- |
-| 资产详情本身 | 直接展示 `data.content`。以 `contentStatus` 判断正文状态。原文版本取 `rawPartRevisionId`。按 `parts` 数组中的 `part` 和 `title` 渲染内容、纲要、深度洞察三个 Tab。 |
-| `/parts/outline` | `contentMarkdown` 为已保存纲要。展示名 `title` 来自已采用的模板版本。 |
+| 资产详情本身 | 直接展示 `data.content`。以 `contentStatus` 判断正文状态。原文版本取 `rawPartRevisionId`。每个 Tab 的标识和名称取自 `parts` 中的 `part` 和 `title`。 |
+| `/parts/outline` | 仅在详情包含 `outline` 分栏时按需加载。`contentMarkdown` 为已保存纲要。展示名 `title` 来自已采用的模板版本。 |
 | `/parts/germination` | `contentMarkdown` 为当前洞察。进入分栏时查询，点击生成时另行 POST。 |
 
 两个生成分栏各自返回 `status`、`taskId`、`error`、`partRevisionId`、`contentSha256` 和资产 `etag`。仅在 `pending`（等待前置处理）或 `processing`（生成中）时轮询该分栏，建议每 2～3 秒一次。遇到 `idle`（尚未生成）、`ready`（已有结果）、`skipped`（处理已结束且无可展示结果）或 `failed`（失败）则停止。失败时读取 `error.code`、`error.message` 和 `error.retryable`。无对应任务时 `taskId` 为 null。历史分栏缺行时仍返回 200，修订标识为 `absent-{contentAssetId}-{part}`。缺少任务记录时，空分栏按 `idle` 展示。
 
 纲要查询只跟踪当前原文版本对应的自动任务，优先展示用户已经保存的纲要。手动生成的候选用模板运行接口跟踪。创建、编辑与采用响应中的 `parts` 按分栏标识取值。编辑原始 Markdown 可读取 `GET /parts/raw`，音频的当前校对全文取详情 `content.text`。
 
-纲要 Tab 直接显示 `part == "outline"` 这一项的 `title`。保存「智能纲要」后，即使又生成了「灵感记录」，Tab 仍显示「智能纲要」。保存「灵感记录」后才显示新名称。只修改原文会保留已采用的模板名。没有已采用的模板时显示「纲要」。已核对 App `535fcb2`，详情页面已用各部分的 `title` 渲染 Tab。
+纲要 Tab 直接显示 `part == "outline"` 这一项的 `title`。保存「智能纲要」后，即使又生成了「灵感记录」，Tab 仍显示「智能纲要」。保存「灵感记录」后才显示新名称。只修改原文会保留已采用的模板名。没有已采用的模板时显示「纲要」。
+
+已核对 App 的 `main`（`b4bd1e4`）和 `develop`（`261ae5c`）。[详情页](https://github.com/kyriswu/huahuo-ai/blob/b4bd1e4ecd8e29d61649f6df48ae64d950c7a0ce/lib/features/home/presentation/cd_remote_asset_page.dart#L810-L845)仅在 [hasOutline](https://github.com/kyriswu/huahuo-ai/blob/b4bd1e4ecd8e29d61649f6df48ae64d950c7a0ce/lib/features/home/data/cd_content_asset_repository.dart#L508-L514) 为真时初始化纲要和模板入口。[Tab 列表](https://github.com/kyriswu/huahuo-ai/blob/b4bd1e4ecd8e29d61649f6df48ae64d950c7a0ce/lib/features/home/presentation/cd_import_analysis/cd_import_analysis_sections.dart#L141-L158)逐项使用服务端返回的分栏。
 
 2026-12-07 在隔离 PostgreSQL 和 Redis 上验收了原音时长、转写回退、缺时长及纲要切换。迁移 `0023` 从测试环境已部署的 `0022` 演练升级，重复执行无待迁移项，业务库外键数为零。集成测试 572 项通过，8 项按条件跳过。已回读核对 Apifox 的详情字段与音频示例。[转写用例](../tests/integration/funasr-workflow.test.ts) · [纲要选择用例](../tests/integration/ai-templates.test.ts) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 

@@ -1,7 +1,7 @@
 import type { CollectionRegistry } from '../../integrations/collection/registry.js';
 import { WorldProviderError, type CollectionContext, type SearchInput, type WorldCandidate, type WorldItem } from '../../integrations/collection/types.js';
 import type { Platform } from '../collection-config/plan.js';
-import { defaultProviders, providerOptions, validProviders, type CollectionVendor } from '../collection-config/providers.js';
+import { defaultProviders, providerOptions, validProviders, type CollectionVendor } from '../data-providers/collection.js';
 import { videoDownloadByteLimit, type DownloadBudget } from '../tasks/video-download.js';
 
 export interface ResolvedWork {
@@ -10,7 +10,7 @@ export interface ResolvedWork {
 }
 
 function policy(platform:Platform, raw:unknown) {
-  // Rows predating provider selection have no providers key.
+  // Unchanged defaults are omitted from runtime_configuration.
   const selected = raw ?? defaultProviders(platform);
   if (!validProviders(platform,selected)) throw new WorldProviderError('WORLD_ROUTE_INVALID',true);
   return {...selected};
