@@ -15,14 +15,18 @@ import {indexKeywordChunks} from '../../src/lib/search-index/keyword-indexing.js
 
 const node:ProcessingNode={id:'11111111-1111-4111-8111-111111111111',name:'GPU node',capabilities:['document'],resourceClass:'gpu',mode:'ecs',regionId:'cn-beijing',instanceId:'i-unit12345678',privateIp:'172.18.102.103',baseUrl:'http://172.18.102.103:8000',healthPath:'/health',tokenEnv:null,concurrency:1,idleSeconds:60,startupSeconds:600,queueSeconds:3600,revision:1};
 describe('typed runtime registry (no database/cloud)',()=>{
- it('preserves supported provider routes across the cutover and rejects unknown combinations',()=>{
+ it('keeps external access independent of legacy imports and only accepts supported provider choices',()=>{
   const base=config('worker');
-  const overrides={'collectionProvider.douyin':{search:'tikhub',detail:'justone',fallback:null,media:null},
-   'externalLinkProvider.xiaohongshu':'tikhub'};
-  expect(validateValues(overrides,base)).toMatchObject(overrides);
-  for(const bad of [{'collectionProvider.douyin':null},{'collectionProvider.wechat':{}},
-   {'externalLinkProvider.douyin':'dataxapi'},{'externalLinkProvider.bilibili':'tikhub'}]){
-   expect(()=>validateValues(bad,base)).toThrow();
+  const legacy={'linkProvider.xiaohongshu':'dataxapi','linkProvider.douyin':'tikhub'};
+  expect(applyValues(base,legacy,1).externalLinkProviders).toEqual({xiaohongshu:'justone',douyin:'justone'});
+  const changed=applyValues(base,{...legacy,'externalLinkProvider.xiaohongshu':'tikhub'},2);
+  expect(changed.linkProviders).toMatchObject({xiaohongshu:'dataxapi',douyin:'tikhub'});
+  expect(changed.externalLinkProviders).toEqual({xiaohongshu:'tikhub',douyin:'justone'});
+  for (const id of ['xiaohongshu','douyin']) {
+   expect(()=>validateValues({['externalLinkProvider.'+id]:'dataxapi'},base)).toThrow('CONFIGURATION_INVALID');
+  }
+  for (const id of ['bilibili','wechat','wechat_channels']) {
+   expect(()=>validateValues({['externalLinkProvider.'+id]:'justone'},base)).toThrow('CONFIGURATION_KEY_UNKNOWN');
   }
  });
  it('inherits deployed concurrency until an explicit bounded Admin override is saved',()=>{

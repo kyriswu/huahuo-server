@@ -1,6 +1,6 @@
-import { justOnePaths } from '../link-resolution/catalog.js';
+import { justOnePaths, justOneSearch, type RecordCall } from '../data-providers/catalog.js';
 import { list, object, string } from '../link-resolution/normalize.js';
-import { cards, checkResponse, createRequest, rejected, safely, validCursor } from './http.js';
+import { cards, checkResponse, createJustOneRequest, safely, validCursor } from './http.js';
 import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCandidate, requirePublic, requireWork } from './normalize.js';
 import { canonicalWorkUrl, WorldProviderError, type CollectionAdapter, type Row, type WorldCandidate } from './types.js';
 
@@ -85,18 +85,8 @@ function bilibiliDetail(data: Row, id: string): WorldCandidate {
   return {material, mediaKey:bvid, media:cids.map(part => ({id:part, urls:part === cid ? urls : []}))};
 }
 
-export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fetch): CollectionAdapter {
-  const request = createRequest({
-    vendor:'justone',
-    origin:'https://api.justoneapi.com',
-    authorize(url) { url.searchParams.set('token',token); },
-    unwrap(body,response) {
-      if (body.code===302) rejected(429,response);
-      if ([100,101,303,600].includes(body.code as number)) rejected(401,response);
-      if (body.code!==0) rejected(response.status,response,body.code);
-      return body.data;
-    },
-  },fetchImpl);
+export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fetch, record?:RecordCall): CollectionAdapter {
+  const request = createJustOneRequest(token,fetchImpl,record);
   return {
     id:'justone',
     search({platform, keyword: term, page, cursor}, context) {
@@ -110,13 +100,13 @@ export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fe
             checkResponse(validCursor(cursor));
             search.searchId = cursor;
           }
-          return douyinPage(object(await request('/api/douyin/search-video/v4', search, context)));
+          return douyinPage(object(await request(justOneSearch.douyin, search, context)));
         }
         if (platform === 'xiaohongshu') {
-          return notePage(object(await request('/api/xiaohongshu/search-note/v2', {...params, sort:'time_descending'}, context)));
+          return notePage(object(await request(justOneSearch.xiaohongshu, {...params, sort:'time_descending'}, context)));
         }
         checkResponse(platform === 'bilibili');
-        return bilibiliPage(object(await request('/api/bilibili/search-video/v2', {...params, order:'pubdate'}, context)), page);
+        return bilibiliPage(object(await request(justOneSearch.bilibili, {...params, order:'pubdate'}, context)), page);
       });
     },
     detail(item, context) {

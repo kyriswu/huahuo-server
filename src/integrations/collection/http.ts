@@ -1,3 +1,4 @@
+import type { RecordCall } from '../data-providers/catalog.js';
 import { ServiceHttpClient, readTextResponse } from '../http-client.js';
 import { object } from '../link-resolution/normalize.js';
 import { LinkError } from '../../lib/link-extraction/index.js';
@@ -39,7 +40,7 @@ interface Transport {
   unwrap(body:Row, response:Response):unknown;
 }
 
-export function createRequest({origin,authorize,unwrap,vendor}:Transport, fetchImpl:typeof fetch) {
+function createRequest({origin,authorize,unwrap,vendor}:Transport, fetchImpl:typeof fetch, record?:RecordCall) {
   const client = new ServiceHttpClient({fetchImpl,dependency:vendor});
   return async (path:string, params:Record<string,string|number>, {signal,beforeRequest}:CollectionContext,
     method:'GET'|'POST'='GET'):Promise<unknown> => {
@@ -53,20 +54,28 @@ export function createRequest({origin,authorize,unwrap,vendor}:Transport, fetchI
     signal.throwIfAborted();
     await beforeRequest?.();
     signal.throwIfAborted();
-    return client.request(url,{method,signal,headers,...(method==='POST'?{body:JSON.stringify(params)}:{})},
-      {timeoutMs:30_000,operation},async response=>{
-      if (!response.ok) rejected(response.status,response);
-      const text = await readTextResponse(response,4*1024*1024);
-      // Native JSON.parse can round 19-digit aweme IDs. Node 26 exposes the original number literal.
-      const body = object(JSON.parse(text,(_key:string,value:unknown,context?:{source?:string})=>
-        typeof value==='number' && Number.isInteger(value) && !Number.isSafeInteger(value)
-          ? context?.source : value));
-      checkResponse(body.filter_detail==null);
-      const data = unwrap(body,response);
-      checkResponse(data!=null);
-      checkEnvelope(object(data));
-      return data;
-    });
+    const started=performance.now();
+    try {
+      const result=await client.request(url,{method,signal,headers,...(method==='POST'?{body:JSON.stringify(params)}:{})},
+        {timeoutMs:30_000,operation},async response=>{
+        if (!response.ok) rejected(response.status,response);
+        const text = await readTextResponse(response,4*1024*1024);
+        // Native JSON.parse can round 19-digit aweme IDs. Node 26 exposes the original number literal.
+        const body = object(JSON.parse(text,(_key:string,value:unknown,context?:{source?:string})=>
+          typeof value==='number' && Number.isInteger(value) && !Number.isSafeInteger(value)
+            ? context?.source : value));
+        checkResponse(body.filter_detail==null);
+        const data = unwrap(body,response);
+        checkResponse(data!=null);
+        checkEnvelope(object(data));
+        return data;
+      });
+      record?.(path,'success',performance.now()-started);
+      return result;
+    } catch (error) {
+      record?.(path,error instanceof LinkError ? 'restricted':'failed',performance.now()-started);
+      throw error;
+    }
   };
 }
 
@@ -102,4 +111,33 @@ export async function safely<T>(signal:AbortSignal, run:()=>Promise<T>):Promise<
     // Never forward a vendor's error body, signed URLs or credentials to persistent jobs.
     throw new WorldProviderError('WORLD_PROVIDER_UNAVAILABLE');
   }
+}
+
+export function createJustOneRequest(token:string,fetchImpl:typeof fetch,record?:RecordCall) {
+  return createRequest({
+    vendor:'justone',
+    origin:'https://api.justoneapi.com',
+    authorize(url) { url.searchParams.set('token',token); },
+    unwrap(body,response) {
+      if (body.code===302) rejected(429,response);
+      if ([100,101,303,600].includes(body.code as number)) rejected(401,response);
+      if (body.code!==0) rejected(response.status,response,body.code);
+      return body.data;
+    },
+  },fetchImpl,record);
+}
+
+export function createTikHubRequest(token:string,fetchImpl:typeof fetch,record?:RecordCall) {
+  return createRequest({
+    vendor:'tikhub',
+    origin:'https://api.tikhub.io',
+    authorize(_url,headers) { headers.set('Authorization','Bearer '+token); },
+    unwrap(body,response) {
+      if (body.code!==200) rejected(response.status,response,body.code);
+      const wrapper = object(body.data);
+      if (!('data' in wrapper)) return body.data;
+      checkEnvelope(wrapper);
+      return wrapper.data;
+    },
+  },fetchImpl,record);
 }

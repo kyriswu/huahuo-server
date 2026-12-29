@@ -31,7 +31,7 @@ function errorMessage(error: unknown) {
       case 'SYSTEM_TAG_STALE':
       case 'SYSTEM_TAG_NOT_FOUND': return '标签库已变化，请关闭弹窗并刷新列表后重试。';
       case 'SYSTEM_TAG_HAS_CHILDREN': return '请先处理该标签下的子标签。';
-      case 'SYSTEM_TAG_IN_USE': return '该标签仍被采集配置、资讯或用户关注引用，可改为停用。';
+      case 'SYSTEM_TAG_IN_USE': return '该标签仍被采集计划、资讯或用户关注引用，可改为停用。';
       case 'SYSTEM_TAG_STORAGE_UNAVAILABLE': return '图片存储暂不可用，标签未保存，请稍后重试。';
       case 'SYSTEM_TAG_IMAGE_INVALID': return '请检查图片格式和扩展名，支持 JPG、PNG 和 WebP。';
       case 'SYSTEM_TAG_IMAGE_TOO_LARGE': return '小背景图不能超过 2 MB，大背景图不能超过 5 MB。';
@@ -124,8 +124,8 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
     return <Modal open title={verb + '标签'} okText={'确认' + verb} cancelText="取消" confirmLoading={busy}
       okButtonProps={{danger: remove || editor.tag.enabled}} onCancel={() => { if (!busy) close(); }} onOk={() => void run(() => change())}>
       <p className="tag-path">{editor.tag.path.join(' / ')}</p>
-      <p>{remove ? '删除后无法恢复。有子标签或仍被采集配置、资讯、用户关注引用的标签无法删除。'
-        : editor.tag.enabled ? '该标签' + (editor.descendants ? '及其下的 ' + editor.descendants + ' 个标签' : '') + '将暂停使用。保留采集配置和下级各自的启停设置。'
+      <p>{remove ? '删除后无法恢复。有子标签或仍被采集计划、资讯、用户关注引用的标签无法删除。'
+        : editor.tag.enabled ? '该标签' + (editor.descendants ? '及其下的 ' + editor.descendants + ' 个标签' : '') + '将暂停使用。保留采集计划和下级各自的启停设置。'
         : editor.parentPaused ? '上级处于停用状态。启用本级后，仍需先启用上级才能使用。'
         : '已保存的采集选择将恢复生效。单独停用的下级标签仍保持停用。'}</p>
       {error && <Alert showIcon type="error" title={error} />}

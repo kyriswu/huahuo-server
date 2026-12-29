@@ -16,7 +16,7 @@ import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js
 import { loadVoiceprintConfig, type VoiceprintConfig } from './voiceprint.js';
 import { loadJevConfig, type JevConfig } from './jev.js';
 import { loadSpeechConfig, type SpeechConfig } from './speech.js';
-import type { Source, ProviderId } from '../integrations/link-resolution/catalog.js';
+import type { Source, ProviderId } from '../integrations/data-providers/catalog.js';
 import { scopedConfig } from '../modules/runtime-settings/service.js';
 import { CONTENT_ASSET_EMBEDDING_MODEL, CONTENT_ASSET_EMBEDDING_PROFILE, CONTENT_ASSET_EMBEDDING_MAX_BATCH_SIZE, CONTENT_ASSET_RERANK_MODEL } from '../lib/search-index/model-profile.js';
 export const DEFAULT_CONTENT_ASSET_COLLECTION = 'huahuo_kb_content_asset_hybrid_chunks';
@@ -44,6 +44,7 @@ export interface AppConfig {
   schemaMinVersion: number; instanceId: string; logLevel: string;
   connectDeadlineMs: number; migrationLockTimeoutMs: number;
   linkProviders?: Record<Source,ProviderId>;
+  externalLinkProviders?: Partial<Record<Source,ProviderId>>;
   justOneApiToken?: string; tikHubApiToken?: string; dataXApiKey?: string; huahuoShareHost?: string;
   appTokenSecret?: string; adminSessionSecret?: string;
   jwt: { issuer:string; audience:string[]; serverAudience:string; keyId:string; accessTtlSeconds:number; refreshTtlSeconds:number; privateKeyPem?:string; publicKeyPem?:string };

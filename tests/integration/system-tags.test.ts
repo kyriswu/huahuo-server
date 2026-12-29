@@ -254,8 +254,7 @@ describe('external world configuration', () => {
     expect(initial.topics.find(t => t.id === topic.id)?.path).toEqual([name,name+'中']);
     expect(initial.plan).toMatchObject({enabled:false,times:['06:00','18:00']});
     expect(initial.plan.platforms.map(p => p.platform)).toEqual(['xiaohongshu','douyin','bilibili']);
-    expect(initial.plan.platforms[2]).toMatchObject({enabled:false,defaultCount:20,topics:[],
-      providers:{search:'tikhub',detail:'justone',fallback:'tikhub',media:'tikhub'}});
+    expect(initial.plan.platforms[2]).toEqual({platform:'bilibili',enabled:false,defaultCount:20,topics:[]});
     const legacy = structuredClone(initial.plan);
     Object.assign(legacy.platforms[2]!, {platform:'wechat'});
     expect((await save(initial.revision,legacy)).statusCode).toBe(400);
@@ -282,57 +281,14 @@ describe('external world configuration', () => {
     expect((await change(parent,(await tagState()).revision,{})).statusCode).toBe(200);
   });
 
-  it('keeps the active editor working after collection routes move to runtime settings', async () => {
-    const old = (await root.query('SELECT platforms FROM collection_config WHERE singleton')).rows[0].platforms;
-    const runtime = (await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values;
-    const key = 'collectionProvider.xiaohongshu';
-    const route = {search:'tikhub',detail:'justone',fallback:null,media:null};
-    try {
-      await root.query(`UPDATE collection_config SET platforms=platforms #- '{xiaohongshu,providers}'
-        #- '{douyin,providers}' #- '{bilibili,providers}' WHERE singleton;
-        ALTER TABLE collection_config ADD CONSTRAINT collection_config_schedule_only
-        CHECK (NOT jsonb_path_exists(platforms, '$.*.providers'))`);
-      await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1 WHERE singleton',
-        [JSON.stringify({...runtime,[key]:route,'externalLinkProvider.douyin':'tikhub'})]);
-      const {plan,revision} = await settings();
-      expect(plan.platforms[0]!.providers).toEqual(route);
-      plan.platforms[0]!.providers.search='justone';
-      expect((await save(revision,plan)).statusCode).toBe(200);
-      expect((await settings()).plan).toEqual(plan);
-      expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values)
-        .toMatchObject({[key]:plan.platforms[0]!.providers,'externalLinkProvider.douyin':'tikhub'});
-    } finally {
-      await root.query('ALTER TABLE collection_config DROP CONSTRAINT IF EXISTS collection_config_schedule_only');
-      await root.query('UPDATE collection_config SET platforms=$1 WHERE singleton',[JSON.stringify(old)]);
-      await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1 WHERE singleton',[JSON.stringify(runtime)]);
-    }
-  });
-
-  it('persists providers per platform, audits changes and rejects stale or incomplete policies', async () => {
+  it('does not allow provider overrides through the schedule editor', async () => {
     const initial = await settings();
     const plan = structuredClone(initial.plan);
-    const [xhs, dy, bili] = plan.platforms;
-    xhs!.providers = {search:'tikhub',detail:'justone',fallback:null,media:null};
-    dy!.providers = {search:'justone',detail:'tikhub',fallback:'justone',media:null};
-    bili!.providers = {search:'tikhub',detail:'tikhub',fallback:'justone',media:'tikhub'};
-    expect((await save(initial.revision,plan,1)).statusCode).toBe(403);
-    const result = await save(initial.revision,plan);
-    expect(result.statusCode).toBe(200);
-    const after = await settings();
-    expect(after.plan).toEqual(plan);
-    expect(result.json().data).toEqual(after);
-    expect(after.revision).not.toBe(initial.revision);
-    expect((await save(initial.revision,initial.plan)).statusCode).toBe(409);
-    const records = await root.query("SELECT reason FROM admin_audit_events WHERE admin_id=$1 AND action='collection_config.update'",[admins[0]]);
-    expect(records.rows.map(r => JSON.parse(r.reason))).toContainEqual({before:initial.plan,after:plan});
-    for (const policy of [undefined, {...bili!.providers, detail:'invalid'}, {...bili!.providers, fallback:'tikhub'},
-      {...bili!.providers, media:null}, {...bili!.providers, token:'not-a-field'}]) {
-      const bad = structuredClone(plan);
-      Object.assign(bad.platforms[2]!, {providers:policy});
-      expect((await save(after.revision,bad)).statusCode).toBe(400);
-    }
-    expect(await settings()).toEqual(after);
-    expect((await save(after.revision,initial.plan)).statusCode).toBe(200);
+    Object.assign(plan.platforms[0]!, {providers:{search:'tikhub',detail:'justone',fallback:null,media:null}});
+    expect((await save(initial.revision,plan)).statusCode).toBe(400);
+    expect(await settings()).toEqual(initial);
+    await expect(root.query(`UPDATE collection_config SET platforms=jsonb_set(platforms,
+      '{xiaohongshu,providers}','{}') WHERE singleton`)).rejects.toMatchObject({code:'23514'});
   });
 
   it('saves bulk selections, tracks overrides, rejects concurrent saves and guards referenced tags even when paused', async () => {
@@ -357,9 +313,9 @@ describe('external world configuration', () => {
       'SELECT enabled, daily_minutes, platforms, updated_by, updated_at FROM collection_config WHERE singleton')).rows[0];
     const stored = await configRow();
     expect(stored).toEqual({enabled:true,daily_minutes:[485,1170],updated_by:admins[0],updated_at:expect.any(Date),
-      platforms:{xiaohongshu:{enabled:true,default_count:12,providers:first.providers},
-        douyin:{enabled:false,default_count:20,providers:plan.platforms[1]!.providers},
-        bilibili:{enabled:true,default_count:18,providers:plan.platforms[2]!.providers}}});
+      platforms:{xiaohongshu:{enabled:true,default_count:12},
+        douyin:{enabled:false,default_count:20},
+        bilibili:{enabled:true,default_count:18}}});
     expect(saved.plan.platforms[2]).toEqual(plan.platforms[2]);
     expect((await save(saved.revision,saved.plan)).statusCode).toBe(200);
     expect(await configRow()).toEqual(stored);

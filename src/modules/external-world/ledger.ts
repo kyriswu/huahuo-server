@@ -3,7 +3,7 @@ import { currentApplicationMetrics, observeTaskMetrics } from '../../plugins/met
 import type pg from 'pg';
 import { transaction } from '../identity/store.js';
 import { platforms, type Platform } from '../collection-config/plan.js';
-import { providerOptions } from '../collection-config/providers.js';
+import { collectionProviderPrefix, providerOptions } from '../data-providers/collection.js';
 import { maxRemoteRounds, type Action, type CleanupPlan, type IndexPlan, type SavePlan } from './ingest-plan.js';
 import { ensure, maxArticleId, validId } from './material.js';
 import { WorldProviderError, type WorldMaterial } from './provider.js';
@@ -61,8 +61,8 @@ export async function claim(pool: pg.Pool, id: number, stage?: ItemStage) {
       AND (next_action<>'waiting_asr' OR (${asrSettled}))
       AND (next_action NOT IN ('fetch','waiting_asr') OR EXISTS (SELECT 1 FROM world_sources s
         WHERE s.enabled AND (s.source_key=i.source_key OR s.source_key=ANY(i.source_keys))))
-    RETURNING *, COALESCE((SELECT "values"->('collectionProvider.' || i.platform) FROM runtime_configuration WHERE singleton),
-                    (SELECT c.platforms->i.platform->'providers' FROM collection_config c WHERE c.singleton)) AS providers`,[id,randomUUID(),stage,videoPlatforms]);
+    RETURNING *, (SELECT "values"->('${collectionProviderPrefix}' || i.platform)
+                    FROM runtime_configuration WHERE singleton) AS providers`,[id,randomUUID(),stage,videoPlatforms]);
   const row = result.rows[0];
   return row && new Lease(pool, row);
 }

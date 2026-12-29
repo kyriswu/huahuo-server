@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import type pg from 'pg';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomUUID} from 'node:crypto';
@@ -14,7 +15,7 @@ const rememberDrainSnapshot=(base:AppConfig,values:Values,revision:number)=>{
  if(revision>=(drainSnapshots.get(base)?.revision??-1))drainSnapshots.set(base,{revision,timeoutMs:Number(values[DRAIN_TIMEOUT_KEY])});
 };
 export const currentRuntimeConfig=()=>context.getStore();
-const dynamicKeys=new Set<PropertyKey>(['runtimeRevision','linkProviders','maxUploadBytes','storageQuotaBytes','billingPolicyVersion','taskPolicy']);
+const dynamicKeys=new Set<PropertyKey>(['runtimeRevision','linkProviders','externalLinkProviders','maxUploadBytes','storageQuotaBytes','billingPolicyVersion','taskPolicy']);
 const ragKeys=['enabled','plainTextMaxChars','embeddingBatchSize','indexingConcurrency','embeddingTimeoutMs','embeddingMaxRetries','rerankTimeoutMs','contentAssetRerankBudgetMs'] as const;
 const milvusKeys=['searchConcurrency','workerConcurrency','denseCandidates','bm25Candidates','hybridCandidates','rrfK'] as const;
 export const scopedConfig=(base:AppConfig):AppConfig=>{const proxy=new Proxy(base,{get(target,key){
@@ -77,7 +78,7 @@ export class RuntimeSettings {
    if(!policy||this.base.billingMode!=='disabled'&&policy.mode!==this.base.billingMode)throw new DomainError(400,'CONFIGURATION_BILLING_POLICY_INVALID');
    // Keep older instances compatible with ordinary configuration saves during rollout.
    const storedValues={...values};
-   for(const field of settings)if((field.category==='link-providers'||field.default===null)&&storedValues[field.key]===field.default)delete storedValues[field.key];
+   for(const field of settings)if((field.category==='link-providers'||field.default===null)&&isDeepStrictEqual(storedValues[field.key],field.default))delete storedValues[field.key];
    for(const field of settings){
     const value=storedValues[field.key];
     if(field.type==='version-list'&&Array.isArray(value)&&!value.length)delete storedValues[field.key];

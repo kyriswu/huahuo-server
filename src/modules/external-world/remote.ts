@@ -1,3 +1,4 @@
+import type { RecordCall } from '../../integrations/data-providers/catalog.js';
 import type { Lease } from './ledger.js';
 import type { AppConfig } from '../../config/config.js';
 import { digest, seal, unseal } from '../../lib/crypto.js';
@@ -12,6 +13,7 @@ import { canonicalWorkUrl, WorldProviderError, type WorldItem, type WorldProvide
 
 export interface RemoteDependencies {
   registry?: CollectionRegistry;
+  record?: RecordCall;
   cache?: Dependencies['cache'];
   target?: WorldStorage;
   fetchImpl?: typeof fetch;
@@ -57,7 +59,7 @@ interface RemoteProvider extends Omit<WorldProvider,'detail'> {
 
 export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependencies):RemoteProvider {
   const {target,cache,fetchImpl,audio=extractWorldAudio} = deps;
-  const registry = deps.registry ?? createCollectionRegistry(config,fetchImpl);
+  const registry = deps.registry ?? createCollectionRegistry(config,fetchImpl,deps.record);
   const playback = playbackCache(config,registry.cacheSecret,cache);
   async function lookup(item:WorldItem,signal:AbortSignal,lease?:Lease) {
     canonicalWorkUrl(item);

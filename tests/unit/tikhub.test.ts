@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createLinkExtractor } from '../../src/integrations/link-resolution/index.js';
-import { LinkProviderStatus } from '../../src/integrations/link-resolution/status.js';
+import { ProviderStatus } from '../../src/integrations/data-providers/status.js';
 import type { Dependencies } from '../../src/plugins/dependencies.js';
 
 const signal = () => AbortSignal.timeout(2000);
@@ -139,7 +139,7 @@ describe('TikHub protocol using synthetic responses',()=>{
   it('checks eight JustOneAPI paths and one TikHub platform report without credentials or business probes',async()=>{
     const values=new Map<string,string>();
     const cache={get:async(key:string)=>values.get(key),set:async(key:string,value:string)=>{values.set(key,value);return 'OK' as const;}} as Dependencies['cache'];
-    const status=new LinkProviderStatus('test',cache);
+    const status=new ProviderStatus('test',cache);
     const fetchImpl=vi.fn<typeof fetch>(async input=>{
       const url=new URL(String(input));
       if(url.hostname==='api.tikhub.io')return Response.json({status:'ok',checks:{process:'secret'}});
@@ -154,7 +154,7 @@ describe('TikHub protocol using synthetic responses',()=>{
     expect(await status.platformHealth()).toEqual({tikhub:{level:'HEALTHY',checked:expect.any(Number)}});
     expect([...values.values()].join()).not.toContain('secret');
     expect(JSON.stringify(result)).not.toContain('secret');
-    expect(fetchImpl).toHaveBeenCalledTimes(11);
+    expect(fetchImpl).toHaveBeenCalledTimes(14);
     for(const [input,init] of fetchImpl.mock.calls){
       const url=new URL(String(input));
       if(url.hostname==='api.tikhub.io')expect(url.href).toBe('https://api.tikhub.io/api/v1/health/deep');
@@ -168,7 +168,7 @@ describe('TikHub protocol using synthetic responses',()=>{
   it('keeps degraded, missing, expired and failed TikHub checks distinct from business activity',async()=>{
     const values=new Map<string,string>();
     const cache={get:async(key:string)=>values.get(key),set:async(key:string,value:string)=>{values.set(key,value);return 'OK' as const;}} as Dependencies['cache'];
-    const status=new LinkProviderStatus('test',cache);
+    const status=new ProviderStatus('test',cache);
     expect(await status.platformHealth()).toEqual({tikhub:{level:null,checked:null}});
     const probe=(response:()=>Response)=>status.checkOfficial(async input=>
       new URL(String(input)).hostname==='api.tikhub.io'?response():new Response(null,{status:503}));
