@@ -1,6 +1,6 @@
 # 正式 Server 发布
 
-主线 push CI 成功后，[主线发布工作流](../../.github/workflows/main-release-readiness.yml)生成摘要。仓库变量 `PRODUCTION_ACK_AUTO_RELEASE` 未设置时只生成摘要。启用后，正式发布作业使用 `production` 环境，由 Owner 批准。工作流在批准后再次核对 main、CI、清单和身份。正式发布仅使用当前仓库的 main 完整 SHA。
+主线 push CI 成功后，[主线发布工作流](../../.github/workflows/main-release-readiness.yml)生成摘要。仅合并或直接在 GitHub 合并时，流程止于摘要。Owner 在 Harness 选择「合并并发布」时，工作流核对合并提交、两个父提交、PR 和合并人。只有核对成功且 `PRODUCTION_ACK_AUTO_RELEASE` 为 `true` 时，才进入 `production` 审批。批准后再次核对 main、CI、清单和身份。正式发布仅使用当前仓库的 main 完整 SHA。
 
 ## 接入配置
 

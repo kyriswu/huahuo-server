@@ -9,10 +9,7 @@ on:
 permissions:
   contents: read
   actions: read
-
-concurrency:
-  group: huahuo-main-release-readiness
-  cancel-in-progress: false
+  pull-requests: read
 
 jobs:
   prepare:
@@ -26,6 +23,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       candidate: ${{ steps.summary.outputs.candidate }}
+      publish: ${{ steps.summary.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,7 +42,12 @@ jobs:
   production:
     name: 部署到正式 K8S 集群
     needs: prepare
-    if: needs.prepare.outputs.candidate == github.sha && vars.PRODUCTION_ACK_AUTO_RELEASE == 'true'
+    if: >-
+      needs.prepare.outputs.candidate == github.sha && needs.prepare.outputs.publish == 'true' &&
+      github.run_attempt == 1 && vars.PRODUCTION_ACK_AUTO_RELEASE == 'true'
+    concurrency:
+      group: huahuo-main-release-readiness
+      cancel-in-progress: false
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 100
