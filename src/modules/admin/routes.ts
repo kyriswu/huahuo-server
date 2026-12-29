@@ -195,7 +195,7 @@ export function registerAdminRoutes(
  });
  app.get('/admin/api/v1/configuration',{preHandler:auth,schema:{response:{200:Envelope(ConfigurationResponse),...errors}}},async req=>success(await configuration.settings.view(),req.id));
  app.put('/admin/api/v1/configuration/:category',{preHandler:[auth,csrf],bodyLimit:262144,schema:{
-  params:Type.Object({category:Type.Union(['asr','rag','tasks','storage','billing','features','deployment'].map(c=>Type.Literal(c)))},Strict),
+  params:Type.Object({category:Type.Union(['asr','rag','tasks','storage','billing','features','deployment','app-review'].map(c=>Type.Literal(c)))},Strict),
   body:Type.Object({revision:Type.Integer({minimum:1}),values:Type.Record(Type.String(),Type.Unknown())},Strict),
   response:{200:Envelope(Type.Object({revision:Type.Integer(),values:Type.Record(Type.String(),Type.Unknown()),updatedAt:Type.String()})),...errors,503:ErrorSchema},
  }},async req=>{
