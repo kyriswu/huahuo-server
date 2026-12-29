@@ -43,9 +43,15 @@ X-Idempotency-Key: <本次请求的稳定唯一键>
 {"phone":"<接收手机号>","purpose":"sign_in"}
 ```
 
-成功响应包含 `smsRequestId`、`cooldownSeconds` 和 `providerMode`。阿里云为 `live`，飞书为 `mock`。后续 `/api/v1/auth/login` 使用该票据、收到的验证码、`clientType:app` 和稳定 `clientId`。
+成功响应包含 `smsRequestId`、`cooldownSeconds` 和 `providerMode`。阿里云为 `live`，飞书为 `mock`。后续 `/api/v1/auth/login` 使用最近一次发送成功返回的票据、对应的验证码、`clientType:app` 和稳定 `clientId`。
 
-沿用真实 PostgreSQL 的每手机号 60 秒冷却、每天 10 次、每 IP 每小时 20 次和请求键幂等，不另开绕过限流的公开发短信接口。手机号存储与验证码哈希规则不变。
+同一手机号的登录验证码有效期为 5 分钟。重发得到渠道受理确认时，服务端在同一事务中标记新票据已发送，并让早于它的未消费票据过期。即使两次验证码数字相同，旧 `smsRequestId` 也会在登录时返回 `401 SMS_CODE_EXPIRED`。重发失败、超时或投递未确认时，原票据仍可在原有效期内使用。更早的发送请求若在新票据生效后才得到受理确认，返回 `409 SMS_CODE_EXPIRED`。
+
+每个手机号 60 秒冷却，24 小时内最多 10 次，同一 IP 每小时最多 20 次。发送请求先按手机号加锁，按下列规则处理。
+
+- 网络重试复用原幂等键。有效且已确认的请求返回原 `smsRequestId`，`cooldownSeconds` 按当前剩余秒数向上取整，冷却结束后为 0。已被新码替代的旧票据重放返回 `409 IDEMPOTENCY_KEY_EXPIRED`。
+- 主动重发使用新幂等键。冷却期间返回 `429 SMS_RATE_LIMITED`，响应头 `Retry-After` 给出剩余整秒数，向上取整。例如经过 40.2 秒后返回 20。该请求不重置冷却、不计入手机号和 IP 额度，也不调用发送渠道。
+- 通过冷却检查后继续检查原有的 IP 和手机号额度。这两种额度超限的响应沿用 60 秒重试提示。已创建的发送请求即使渠道拒绝或超时，仍计入额度并保留冷却。
 
 ## Flutter 真实短信联调
 

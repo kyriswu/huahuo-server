@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261228-photo-tiles",
-  "baseRevision": "ec6ca178999ddaa4be3240f72bc548da7fa00ab0",
+  "id": "20261229-sms-resend",
+  "baseRevision": "55df514c0ca0c5f7fc5e472e718df153b3ed12b8",
   "services": [
-    "worker"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只在 Worker 解读图片时按需签发裁剪链接。沿用原图、任务和正文版本结构，无迁移或回填。"
+      "reason": "沿用现有 otp_requests 的有效期、发送状态、手机号锁和 auth_rate_limits。重发确认时仅更新同手机号更早的未消费登录票据。无结构变更、历史修正或回填。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "图片导入由 Worker 读取 OSS 尺寸。单边超过 8192 像素时原比例切片，片间重叠并按序合并。模型请求最多并发三路。原图、客户端接口、队列载荷和配置不变。",
-    "steps": "复核测试环境版本和账本，单独滚动 Worker，核实就绪、旧实例退出及公开健康检查。另用测试长图验证图片笔记的解读和原图引用。",
-    "recovery": "异常时停止新增验收，核对在途任务及旧实例退出记录，按测试发布流程恢复上一成功 Worker 镜像或向前修复。旧 Worker 可消费相同载荷，但无法解读超限图。无需回滚数据库或配置。"
+    "impact": "仅 API 处理验证码申请和登录。重发受理后旧票据失效，冷却期重复申请不扣额度并返回剩余秒数。现有 App 读取 Retry-After 和 cooldownSeconds。其他服务继续使用原有错误处理默认值。",
+    "steps": "确认测试成功基准和 0097 账本，复用配置。仅滚动 API，核对旧实例退出、各角色镜像和公开就绪检查。切换期间旧实例仍按原规则处理，待旧实例退出后验收。",
+    "recovery": "遇到异常先核对部署回执和 API 就绪情况，按测试发布流程恢复上一个成功 API 镜像或向前修复。旧版本仍识别已过期票据，回退不恢复旧码，不重放发送或清空计数。"
   },
   "smoke": "health"
 }

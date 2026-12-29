@@ -1,3 +1,10 @@
+## 登录验证码重发（2026-12-29）
+
+只读核对 App `535fcb2`，认证目录无本地改动。以下路径相对 `lib/features/auth/`。按 SHA-256 前 16 位记录文件版本。
+
+- `data/cd_http_auth_repository.dart`（`4ec571e9fc41c39e`）第 53–61 行读取 `smsRequestId` 和非负 `cooldownSeconds`，第 87–88 行提交登录票据和六位码，第 347 行读取 `Retry-After`。
+- `presentation/cd_login_page.dart`（`e50144cd23c9d776`）第 169–203 行在发送成功后替换票据并启动倒计时，收到限流时采用响应头秒数，缺失时回退到 60。第 131–143 行修改手机号会清除本地倒计时，服务端仍校验冷却。未修改或运行 App。
+
 ## 链接供应商切换（2026-12-28）
 
 只读核对 App `535fcb2`，工作树干净。`lib/features/home/presentation/cd_paste_asset_link_sheet.dart`（SHA-256 前 16 位 `e2c32d32dfa62e2f`）提取链接，`lib/features/home/data/cd_content_asset_repository.dart`（`40932289ac5989b3`）提交并轮询 `/api/v1/link-extractions`。供应商与续查凭证留在服务端。App 仍按两分钟轮询上限处理，长视频可能在客户端停止轮询后才完成。

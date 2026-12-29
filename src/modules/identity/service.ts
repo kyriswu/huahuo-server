@@ -17,6 +17,9 @@ export interface LoginInput { phone:string; smsRequestId:string; smsCode:string;
 export interface TokenPair { tokenType:'Bearer'; accessToken:string; refreshToken:string; accessTokenExpiresAt:string; expiresIn:number; rotated:boolean; }
 export interface IdentityOptions { sms?: SmsProvider; }
 const lockSessionChanges = (tx: pg.PoolClient, userId: string) => lock(tx, `auth.logout:${userId}`);
+const smsCooldownSeconds = 60;
+// Use the database clock after acquiring the phone lock, including time spent waiting for it.
+const remainingCooldownSql = `GREATEST(0, ceil(${smsCooldownSeconds} + extract(epoch FROM created_at - statement_timestamp())))::int`;
 
 export class IdentityService {
   private readonly secret: string;
@@ -37,25 +40,28 @@ export class IdentityService {
     if(input.purpose!=='sign_in')throw new DomainError(400,'SMS_PURPOSE_INVALID');
     const code = this.config.appEnv === 'test' && this.smsMode === 'mock' ? '888888' : otpCode();
     const id=randomUUID(), hash=mac(this.secret,canonical({phone,purpose:input.purpose}));
-    const data={smsRequestId:id,cooldownSeconds:60,providerMode:this.smsMode};
+    const data={smsRequestId:id,cooldownSeconds:smsCooldownSeconds,providerMode:this.smsMode};
     const existing=await transaction(this.pool,async tx=>{
       await lock(tx,'phone:'+subjectHash);
+      const recent=await tx.query<{remaining:number}>(`
+        SELECT ${remainingCooldownSql} AS remaining FROM otp_requests
+        WHERE provider='phone' AND subject_hash=$1 ORDER BY created_at DESC LIMIT 1`,[subjectHash]);
+      const remaining=recent.rows[0]?.remaining ?? 0;
       if(key){
-        const r=await tx.query<{request_hash:string;response_cipher:string;delivery_status:string;provider_mode:string;valid:boolean}>("SELECT request_hash,response_cipher,delivery_status,provider_mode,expires_at>now() valid FROM otp_requests WHERE provider='phone' AND subject_hash=$1 AND request_key=$2",[subjectHash,key]);
+        const r=await tx.query<{request_hash:string;response_cipher:string;delivery_status:string;provider_mode:string;valid:boolean}>("SELECT request_hash,response_cipher,delivery_status,provider_mode,expires_at>statement_timestamp() valid FROM otp_requests WHERE provider='phone' AND subject_hash=$1 AND request_key=$2",[subjectHash,key]);
         if(r.rows[0]){
           if(r.rows[0].request_hash!==hash)throw new DomainError(409,'IDEMPOTENCY_CONFLICT');
           if(!r.rows[0].valid)throw new DomainError(409,'IDEMPOTENCY_KEY_EXPIRED');
           if(r.rows[0].delivery_status!=='sent'||r.rows[0].provider_mode!==this.smsMode)throw new DomainError(409,'SMS_DELIVERY_NOT_CONFIRMED');
           const receipt=unseal<typeof data>(r.rows[0].response_cipher,this.secret);
-          return {smsRequestId:receipt.smsRequestId,cooldownSeconds:receipt.cooldownSeconds,providerMode:this.smsMode};
+          return {smsRequestId:receipt.smsRequestId,cooldownSeconds:remaining,providerMode:this.smsMode};
         }
       }
+      if(remaining>0)throw new DomainError(429,'SMS_RATE_LIMITED',false,{retryAfterSeconds:remaining});
       await rateLimit(tx,'sms-ip:'+mac(this.secret,ip),20,3600);
       await rateLimit(tx,'sms-day:'+subjectHash,10,86400);
-      const recent=await tx.query("SELECT id FROM otp_requests WHERE provider='phone' AND subject_hash=$1 AND created_at>now()-interval '60 seconds' LIMIT 1",[subjectHash]);
-      if(recent.rowCount)throw new DomainError(429,'SMS_RATE_LIMITED',true);
-      await tx.query(`INSERT INTO otp_requests(id,provider,subject_hash,purpose,code_hash,delivery_status,provider_mode,request_key,request_hash,response_cipher,expires_at)
-       VALUES($1,'phone',$2,'sign_in',$3,'pending',$4,$5,$6,$7,now()+interval '5 minutes')`,[id,subjectHash,mac(this.secret,`${id}:${code}`),this.smsMode,key??null,hash,seal(data,this.secret)]);
+      await tx.query(`INSERT INTO otp_requests(id,provider,subject_hash,purpose,code_hash,delivery_status,provider_mode,request_key,request_hash,response_cipher,created_at,expires_at)
+       VALUES($1,'phone',$2,'sign_in',$3,'pending',$4,$5,$6,$7,statement_timestamp(),statement_timestamp()+interval '5 minutes')`,[id,subjectHash,mac(this.secret,`${id}:${code}`),this.smsMode,key??null,hash,seal(data,this.secret)]);
       return null;
     });
     if(existing)return existing;
@@ -66,8 +72,23 @@ export class IdentityService {
         await this.pool.query("UPDATE otp_requests SET delivery_status='failed' WHERE id=$1",[id]);
       throw new DomainError(503,'SMS_PROVIDER_FAILED',false,{cause:error});
     }
-    await this.pool.query("UPDATE otp_requests SET delivery_status='sent' WHERE id=$1",[id]);
-    return data;
+    return transaction(this.pool,async tx=>{
+      await lock(tx,'phone:'+subjectHash);
+      const sent=await tx.query<{valid:boolean;remaining:number}>(`
+        UPDATE otp_requests SET delivery_status='sent' WHERE id=$1
+        RETURNING expires_at>statement_timestamp() AS valid, ${remainingCooldownSql} AS remaining`,[id]);
+      const confirmed=sent.rows[0];
+      if(!confirmed?.valid)throw new DomainError(409,'SMS_CODE_EXPIRED',true);
+      // Expire earlier pending requests too, so a late provider response cannot revive them.
+      await tx.query(`
+        UPDATE otp_requests AS older SET expires_at=statement_timestamp()
+        FROM otp_requests AS fresh
+        WHERE fresh.id=$1 AND older.subject_hash=fresh.subject_hash
+          AND older.provider=fresh.provider AND older.purpose=fresh.purpose
+          AND older.created_at<fresh.created_at AND older.consumed_at IS NULL
+          AND older.delivery_status IN ('sent','pending') AND older.expires_at>statement_timestamp()`,[id]);
+      return {...data,cooldownSeconds:confirmed.remaining};
+    });
   }
   async login(input:LoginInput,ip:string,traceId:string,key?:string) {
     const phone=normalizePhone(input.phone), subjectHash=mac(this.secret,phone);
@@ -80,7 +101,7 @@ export class IdentityService {
       await lock(tx,'phone:'+subjectHash);
       const loginScope=(this.smsMode==='mock'?'login:mock:':'login:')+subjectHash;
       const result=await idempotent(tx,this.secret,loginScope,'auth.sign-in',key,mac(this.secret,canonical(input)),async()=>{
-        const r=await tx.query<{code_hash:string;attempts:number;valid:boolean;consumed_at:Date|null;delivery_status:string;provider_mode:string}>("SELECT code_hash,attempts,expires_at>now() valid,consumed_at,delivery_status,provider_mode FROM otp_requests WHERE id=$1 AND provider='phone' AND subject_hash=$2 AND purpose='sign_in' FOR UPDATE",[input.smsRequestId,subjectHash]);
+        const r=await tx.query<{code_hash:string;attempts:number;valid:boolean;consumed_at:Date|null;delivery_status:string;provider_mode:string}>("SELECT code_hash,attempts,expires_at>statement_timestamp() valid,consumed_at,delivery_status,provider_mode FROM otp_requests WHERE id=$1 AND provider='phone' AND subject_hash=$2 AND purpose='sign_in' FOR UPDATE",[input.smsRequestId,subjectHash]);
         const otp=r.rows[0];
         if(!otp||!otp.valid||otp.consumed_at||otp.delivery_status!=='sent'||otp.provider_mode!==this.smsMode)throw new DomainError(401,'SMS_CODE_EXPIRED');
         if(otp.attempts>=5)throw new DomainError(429,'SMS_CODE_ATTEMPTS_EXCEEDED');
