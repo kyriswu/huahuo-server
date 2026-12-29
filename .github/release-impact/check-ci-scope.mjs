@@ -114,10 +114,15 @@ function changedPaths(base) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const paths = changedPaths(process.env.CI_DIFF_BASE);
-    if (process.env.CI_TARGET_BRANCH === 'test' && paths) {
-      reviewTestChanges(paths);
-    }
+    const branch = process.env.CI_TARGET_BRANCH;
     const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+    if (paths && (branch === 'main' || branch === 'test')) {
+      reviewTestChanges(paths);
+      if (branch === 'main' && paths.includes(planPath)) {
+        const { checkMainPlans } = await import('../../scripts/release/test-release-trigger.mjs');
+        checkMainPlans(plan);
+      }
+    }
     const base = paths && checkedComparisonBase(process.env.CI_DIFF_BASE, process.env.GITHUB_EVENT_NAME);
     const selected = base ? paths : undefined;
     const mode = ciScope(selected, existsSync, plan.backfill?.reference);
@@ -128,7 +133,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     appendFileSync(process.env.GITHUB_OUTPUT, `tree=${tree}\nh5_layout=${h5Layout}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `H5 full-capacity layout: ${h5Layout}\n`);
   } catch (error) {
-    console.error(`::error::${error.message}`);
+    console.error(`::error::${error.message} ${error.detail ?? ''}`);
     process.exitCode = 1;
   }
 }

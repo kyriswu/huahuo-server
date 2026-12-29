@@ -55,6 +55,7 @@ export interface ReleasePlanSummary {
 }
 type ErrorCode = 'RELEASE_PLAN_INVALID' | 'RELEASE_PLAN_FILE_INVALID' | 'RELEASE_PLAN_GIT_FAILED'
   | 'RELEASE_PLAN_ADMIN_REQUIRED' | 'RELEASE_PLAN_H5_REQUIRED' | 'RELEASE_PLAN_WEB_REQUIRED'
+  | 'RELEASE_PLAN_WORKER_REQUIRED' | 'RELEASE_PLAN_SCHEDULER_REQUIRED' | 'RELEASE_PLAN_API_REQUIRED'
   | 'RELEASE_PLAN_BASE_INVALID' | 'RELEASE_PLAN_MIGRATION_HISTORY_CHANGED' | 'RELEASE_PLAN_COMPATIBILITY_CASE_REQUIRED'
   | 'RELEASE_PLAN_MIGRATIONS_MISMATCH' | 'RELEASE_PLAN_DB_VERIFICATION_REQUIRED'
   | 'RELEASE_PLAN_CONFIG_REVIEW_REQUIRED' | 'RELEASE_PLAN_INCOMPATIBLE' | 'RELEASE_PLAN_WORKTREE_DIRTY';
@@ -217,6 +218,9 @@ export async function reviewReleasePlan(input: ReleasePlan, root = process.cwd()
   catch { fail('RELEASE_PLAN_BASE_INVALID'); }
   const changed = (await git(root, ['diff', '--no-renames', '--name-only', '-z', plan.baseRevision, revision, '--'])).split('\0').filter(Boolean);
   for (const path of changed) {
+    if (/^src\/entrypoints\/worker(?:-audio)?\.ts$/.test(path) && !plan.services.includes('worker')) fail('RELEASE_PLAN_WORKER_REQUIRED');
+    if (path === 'src/entrypoints/scheduler.ts' && !plan.services.includes('scheduler')) fail('RELEASE_PLAN_SCHEDULER_REQUIRED');
+    if ((path === 'src/entrypoints/api-server.ts' || path === 'src/apps/api-server.ts') && !plan.services.includes('api-server')) fail('RELEASE_PLAN_API_REQUIRED');
     const role = /^(admin|h5|web)-ui\/(?:src\/|public\/|index\.html$|vite\.config\.ts$)/.exec(path)?.[1];
     if (role === 'admin' && !plan.services.includes('admin')) fail('RELEASE_PLAN_ADMIN_REQUIRED');
     // H5 currently bundles the graph. Add Web when a shipped Web page imports it.

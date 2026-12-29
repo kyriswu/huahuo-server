@@ -281,7 +281,7 @@ if (validBase) {
   output.push('- **影响待确认** 提交比较基准缺失或不是候选的祖先，无法生成该范围。', '');
 }
 
-if (branch === 'test' && (!validBase || ranges[0].changes.some(change => change.path === planPath))) {
+if ((branch === 'test' || branch === 'main') && (!validBase || ranges[0].changes.some(change => change.path === planPath))) {
   let plan;
   try {
     plan = loadPlan(head);

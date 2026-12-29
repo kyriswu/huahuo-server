@@ -200,6 +200,32 @@ function requireCoveredPlan(earlier, plan, rev) {
   }
 }
 
+// A later cumulative plan may repeat roles from an earlier, fully reverted PR.
+// Check each role when it first appears, and keep operational checks for active plans.
+function checkPendingPlans(git, changes, plan, revisions) {
+  const remaining = new Set(changes);
+  let previousServices = [];
+  for (const rev of revisions.toReversed()) {
+    const earlier = JSON.parse(git('show', rev + ':' + planPath));
+    const parent = git('rev-parse', rev + '^1').trim();
+    const paths = changedSince(git, parent, rev)
+      .filter(path => path !== planPath && !noApplicationChange(path) && !voicePath(path));
+    const services = earlier.services.filter(role => !previousServices.includes(role));
+    previousServices = earlier.services;
+    if (paths.length && paths.every(path => !remaining.has(path))) continue;
+    requireCoveredPlan({ ...earlier, services }, plan, rev);
+  }
+}
+
+export function checkMainPlans(plan, cwd = process.cwd()) {
+  const git = (...args) => historyGit(cwd, ...args);
+  const target = git('rev-parse', 'HEAD').trim();
+  const changes = changedSince(git, plan.baseRevision, target);
+  const revisions = git('log', '--first-parent', '--format=%H', plan.baseRevision + '..' + target, '--', planPath)
+    .trim().split('\n').filter(Boolean);
+  checkPendingPlans(git, changes, plan, revisions.slice(1));
+}
+
 export async function reconcileTestRelease(context, intent, read, cwd = process.cwd(), loadState = readAppliedReleases) {
   const target = context.expectedTargetSha;
   const git = (...args) => historyGit(cwd, ...args);
@@ -228,15 +254,14 @@ export async function reconcileTestRelease(context, intent, read, cwd = process.
       const later = runtimeSinceReview(git, latest, target).filter(path => !voicePath(path));
       if (!await reviewedExceptions(git, latest, target, later, read)) fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
     }
-    const readPlan = rev => JSON.parse(git('show', rev + ':' + planPath));
     const plan = candidatePlan;
     if (plan.baseRevision !== base || !Array.isArray(plan.services) || !Array.isArray(plan.database?.migrations)) {
       fail('TEST_RELEASE_CUMULATIVE_PLAN_REQUIRED', `请按实际部署基准 ${base} 核对累计清单。`);
     }
     for (const rev of revisions.slice(1)) {
       if ((await mergedIntent(rev, read)).reason !== 'reviewed-release-plan') fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
-      requireCoveredPlan(readPlan(rev), plan, rev);
     }
+    checkPendingPlans(git, changes, plan, revisions.slice(1));
   }
   const voicePending = voiceChanges.length > 0 && !await reviewedExceptions(git, state.voiceprint.sha, target, voiceChanges, read);
   const requiresWeb = receipt => !receipt.services?.length || receipt.services.includes('web');

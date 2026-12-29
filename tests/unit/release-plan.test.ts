@@ -46,6 +46,15 @@ describe('reviewed release plan', () => {
     await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ serviceCount: 2 });
   });
 
+  it.each(['worker', 'scheduler', 'api-server'] as const)('checks the cumulative %s entrypoint change', async role => {
+    await put('src/entrypoints/' + role + '.ts', 'export const version = 2;');
+    commit();
+    plan.services = ['admin'];
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_');
+    plan.services.push(role);
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ serviceCount: 2 });
+  });
+
   it('accepts a code-only release and reports only bounded metadata', async () => {
     await put('src/app.ts', 'export const version = 2;\n'); const revision = commit(); await save();
     expect(await validateReleasePlan(await readReleasePlan(root), root)).toEqual({ id: plan.id, baseRevision: base, revision,
