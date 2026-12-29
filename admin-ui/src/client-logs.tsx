@@ -12,6 +12,10 @@ const dateTime = new Intl.DateTimeFormat('zh-CN', {
 
 const columns: TableProps<ClientLogItem>['columns'] = [
   { title: '用户 ID', dataIndex: 'userId', render: (id: string) => <CopyValue value={id} /> },
+  { title: '手机号', dataIndex: 'phoneMasked', width: 132,
+    render: (phone: string | null) => phone
+      ? <span className="user-number">{phone}</span>
+      : <span className="text-console-muted">未绑定</span> },
   { title: '日志日期（设备当地）', dataIndex: 'logDate' },
   { title: '上传时间（北京时间）', dataIndex: 'uploadedAt',
     render: (value: string) => <time dateTime={value}>{dateTime.format(new Date(value))}</time> },
@@ -63,7 +67,7 @@ export function ClientLogs({ onSessionExpired, onAnalyze }: {
     </Form>
     {result.error && <Alert type="error" showIcon title={result.error} />}
     <Table rowKey="logId" size="small" columns={displayColumns} dataSource={current?.items ?? []}
-      loading={result.loading || result.path !== path} pagination={false} scroll={{ x: 830 }}
+      loading={result.loading || result.path !== path} pagination={false} scroll={{ x: 962 }}
       locale={{ emptyText: '没有找到日志包' }} />
     <Space>
       <Button disabled={!cursors.length} onClick={() => setCursors(cursors.slice(0, -1))}>上一页</Button>

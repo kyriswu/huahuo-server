@@ -23,10 +23,14 @@ async function list(pool: pg.Pool, query: ClientLogQuery): Promise<ClientLogPage
   if (query.before && query.beforeId)
     filters.push(`(uploaded_at,log_id)<(${bind(query.before)}::timestamptz,${bind(query.beforeId)}::uuid)`);
   const { rows } = await pool.query<ClientLogItem>(`
-    SELECT log_id AS "logId",user_id AS "userId",log_date::text AS "logDate",
+    SELECT log_id AS "logId",user_id AS "userId",
+           (SELECT i.subject_masked FROM user_identities i
+             WHERE i.user_id=l.user_id AND i.provider='phone' AND i.verified_at IS NOT NULL
+             ORDER BY i.created_at,i.id LIMIT 1) AS "phoneMasked",
+           log_date::text AS "logDate",
            to_char(uploaded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "uploadedAt",
            size_bytes::float8 AS "sizeBytes"
-      FROM client_logs WHERE ${filters.join(' AND ')}
+      FROM client_logs l WHERE ${filters.join(' AND ')}
      ORDER BY uploaded_at DESC,log_id DESC LIMIT ${pageSize + 1}`, values);
   return { items: rows.slice(0, pageSize), hasMore: rows.length > pageSize };
 }

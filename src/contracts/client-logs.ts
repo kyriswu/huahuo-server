@@ -10,7 +10,8 @@ export const ClientLogQuery = Type.Object({
 }, Strict);
 export type ClientLogQuery = Static<typeof ClientLogQuery>;
 export const ClientLogItem = Type.Object({
-  logId: Id, userId: Id, logDate: LogDate, uploadedAt: Type.String(), sizeBytes: Type.Integer(),
+  logId: Id, userId: Id, phoneMasked: Type.Union([Type.String(), Type.Null()]),
+  logDate: LogDate, uploadedAt: Type.String(), sizeBytes: Type.Integer(),
 });
 export type ClientLogItem = Static<typeof ClientLogItem>;
 export const ClientLogPage = Type.Object({ items: Type.Array(ClientLogItem), hasMore: Type.Boolean() });

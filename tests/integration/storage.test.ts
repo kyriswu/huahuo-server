@@ -220,7 +220,14 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       await root.query('UPDATE admin_users SET can_read_client_logs=true WHERE id=$1', [adminId]);
       expect((await app.inject({ url: '/admin/api/v1/me', headers })).json().data.admin.canReadClientLogs).toBe(true);
       const list = await app.inject({ url: base, headers, query: { userId: user.userId, from: '2026-12-19', to: '2026-12-19' } });
-      expect(list.json().data).toMatchObject({ hasMore: false, items: [{ logId, userId: user.userId, sizeBytes: zip.length, logDate: '2026-12-19' }] });
+      expect(list.json().data).toMatchObject({ hasMore: false, items: [{ logId, userId: user.userId, phoneMasked: null, sizeBytes: zip.length, logDate: '2026-12-19' }] });
+      await root.query(`INSERT INTO user_identities(id,user_id,provider,subject_hash,subject_masked,verified_at,created_at)
+        VALUES (gen_random_uuid(),$1,'phone',$2,'138****0000',NULL,'2026-01-01'),
+               (gen_random_uuid(),$1,'phone',$3,'138****0001',now(),'2026-01-02'),
+               (gen_random_uuid(),$1,'phone',$4,'138****0002',now(),'2026-01-03')`,
+        [user.userId, ...Array.from({ length: 3 }, () => randomUUID().replaceAll('-', '').repeat(2))]);
+      const bound = await app.inject({ url: base, headers, query: { userId: user.userId } });
+      expect(bound.json().data.items).toEqual([{ ...list.json().data.items[0], phoneMasked: '138****0001' }]);
       expect((await app.inject({ url: base, headers, query: { userId: user.userId, from: '2026-12-20' } })).json().data.items).toEqual([]);
       // Equal timestamps must not skip or repeat packages across a cursor boundary.
       await root.query(`INSERT INTO client_logs(resource_id,user_id,log_date,uploaded_at,file_name,size_bytes,storage_bucket,object_version,expires_at,cleanup_after)
@@ -232,6 +239,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       const last = page.items[29];
       const next = (await app.inject({ url: base, headers, query: { userId: user.userId, before: last.uploadedAt, beforeId: last.logId } })).json().data;
       expect(next.items).toHaveLength(1);
+      expect(next.items[0].phoneMasked).toBe('138****0001');
       expect(next.hasMore).toBe(false);
       expect(page.items.map((item: { logId: string }) => item.logId)).not.toContain(next.items[0].logId);
       const download = await app.inject({ url, headers });
@@ -256,6 +264,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
         await expect(adapter.head(file.resourceId)).rejects.toBeDefined();
       } finally { remove.mockRestore(); }
     } finally {
+      await root.query('DELETE FROM user_identities WHERE user_id=$1', [user.userId]);
       await root.query('DELETE FROM admin_sessions WHERE admin_id=$1', [adminId]);
       await root.query('DELETE FROM admin_users WHERE id=$1', [adminId]);
       read.mockRestore(); await app.close();
