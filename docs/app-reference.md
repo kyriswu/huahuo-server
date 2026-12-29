@@ -7,6 +7,15 @@
 - `home/presentation/cd_home_page.dart:1617–1656`（`1ba1c32ebccaa83b`）在本地导出音轨。`inspiration/data/cd_inspiration_store.dart:34–47,346–361`（`b980fd166f44bdf2`）为文件音频、文件视频和相册视频分别使用 `audio_`、`video_`、`album_video_`，后接毫秒时间戳和临时目录标识。App 根目录 `test/cd_audio_entry_upload_test.dart`（`7ccc7983cc781fba`）含导入示例。
 - `home/data/cd_content_asset_repository.dart:537–554,582–597`（`40932289ac5989b3`）这个本地版本仍为导入音轨省略来源，为手机录音传旧值 `recording`。当前接口要求 `sourceKind=home_upload`。服务端按现行契约测试，未放宽来源校验，未用真机验证当前安装包。
 
+## 资产列表搜索命中片段（2026-12-29）
+
+只读核对 App `535fcb2`，工作树干净。路径相对 `lib/features/home/`，括号内为 SHA-256 前 16 位。
+
+- `data/cd_content_asset_repository.dart`（`40932289ac5989b3`）第 1051–1074 行列表请求只传游标、类型和录音卡绑定 ID，第 1298–1356 行读取标题、预览及标签，可忽略新增字段。
+- `presentation/cd_home_page.dart`（`1ba1c32ebccaa83b`）第 2200–2207 行的搜索入口仍提示暂不支持。`presentation/cd_home_asset_cards.dart`（`3660fa20ba5db780`）第 162–180 行标题和预览只显示一行，第 353 行只取前三个标签，第 498–515 行文档卡没有独立预览。
+
+搜索页需传 `keyword` 并读取 [`match` 的片段和高亮](content-assets.md#资产列表关键字搜索)。本次未运行或修改 App。
+
 ## 三方平台统一管理（2026-12-29）
 
 只读核对 App `535fcb2` 的 `cd_content_asset_repository.dart` 和 `cd_remote_asset_page.dart`。客户端仍使用链接导入和原文地址，供应商选择、采集计划和统计仅在服务端与管理后台生效。本次没有修改 App，也未改变原文入口的客户端接入状态。

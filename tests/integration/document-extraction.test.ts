@@ -626,7 +626,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const fileJobs=new AssetFileExtractionJobs(s.workerPool,workerConfig,s.storage,new ContentAssetService(s.workerPool,'',workerConfig));
   const engine=createTestTaskEngine(s.workerPool,120_000,{fileExtraction:fileJobs,storage:new StorageJobs(s.workerPool,s.storage,workerConfig)});
   const marker='ZirconiumAnchor89173';
-  const text='# 初步观察\n'+('记录原始观察结果，明确责任和目标。\n\n'.repeat(3100))+'# 尾部发现\n'+marker+' 是最后一项观察。😀';
+  const text='# 初步观察\n'+('记录原始观察结果，明确责任和目标。\n\n'.repeat(3100))
+   +'# 尾部发现\n核对记录。😀 '+marker+' 是最后一项观察。 Quartz '+('补充参考资料。'.repeat(30));
   const fullText=Buffer.from(text,'utf8');
   const headers=fixtureScopeHeaders(s.bearer);
   const recall=()=>rag.query(s.scope,{sourceType:'content_asset',mode:'keyword',query:marker,filters:{assetKinds:['file']}});
@@ -689,7 +690,25 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(assetResponse.statusCode,assetResponse.body).toBe(200);
    expect(assetResponse.json().data).toMatchObject({documentId:document.id,matches:searched.matches});
    expect((await recall()).results[0]).toMatchObject({documentKey:asset.contentAssetId,content:expect.stringContaining(marker)});
-   expect((await assets.listContentAssets(s.scope,undefined,['file'],undefined,undefined,marker)).items).toHaveLength(1);
+   const card=async(query:Record<string,string>)=>{
+    const response=await s.api.inject({url:'/api/v1/content-assets',headers,query:{assetKind:'file',...query}});
+    expect(response.statusCode,response.body).toBe(200);
+    const {items}=response.json().data;
+    expect(items).toMatchObject([{contentAssetId:asset.contentAssetId}]);
+    return items[0];
+   };
+   expect(await card({name:'.TXT'})).not.toHaveProperty('match');
+   expect((await card({keyword:'.TXT'})).match).toEqual({
+    source:'fileName',snippet:'observations.txt',highlights:[{start:12,end:16}],
+   });
+   for(const terms of [[marker],[marker,'Quartz'],['最后一项观察']]){
+    const {match,preview}=await card({keyword:terms.join(' ').toLowerCase()});
+    expect(preview).not.toContain(marker);
+    expect(match.source).toBe('content');
+    expect(Array.from(match.snippet).length).toBeLessThanOrEqual(120);
+    const highlighted=match.highlights.map(({start,end}:{start:number;end:number})=>match.snippet.slice(start,end));
+    expect(highlighted).toEqual(terms);
+   }
    const otherUser=await insertFixtureUser(root),sessionId=randomUUID(),otherToken=await insertFixtureSession(root,otherUser,sessionId);
    expect((await s.api.inject({method:'POST',url:'/internal/v1/chat/attachments/read',headers:fixtureScopeHeaders(otherToken),
     payload:{...draft,mode:'full'}})).statusCode).toBe(404);
