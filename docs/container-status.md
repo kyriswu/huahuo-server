@@ -1,3 +1,7 @@
+## 资产自动命名（2026-12-29）
+
+API 回调和 Worker 处理转写时均可创建标题任务。Worker 复用纲要任务的执行身份。无数据库迁移、配置或容器拓扑变更。已用本机临时 PostgreSQL、Redis 和 Manticore 验证，未部署。
+
 ## 统一三方平台配置（2026-12-29）
 
 0099 随同 0098 在一次性 PostgreSQL 完成升级演练，重复执行新增 0 条。先发布四角色兼容版本，使活跃后台在迁移后只向运行配置写入供应商。再迁移并依次更新 Worker、Scheduler、API 和 Admin。迁移后不能恢复到兼容版本之前。[迁移边界](acceptance/data-providers.md#升级与验收)

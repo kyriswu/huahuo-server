@@ -1,3 +1,10 @@
+## 资产自动命名（2026-12-29）
+
+只读核对 App `main@535fcb2`，工作树干净。以下路径相对 `lib/features/`，括号内为 SHA-256 前 16 位。
+
+- `cd_record_card/cd_record_card_sync.dart:258–269`（`507ed89cd0ba0422`）以录音键作为默认标题。`cd_record_card/data/cd_recorder_bindings_repository.dart:157–170`（`b7a337ddf6b128c7`）提交归档请求并读取处理状态。
+- `home/data/cd_audio_entry_upload.dart:71–75`（`de3dbce33e954894`）提交录音标题。`home/data/cd_photo_asset_import.dart:11,58`（`e812d653cae7afbb`）使用“图片笔记”。沿用现有请求，未修改或运行 App。
+
 ## 三方平台统一管理（2026-12-29）
 
 只读核对 App `535fcb2` 的 `cd_content_asset_repository.dart` 和 `cd_remote_asset_page.dart`。客户端仍使用链接导入和原文地址，供应商选择、采集计划和统计仅在服务端与管理后台生效。本次没有修改 App，也未改变原文入口的客户端接入状态。

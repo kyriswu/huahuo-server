@@ -7,7 +7,7 @@ import { ContentAssetService, type AudioTranscriptionQueue } from '../../src/mod
 import { AssetTitleJobs, titleOutcomeUnknown } from '../../src/modules/content-assets/title-jobs.js';
 import { enqueueAssetTitle } from '../../src/modules/content-assets/title-generation.js';
 import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
-import { transaction } from '../../src/modules/identity/store.js';
+import { transaction, type TaskScope } from '../../src/modules/identity/store.js';
 import { recordingSourceId } from '../../src/modules/recorder-sync/source.js';
 import { titleGenerationKind } from '../../src/modules/tasks/model.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
@@ -47,6 +47,10 @@ async function run(userId: string, engine: ReturnType<typeof runner>['engine'], 
   return attempt!;
 }
 
+async function waitForBlockedTransaction(blocker: number) {
+  await expect.poll(async () => (await root.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+    WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))) AS waiting`,[blocker])).rows[0].waiting, {timeout:3000}).toBe(true);
+}
 
 async function imageAsset(scope: Awaited<ReturnType<typeof fixture>>['scope'], title = '图片笔记') {
   const resourceId = randomUUID(), imageConfig = mockOssUploadConfig(config);
@@ -75,7 +79,7 @@ async function recordingAsset(scope: Awaited<ReturnType<typeof fixture>>['scope'
   const asset = await service.createContentAsset(scope,{title:title ?? (source === 'recording' ? 'recording_1798012973000_Ab12Cd' : filename),
     sourceKind:'home_upload',assetKind:'audio',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]},randomUUID());
   if (source === 'recorder_card') await root.query("UPDATE content_assets SET source_kind='recorder_card' WHERE content_asset_id=$1",[asset.contentAssetId]);
-  const finish = () => transaction(worker,tx => service.finishAudioTranscription(tx,scope,
+  const finish = (origin: TaskScope = scope) => transaction(worker,tx => service.finishAudioTranscription(tx,origin,
     {...enqueue.mock.calls[0]![2],text:'讨论新品上线安排和人员分工'}));
   return {asset,service,finish};
 }
@@ -174,7 +178,7 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
       await assets.createContentAsset(scope,{title:'图片笔记',assetKind,sourceKind:'home_upload',parts:{raw:assetKind==='file'?'':'完整正文'}},randomUUID());
     expect(await titleTasks(scope.userId)).toHaveLength(0);
   });
-  it.each(['recorder','recording-key','long-key','custom-stem','custom','ordinary','empty','no-session'] as const)('handles %s transcription', async mode => {
+  it.each(['recorder','recording-key','long-key','custom-stem','custom','ordinary','empty'] as const)('handles %s transcription', async mode => {
     const {scope} = await fixture(), resourceId = randomUUID(), key = mode === 'long-key' ? '录音卡🎤'.repeat(8) : '20261223103000';
     const filename = key + '.mp3', usesKey = mode === 'recording-key' || mode === 'long-key';
     await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
@@ -188,13 +192,63 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
       "UPDATE content_assets SET source_kind='recorder_card',source_id=$2 WHERE content_asset_id=$1",
       [asset.contentAssetId,recordingSourceId('device',mode === 'custom-stem' ? 'different-key' : key)]);
     expect(await titleTasks(scope.userId)).toHaveLength(0);
-    await transaction(worker,tx => service.finishAudioTranscription(tx,mode === 'no-session' ? {userId:scope.userId,traceId:scope.traceId} : scope,
+    await transaction(worker,tx => service.finishAudioTranscription(tx,scope,
       {...enqueue.mock.calls[0]![2],text:mode === 'empty' ? null : '本次会议讨论新品上线安排'}));
     if (mode === 'recorder' || usesKey) {
       expect(await titleTasks(scope.userId)).toHaveLength(1); await run(scope.userId,runner().engine);
       expect((await root.query('SELECT title FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].title).toBe('新品上线安排');
       expect((await root.query('SELECT file_name FROM resources WHERE resource_id=$1',[resourceId])).rows[0].file_name).toBe(filename);
     } else expect(await titleTasks(scope.userId)).toHaveLength(0);
+  });
+  it.each(['access-expired','logout','no-session'] as const)('titles an admitted recording with %s', async mode => {
+    const {scope} = await fixture(), {asset,service,finish} = await recordingAsset(scope,'recorder_card');
+    if (mode === 'access-expired')
+      await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second' WHERE id=$1",[scope.sessionId]);
+    await finish(mode === 'no-session' ? {userId:scope.userId,traceId:scope.traceId} : scope);
+    if (mode === 'logout') await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[scope.sessionId]);
+    expect(await titleTasks(scope.userId)).toHaveLength(1);
+    const {engine,request} = runner();
+    const {task} = await run(scope.userId,engine);
+    expect(request).toHaveBeenCalledTimes(1);
+    const headers = new Headers(vi.mocked(request).mock.calls[0]![1]?.headers);
+    expect(headers.get('x-huahuo-user-id')).toBe(scope.userId);
+    expect(headers.get('x-huahuo-session-id')).toBe(mode === 'no-session' ? task.id : scope.sessionId);
+    expect(headers.get('x-huahuo-auth-method')).toBe('bearer');
+    expect(headers.get('x-idempotency-key')).toBe(task.id);
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has('cookie')).toBe(false);
+    expect(await titleTasks(scope.userId)).toEqual([{id:task.id,state:'succeeded',error_code:null}]);
+    expect((await root.query('SELECT title FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].title).toBe('新品上线安排');
+    if (mode !== 'no-session')
+      await expect(service.getContentAsset(scope,asset.contentAssetId)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
+  });
+  it('waits for account suspension before locking the recording or sending a request', async () => {
+    const {scope} = await fixture(), {asset,finish} = await recordingAsset(scope,'recorder_card');
+    await finish();
+    const {engine,request} = runner();
+    let naming: ReturnType<typeof run> | undefined;
+    try {
+      await transaction(pool,async tx => {
+        const {rows:[owner]} = await tx.query<{pid:number}>(
+          "UPDATE users SET status='suspended' WHERE id=$1 RETURNING pg_backend_pid() AS pid",[scope.userId]);
+        naming = run(scope.userId,engine);
+        await waitForBlockedTransaction(owner!.pid);
+        // A concurrent account-first operation must still be able to take the asset lock.
+        await tx.query('SELECT 1 FROM content_assets WHERE content_asset_id=$1 FOR UPDATE NOWAIT',[asset.contentAssetId]);
+      });
+    } finally { await naming; }
+    expect(request).not.toHaveBeenCalled();
+  });
+  it('discards a generated title if the account was suspended during the request', async () => {
+    const {scope} = await fixture(), {asset,finish} = await recordingAsset(scope,'recorder_card');
+    await finish();
+    const request = vi.fn(async () => {
+      await root.query("UPDATE users SET status='suspended' WHERE id=$1",[scope.userId]);
+      return Response.json({text:'不能写入的标题'});
+    });
+    await run(scope.userId,runner(request).engine);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect((await root.query('SELECT title FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].title).toBe(asset.title);
   });
   it.each(['internal','external','recorder'] as const)('titles %s recording after transcription', async mode => {
     const {scope} = await fixture(), {asset,service,finish} = await recordingAsset(scope,mode === 'recorder' ? 'recorder_card' : 'recording');
@@ -246,8 +300,7 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
     const blocker = await locked;
     const naming = run(scope.userId,runner().engine);
     try {
-      await expect.poll(async () => (await root.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-        WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))) AS waiting`,[blocker])).rows[0].waiting, {timeout:3000}).toBe(true);
+      await waitForBlockedTransaction(blocker);
     } finally { unlock(); await outlining; await naming; }
     expect((await service.getContentAsset(scope,asset.contentAssetId)).title).toBe('新品上线安排');
   });

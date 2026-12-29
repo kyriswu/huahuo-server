@@ -1,3 +1,7 @@
+## 资产自动命名（2026-12-29）
+
+`POST /api/v1/recorder-recordings`、`POST /api/v1/content-assets` 和资产查询继续要求当前用户鉴权，请求、响应、错误码和状态均不变。仅已受理的后台命名任务可在短期访问令牌过期后继续执行。[鉴权边界](acceptance/content-asset-titles.md#后台任务鉴权2026-12-29)
+
 ## 三方平台统一管理（2026-12-29）
 
 管理端 `GET /admin/api/v1/link-providers` 增加采集配置、凭据状态与按业务区分的接口统计。新增 `PUT /admin/api/v1/link-providers/collection/:source`。管理端 `/admin/api/v1/collection-config` 不再读取或接受供应商字段，升级时刷新旧页面。花火客户端既有接口契约不变。新增的原文访问入口见下方说明。[配置与迁移](acceptance/data-providers.md)

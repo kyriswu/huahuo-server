@@ -1,9 +1,9 @@
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
-import { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
-import { DomainError, transaction, type Scope } from '../identity/store.js';
+import { templateTaskOrigin, type AiTemplateAgentClient } from '../ai-templates/agent-client.js';
+import { DomainError, transaction } from '../identity/store.js';
 import { ContentAssetIndexService } from '../ingestion/service.js';
-import { hash, type TaskRow } from '../tasks/model.js';
+import { hash, titleGenerationKind, type TaskRow } from '../tasks/model.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { Attempt, TaskFailure } from '../tasks/execution.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
@@ -34,27 +34,31 @@ export class AssetTitleJobs {
     private readonly config?: AppConfig) {}
 
   private async current(tx: pg.PoolClient, userId: string, input: TitleInput, taskId: string) {
+    // Match recording processing and resource edits: lock the account before the asset.
+    const owner = await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR SHARE",[userId]);
+    if (!owner.rowCount) return;
     // Take the asset lock before reading the task snapshot. If an automatic
     // outline transaction was in flight, the next statement sees both commits.
-    await tx.query('SELECT 1 FROM content_assets WHERE content_asset_id=$1 AND user_id=$2 FOR UPDATE', [input.assetId,userId]);
+    const locked = await tx.query('SELECT 1 FROM content_assets WHERE content_asset_id=$1 AND user_id=$2 FOR UPDATE', [input.assetId,userId]);
+    if (!locked.rowCount) return;
     return (await tx.query<{ content_asset_revision: string; content_asset_revision_id: string }>(`
       SELECT a.content_asset_revision,a.content_asset_revision_id FROM content_assets a
-      JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
       JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
       WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.processing_status='ready'
         AND a.title=$3 AND p.part_revision_id=$4 AND a.content_asset_revision_id::text=(
           SELECT i.body::jsonb->>'assetRevision' FROM task_inputs i WHERE i.id=$5 AND i.user_id=$2
             AND i.body::jsonb->>'assetId'=$1::text) AND p.pending_file_document_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM content_events e WHERE e.user_id=a.user_id
-          AND e.object_kind='content_asset' AND e.object_id=a.content_asset_id AND e.tombstone)
-      FOR UPDATE OF a`, [input.assetId,userId,input.title,input.rawRevision,taskId])).rows[0];
+          AND e.object_kind='content_asset' AND e.object_id=a.content_asset_id AND e.tombstone)`,
+    [input.assetId,userId,input.title,input.rawRevision,taskId])).rows[0];
   }
 
   async execute(attempt: Attempt) {
     const prepared = await transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx,attempt);
       if (!task) throw new TitleError('TASK_LEASE_LOST');
-      if (!task.user_id || task.workspace_id || task.input_id !== task.id) throw new TitleError('ASSET_TITLE_INPUT_INVALID');
+      if (task.kind !== titleGenerationKind || !task.user_id || task.workspace_id || task.input_id !== task.id)
+        throw new TitleError('ASSET_TITLE_INPUT_INVALID');
       const { rows: [row] } = await tx.query<{ body: string }>(
         'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL', [task.id,task.user_id]);
       if (!row) throw new TitleError('ASSET_TITLE_INPUT_INVALID');
@@ -64,25 +68,19 @@ export class AssetTitleJobs {
       // The Agent does not promise deduplication. Never replay an uncertain call.
       if (task.external_state !== 'none') throw new TitleError(titleOutcomeUnknown);
       if (!this.agent.available) throw new TitleError('AI_TEMPLATE_EXECUTOR_UNAVAILABLE',true);
-      if (!input.sessionId || (input.authMethod !== 'bearer' && input.authMethod !== 'cookie'))
-        throw new TitleError('AUTH_SESSION_EXPIRED');
-      const session = await tx.query(`SELECT id FROM user_sessions WHERE id=$1 AND user_id=$2
-        AND revoked_at IS NULL AND expires_at>clock_timestamp() AND access_expires_at>clock_timestamp()`,
-      [input.sessionId,task.user_id]);
-      if (!session.rowCount) throw new TitleError('AUTH_SESSION_EXPIRED');
       if (!await lockOwnedAttemptTx(tx,attempt)) throw new TitleError('TASK_LEASE_LOST');
+      const scope = templateTaskOrigin(task,input);
       await tx.query("UPDATE tasks SET external_state='unknown' WHERE id=$1", [task.id]);
-      return { input, userId: task.user_id, authMethod: input.authMethod };
+      return { input, scope };
     });
     if (!prepared) return { digest: hash('superseded'), bytes: 0 };
-    const { input,userId,authMethod } = prepared;
-    const scope: Scope = { userId,sessionId:input.sessionId!,authMethod,traceId:attempt.task.trace_id };
+    const { input,scope } = prepared;
     const timeout = AbortSignal.timeout(60_000);
     const signal = attempt.signal ? AbortSignal.any([attempt.signal,timeout]) : timeout;
     let title: string;
     try {
       let result = '';
-      for await (const event of this.agent.execute({prompt,text:input.text,stream:false},scope,authMethod,signal,attempt.task.id)) {
+      for await (const event of this.agent.execute({prompt,text:input.text,stream:false},scope,scope.authMethod,signal,attempt.task.id)) {
         if (event.type === 'result') result = event.text;
       }
       title = generatedAssetTitle(result);
@@ -97,6 +95,7 @@ export class AssetTitleJobs {
     }
     if (title === noTitle) return { digest: hash(noTitle), bytes: 0 };
     return { digest: hash(title), bytes: Buffer.byteLength(title), apply: async (tx: pg.PoolClient) => {
+      const { userId } = scope;
       const asset = await this.current(tx,userId,input,attempt.task.id);
       if (!asset) return;
       await tx.query(`UPDATE content_assets SET title=$3

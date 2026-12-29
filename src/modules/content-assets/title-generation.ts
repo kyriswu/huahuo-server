@@ -48,7 +48,7 @@ export async function enqueueAssetTitle(tx: pg.PoolClient, scope: TaskScope, ass
             -- exact base64url key, removing PostgreSQL base64 padding and line breaks.
             AND (r.file_name=a.title OR split_part(a.source_id,'.',2)=
               translate(encode(convert_to(a.title,'UTF8'),'base64'),E'+/=\\n','-_')))))`, [assetId,scope.userId]);
-  if (!source || !scope.sessionId || !scope.authMethod) return;
+  if (!source) return;
   const text = titleSource(source.text);
   if (!text) return;
   const reference = `asset-title:${assetId}:${source.revision}`;
