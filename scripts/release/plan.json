@@ -1,35 +1,22 @@
 {
   "version": 1,
-  "id": "20261229-provider-center",
-  "baseRevision": "9daafba40af8288826df6d01811a6077673892ee",
+  "id": "20261229-h5-review-agreements",
+  "baseRevision": "43f65af43a9b6699192210eda354ef1f065dfdf1",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0098_external_links.sql",
-      "0099_provider_routes.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261229-provider-center/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "新增已验证原文地址表和只读撤回状态视图，首次访问才写入。0099 在事务内锁定两条单例记录，将至多三个平台的采集供应商并入运行配置，移除旧字段。遇到冲突或错误组合整体失败，不回填历史资产。"
-    },
-    "preflightSql": "scripts/release/changes/20261229-provider-center/preflight-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/runtime-configuration.test.ts",
-      "caseName": "categorized runtime configuration: real isolated PostgreSQL/Redis, no paid provider moves existing routes to one configuration without losing choices or permitting a second writer"
+      "mode": "none",
+      "reason": "本次仅替换测试站两份协议的静态正文及目录。用户同意记录和协议版本沿用现值，无数据变更。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/config/config.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -44,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "四个角色均已支持新旧配置的读写交接。0098 为首次原文访问新增记录和只读视图，0099 将采集供应商从计划迁入运行配置。Worker 统一采集、链接解析和原文访问的供应商目录，在 extraction 队列消费新取链任务。Scheduler 读取统一计划，API 新增原文入口，Admin 合并三个配置入口。H5 未变。",
-    "steps": "以兼容版本四个后端角色全部成功为起点。核对 0097 账本及单例配置，追加 0098、0099，核验索引、授权、约束、配置和零外键。依次更新 Worker、Scheduler、API、Admin，旧 Worker 全部退出后 API 才产生新任务。后台发布后刷新页面，验收公网健康。无需手动调整环境变量或回填数据。",
-    "recovery": "0099 失败保留已提交的 0098，检查账本和冲突配置再向前修复。切换异常保留新增表和迁移记录，先停用新请求和恢复 API，等短时取链任务结束后再恢复 Worker。最低可回退到本次基准中的兼容程序，不运行旧迁移器。"
+    "impact": "H5 的 /terms 和 /privacy 展示审核版。沿用现有路由、客服申诉及声纹与 AI 服务商锚点，接口、任务、配置和登录同意记录兼容。",
+    "steps": "仅滚动 H5 并检查就绪状态。直接打开并刷新两页，核对审核版正文、目录、互链、投诉处理时限和联系方式。",
+    "recovery": "如页面、目录或跳转异常，按最近成功的 H5 回执恢复该角色的镜像，复验就绪状态与两页原文。"
   },
   "smoke": "health"
 }
