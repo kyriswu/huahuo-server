@@ -65,7 +65,7 @@ it('resumes checkpointed tool results after an Admin restart and returns one ans
   const first = new InvestigationThreads(redis, prefix, 'fixture', tools, authorize);
   live.push(first);
   first.start();
-  const message = { id, question: '它为什么在等？', sources: [] };
+  const message = { id, question: '手机号 13812345678 traceId=' + randomUUID() + ' 为什么在等？', sources: [] };
   await first.submit(owner, thread, message);
   await first.submit(owner, thread, message);
   await waiting;
@@ -80,7 +80,8 @@ it('resumes checkpointed tool results after an Admin restart and returns one ans
         ...tools.model,
         async step(input) {
           expect(input.steps[0]?.result).toContain('source.ts:45');
-          return { answer: '请求还在排队。' };
+          expect(input.question).toBe(message.question);
+          return { answer: '请求还在排队。' + message.question };
         },
       },
     },
@@ -99,7 +100,8 @@ it('resumes checkpointed tool results after an Admin restart and returns one ans
   const result = await answer();
   expect(reads).toBe(1);
   expect(result.turns).toHaveLength(1);
-  expect(result.turns[0]?.answer).toBe('请求还在排队。');
+  expect(result.turns[0]?.question).toBe(message.question);
+  expect(result.turns[0]?.answer).toBe('请求还在排队。' + message.question);
   expect((await second.get({ ...owner, sessionId: randomUUID() }, thread)).turns).toEqual([]);
   revoked = true;
   await second.submit(owner, thread, { ...message, id: randomUUID() });

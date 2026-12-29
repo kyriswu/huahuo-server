@@ -1,6 +1,5 @@
 import { Value } from '@sinclair/typebox/value';
 import { DiagnosticChart } from '../../contracts/investigation.js';
-import { redact } from './log-text.js';
 
 export type ChartSink = (chart: DiagnosticChart) => void;
 
@@ -21,7 +20,7 @@ export function eventChart(material: number, result: string): DiagnosticChart | 
     if (!Array.isArray(evidence) || evidence.length > 12) return;
     const points = evidence.filter(row => Number.isSafeInteger(row.durationMs) && row.durationMs! >= 0)
       .sort((a, b) => (a.timestampMs ?? 0) - (b.timestampMs ?? 0))
-      .map(row => ({ label: redact(row.location), value: row.durationMs! }));
+      .map(row => ({ label: row.location, value: row.durationMs! }));
     if (points.length < 2) return;
     return {
       kind: 'bar', title: '事件耗时', unit: 'ms', points,

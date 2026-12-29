@@ -6,7 +6,6 @@ import type { AdminScope } from '../admin/service.js';
 import { retention } from './attachments.js';
 import type { InvestigationTools } from './agent-tools.js';
 import type { ReadCall, StepRecord } from './agent-protocol.js';
-import { conversationUrls, redact, redactConversation } from './log-text.js';
 import type { CodePins } from './code-index.js';
 import { addChart } from './charts.js';
 
@@ -123,7 +122,7 @@ export class InvestigationThreads {
       if (state.sources.some((s) => s.id === source.id && s.kind === source.kind)) return false;
       if (state.job) throw new DomainError(409, 'DIAGNOSTICS_RUNNING');
       if (state.sources.length >= 12) throw new DomainError(413, 'DIAGNOSTICS_THREAD_LIMIT');
-      state.sources.push({ ...source, name: redact(source.name).slice(0, 128) || '附件' });
+      state.sources.push({ ...source, name: source.name });
       return true;
     });
   }
@@ -133,12 +132,12 @@ export class InvestigationThreads {
       if (state.job) throw new DomainError(409, 'DIAGNOSTICS_RUNNING');
       for (const s of input.sources)
         if (!state.sources.some((t) => t.id === s.id && t.kind === s.kind))
-          state.sources.push({ ...s, name: redact(s.name).slice(0, 128) || '附件' });
+          state.sources.push({ ...s, name: s.name });
       if (state.sources.length > 12) throw new DomainError(413, 'DIAGNOSTICS_THREAD_LIMIT');
       state.turns = state.turns.slice(-47);
       state.turns.push({
         id: input.id,
-        question: redactConversation(input.question) || '[已隐藏]',
+        question: input.question,
         progress: '正在思考…',
       });
       state.job = { id: input.id, started: Date.now(), rounds: 0, steps: [], calls: [], failures: 0 };
@@ -201,12 +200,8 @@ export class InvestigationThreads {
       let delay = 0;
       const finish = (answer: string, flow?: string[]) => {
         state.receipts = [...(state.receipts ?? []).slice(-2), { id: turn.id, steps: job.steps }];
-        const allowedUrls = new Set([
-          ...state.turns.flatMap(t => conversationUrls(t.question + '\n' + (t.answer ?? ''))),
-          ...job.steps.filter(s => s.tool === 'onlineSearch' || s.tool === 'urlFetch').flatMap(s => conversationUrls(s.result)),
-        ]);
-        turn.answer = answer.split('\n').map(line => redactConversation(line,allowedUrls)).join('\n').trim() || '查不到。';
-        const steps=flow?.map(step=>redact(step).slice(0,80)).filter(Boolean);
+        turn.answer = answer.trim() || '查不到。';
+        const steps=flow?.filter(Boolean);
         if(steps&&steps.length>=2)turn.flow=steps;
         if (job.steps.length && !signal.aborted) {
           const checks = [...new Set(job.steps.map(step => step.tool))];

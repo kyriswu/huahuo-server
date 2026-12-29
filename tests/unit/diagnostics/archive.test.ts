@@ -6,12 +6,13 @@ import { firstUser, secondUser, testDate, zip, logText } from '../../support/dia
 
 describe('private client archive', () => {
   const signal = AbortSignal.timeout(10_000);
-  it('reads current JSONL layout with device time, occurrence counts and sanitized evidence', async () => {
+  it('reads current JSONL layout with device time, occurrence counts and original values', async () => {
     const result = await parseLogArchive(zip([{name: 'part-1.jsonl', data: logText()}]), {userId:firstUser,logDate:testDate}, signal);
     expect(result).toMatchObject({parts:1,count:1});
     const { facts } = await readEvidence(result, [], new Set(), signal);
-    expect(facts.join(' ')).toMatch(/10:00:00.*UPLOAD_TIMEOUT.*3 次/);
-    expect(JSON.stringify(facts)).not.toMatch(/138\*\*\*\*1234|11111111-1111|trace-fixture/);
+    expect(facts.join(' ')).toMatch(/10:00:00.*UPLOAD_TIMEOUT.*3 次/s);
+    expect(facts.join(' ')).toContain(firstUser);
+    expect(facts.join(' ')).toContain('trace-fixture-upload');
     expect(result.from).toBe(Date.parse(testDate+'T00:00:00+08:00'));
   });
   it('scans early and successful events in large files, including unclassified errors', async () => {
@@ -33,13 +34,14 @@ describe('private client archive', () => {
     const {facts} = await readEvidence(summary,[['蓝牙'],['断开']],new Set(),signal);
     expect(facts.find(f=>f.startsWith('全文相同事件文本「bluetooth.disconnected」'))).toMatch(/共 2 行，记录 2 次.*10:04:12.*12:15:46/);
   });
-  it('accepts manual plain text and JSONL logs, redacting credentials and personal fields', async () => {
+  it('accepts manual plain text and JSONL logs, retaining all original fields', async () => {
     const file=zip([{name:'mobile/ble.log',data:'10:00 bluetooth disconnected\nAuthorization: Bearer fixture-private'},
       {name:'events.ndjson',data:JSON.stringify({message:'connected',password:'fixture-private',email:'me@example.com'})}]);
     const result=await parseLogArchive(file,undefined,signal);
     const {facts}=await readEvidence(result,[],new Set(),signal);
     expect(facts.join(' ')).toMatch(/bluetooth disconnected.*connected/);
-    expect(facts.join(' ')).not.toMatch(/fixture-private|example.com/);
+    expect(facts.join(' ')).toContain('Authorization: Bearer fixture-private');
+    expect(facts.join(' ')).toContain('password=fixture-private email=me@example.com');
   });
   it('rejects a forged account, mixed-account manual ZIP, nested paths and symlinks', async () => {
     const reject = (file: Buffer, expected?: {userId:string;logDate:string}) =>
@@ -55,7 +57,7 @@ describe('private client archive', () => {
   });
 });
 
-it('passes only scoped, redacted events with local trace aliases to the evidence calculator', async () => {
+it('passes scoped events with local trace aliases to the evidence calculator', async () => {
   const { analyzeEvidence } = await import('../../../src/modules/diagnostics/evidence.js');
   const signal = AbortSignal.timeout(5000);
   const [header, event] = logText().trim().split('\n');
@@ -68,7 +70,7 @@ it('passes only scoped, redacted events with local trace aliases to the evidence
       { ref: 1, trace: 1, httpStatus: 503, location: '分段 1 第 2 行', count: 3 },
       { ref: 2, trace: 1, errorCode: 'UPLOAD_TIMEOUT' },
     ]);
-    expect(JSON.stringify(input)).not.toMatch(/private-value|trace-fixture|11111111-1111/);
+    expect(JSON.stringify(input)).toContain('token=private-value');
     return '计算结果';
   }, signal);
   expect(result).toContain('日志有缺失');

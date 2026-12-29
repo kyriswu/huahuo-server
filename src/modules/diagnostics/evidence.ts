@@ -2,7 +2,6 @@ import type { ReadCall } from './agent-protocol.js';
 import type { LogRow, LogSummary } from './archive.js';
 import type { CaseMaterial, DiagnosticService } from './service.js';
 import type { HarnessComposer } from './remote.js';
-import { redact } from './log-text.js';
 import { eventChart, type ChartSink } from './charts.js';
 
 type Analysis = Extract<ReadCall, { tool: 'analyzeEvidence' }>['args'];
@@ -35,7 +34,7 @@ export async function analyzeEvidence(
     const tasks = await business.metadata(registered.userId, summary.from, summary.to, 'tasks', signal);
     rows = tasks.map((task, index) => ({
       ref: index + 1, location: '任务样本 ' + (index + 1), timestampMs: task.at.getTime(),
-      type: redact(task.kind), result: redact(task.state), errorCode: redact(task.errorCode ?? ''),
+      type: task.kind, result: task.state, errorCode: task.errorCode ?? '',
     }));
     scope = '同账号同日任务样本，最多 25 条，未按追踪号关联，不能推断全量。';
   } else {

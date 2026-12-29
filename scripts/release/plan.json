@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261229-sms-fixed-phone",
-  "baseRevision": "00e5703c88aad763a88d86fa4af6225a9ec7ed00",
+  "id": "20261229-diagnostics-original-values",
+  "baseRevision": "c036bcefdc79352961ca90a7e9f5e76f737d5024",
   "services": [
-    "api-server"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整登录验证码签发时的号码匹配和数字生成，票据存储、查询、消费和限流沿用原逻辑。无结构变更、历史数据修正或回填。"
+      "reason": "排障对话的原值检索和展示只涉及读路径。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 API 的 IdentityService.sendCode 根据归一化号码选择验证码。测试环境保留现有固定码规则，生产配置仅对指定账号使用固定码。客户端、短信渠道和票据校验不变。此次只发布测试环境。",
-    "steps": "核对测试环境成功版本、各角色镜像及 0097 迁移账本，复用配置。仅滚动 API，确认旧实例退出、API 就绪和公网健康检查。无需人工调整，不发送真实验证码。",
-    "recovery": "异常时先核对测试发布回执和 API 实际镜像，按发布流程恢复上一个成功 API 镜像或向前修复。已签发票据按原有效期校验，无需回滚数据库、重发短信或清空计数。"
+    "impact": "测试 Admin 排障助手原样处理问题、日志、截图、查询结果及回答。",
+    "steps": "先验证测试 Harness 诊断组件，再滚动测试 Admin，使用合成标识验证日志查询和多轮回答。",
+    "recovery": "按测试发布记录恢复前一版 Admin 或向前修复。"
   },
   "smoke": "health"
 }
