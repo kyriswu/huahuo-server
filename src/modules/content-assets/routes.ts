@@ -103,11 +103,11 @@ const contentAssetDetail=Type.Object({
  iconUrl: Type.Optional(imageUrl),
  subtitle: Type.Optional(linkSubtitle),
  durationMs: Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]*)?$', description: '音频资产返回毫秒整数字符串，时长未知时返回空字符串。' })),
- outlineSelection,
+ outlineSelection: Type.Optional(outlineSelection),
  parts: Type.Array(Type.Object({
   part: Type.String({ description: '部分的稳定标识，在同一资产内唯一。' }),
   title: Type.String({ description: '分栏展示名称。outline 返回当前已保存纲要在生成时的模板名称，未关联模板时返回「纲要」。' }),
- }, Strict), { description: '按展示顺序返回分栏标识和名称。' }),
+ }, Strict), { description: '按展示顺序返回分栏标识和名称。图片资产仅返回 raw 和 germination，详情中省略 outlineSelection。' }),
  ocrStatus:Type.Optional(Type.Union([Type.Literal('processing'),Type.Literal('succeeded'),Type.Literal('no_text'),Type.Literal('failed')],
   {description:'图片解读进度。succeeded 表示正文已写回，no_text 适用于历史单图 OCR 结果。'})),
  processing:Type.Optional(AssetProcessingSchema),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,content:Type.Union([ContentAssetDisplayContentSchema,Type.Null()]),
@@ -313,10 +313,20 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   const owner=scope(req);
   const {audioTranscript,linkPlatform,outlineTemplateTitle,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId,'raw');
   const view=await contentAssetView(req,asset);
+  const showOutline = view.assetKind !== 'image';
   const titles = { ...contentAssetPartTitles, outline: outlineTemplateTitle ?? contentAssetPartTitles.outline };
-  const parts = Object.entries(titles).map(([part, title]) => ({ part, title }));
+  const parts = Object.entries(titles)
+   .filter(([part]) => showOutline || part !== 'outline')
+   .map(([part, title]) => ({ part, title }));
   const display = await contentAssetDetailView(storage,owner,view,audioTranscript,linkPlatform);
-  return success({...view,rawPartRevisionId:asset.parts.raw!.partRevisionId,parts,...display},req.id);
+  const { outlineSelection: selection, ...detail } = view;
+  return success({
+   ...detail,
+   ...(showOutline && { outlineSelection: selection }),
+   rawPartRevisionId: asset.parts.raw!.partRevisionId,
+   parts,
+   ...display,
+  },req.id);
  });
  app.patch('/api/v1/content-assets/:contentAssetId',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({title:Type.Optional(Text(240)),folderId:Type.Optional(Type.Union([Id,Type.Null()])),parts:Type.Optional(Type.Record(Type.String(),Type.String({maxLength:EDITABLE_MARKDOWN_MAX_CHARS}))),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64),anchor:Type.Optional(Type.String()),alt:Type.Optional(Type.String())},{additionalProperties:false})) )},Strict),querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssetView(req,await contentAssets.updateContentAsset(scope(req),p.contentAssetId,req.body as Record<string, unknown>,String(req.headers['if-match']??''),idempotencyKey(req,'required')!)),req.id);});
  app.delete('/api/v1/content-assets/:contentAssetId',{preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssets.deleteContentAsset(scope(req),p.contentAssetId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!),req.id);});
