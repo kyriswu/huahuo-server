@@ -8,6 +8,7 @@ import { defaultProviders, validProviders } from './providers.js';
 import { canonical, planIssue, platforms, type Plan, type Platform, type PlatformPlan, type Selection, type Settings } from './plan.js';
 
 interface ConfigRow {
+  routes: Record<string,unknown>;
   enabled: boolean;
   daily_minutes: number[];
   platforms: Record<Platform, {enabled: boolean; default_count: number; providers?: unknown}>;
@@ -29,7 +30,8 @@ async function snapshot(tx: pg.PoolClient): Promise<Settings> {
   const topics = (children.get(null) ?? []).flatMap(root => (children.get(root.id) ?? [])
     .map(({id, path, available}) => ({id, path, available})));
   const config = (await tx.query<ConfigRow>(
-    'SELECT enabled, daily_minutes, platforms FROM collection_config WHERE singleton')).rows[0];
+    `SELECT c.enabled, c.daily_minutes, c.platforms, r."values" AS routes
+       FROM collection_config c CROSS JOIN runtime_configuration r WHERE c.singleton AND r.singleton`)).rows[0];
   if (!config) throw new DomainError(503, 'COLLECTION_CONFIG_UNAVAILABLE');
   const selected = (await tx.query<Selection & {platform: Platform}>(
     'SELECT platform, tag_id AS "tagId", item_count AS count FROM collection_topics')).rows;
@@ -37,7 +39,9 @@ async function snapshot(tx: pg.PoolClient): Promise<Settings> {
     platforms: platforms.map(platform => {
       const policy = config.platforms[platform];
       // Only plans saved before provider selection lack a policy. Never silently replace a malformed one.
-      const providers = policy.providers === undefined ? defaultProviders(platform) : policy.providers;
+      const key = 'collectionProvider.' + platform;
+      const providers = Object.hasOwn(config.routes,key) ? config.routes[key]
+        : policy.providers === undefined ? defaultProviders(platform) : policy.providers;
       if (!validProviders(platform, providers)) throw new DomainError(503, 'COLLECTION_CONFIG_UNAVAILABLE');
       return {platform, enabled: policy.enabled, defaultCount: policy.default_count, providers,
         topics: selected.filter(t => t.platform === platform)};
@@ -75,6 +79,13 @@ export class CollectionConfig {
   save(scope: AdminScope, input: Plan, expected: string, trace: string) {
     return transaction(this.pool, async tx => {
       await assertSuperadmin(tx, scope);
+      // Serialize the old editor with the one-time move and the new editor.
+      // Re-read the storage boundary after acquiring the singleton locks.
+      await lockDictionary(tx);
+      await tx.query('SELECT singleton FROM collection_config WHERE singleton FOR UPDATE');
+      await tx.query('SELECT singleton FROM runtime_configuration WHERE singleton FOR UPDATE');
+      const moved = (await tx.query(`SELECT 1 FROM pg_constraint
+        WHERE conrelid='public.collection_config'::regclass AND conname='collection_config_schedule_only'`)).rowCount;
       const current = await snapshot(tx);
       if (current.revision !== expected) throw new DomainError(409, 'COLLECTION_STALE');
       const issue = planIssue(input, current);
@@ -83,8 +94,17 @@ export class CollectionConfig {
       if (JSON.stringify(next) === JSON.stringify(current.plan)) return current;
       const minutes = next.times.map(time => Number(time.slice(0,2)) * 60 + Number(time.slice(3)));
       const policies = Object.fromEntries(next.platforms.map(p => [p.platform, {
-        enabled: p.enabled, default_count: p.defaultCount, providers: p.providers,
+        enabled: p.enabled, default_count: p.defaultCount, ...(!moved && {providers:p.providers}),
       }]));
+      if (moved) {
+        const changes = next.platforms.filter((p,index) =>
+          JSON.stringify(p.providers) !== JSON.stringify(current.plan.platforms[index]!.providers));
+        if (changes.length) {
+          const routes = Object.fromEntries(changes.map(p => ['collectionProvider.'+p.platform,p.providers]));
+          await tx.query(`UPDATE runtime_configuration SET "values"="values" || $1::jsonb,
+            revision=revision+1,updated_by=$2,updated_at=now() WHERE singleton`,[JSON.stringify(routes),scope.adminId]);
+        }
+      }
       await tx.query(`UPDATE collection_config
         SET enabled=$1, daily_minutes=$2, platforms=$3, updated_by=$4, updated_at=now() WHERE singleton`,
       [next.enabled, minutes, JSON.stringify(policies), scope.adminId]);

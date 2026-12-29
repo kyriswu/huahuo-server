@@ -282,6 +282,32 @@ describe('external world configuration', () => {
     expect((await change(parent,(await tagState()).revision,{})).statusCode).toBe(200);
   });
 
+  it('keeps the active editor working after collection routes move to runtime settings', async () => {
+    const old = (await root.query('SELECT platforms FROM collection_config WHERE singleton')).rows[0].platforms;
+    const runtime = (await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values;
+    const key = 'collectionProvider.xiaohongshu';
+    const route = {search:'tikhub',detail:'justone',fallback:null,media:null};
+    try {
+      await root.query(`UPDATE collection_config SET platforms=platforms #- '{xiaohongshu,providers}'
+        #- '{douyin,providers}' #- '{bilibili,providers}' WHERE singleton;
+        ALTER TABLE collection_config ADD CONSTRAINT collection_config_schedule_only
+        CHECK (NOT jsonb_path_exists(platforms, '$.*.providers'))`);
+      await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1 WHERE singleton',
+        [JSON.stringify({...runtime,[key]:route,'externalLinkProvider.douyin':'tikhub'})]);
+      const {plan,revision} = await settings();
+      expect(plan.platforms[0]!.providers).toEqual(route);
+      plan.platforms[0]!.providers.search='justone';
+      expect((await save(revision,plan)).statusCode).toBe(200);
+      expect((await settings()).plan).toEqual(plan);
+      expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values)
+        .toMatchObject({[key]:plan.platforms[0]!.providers,'externalLinkProvider.douyin':'tikhub'});
+    } finally {
+      await root.query('ALTER TABLE collection_config DROP CONSTRAINT IF EXISTS collection_config_schedule_only');
+      await root.query('UPDATE collection_config SET platforms=$1 WHERE singleton',[JSON.stringify(old)]);
+      await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1 WHERE singleton',[JSON.stringify(runtime)]);
+    }
+  });
+
   it('persists providers per platform, audits changes and rejects stale or incomplete policies', async () => {
     const initial = await settings();
     const plan = structuredClone(initial.plan);

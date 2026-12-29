@@ -61,8 +61,8 @@ export async function claim(pool: pg.Pool, id: number, stage?: ItemStage) {
       AND (next_action<>'waiting_asr' OR (${asrSettled}))
       AND (next_action NOT IN ('fetch','waiting_asr') OR EXISTS (SELECT 1 FROM world_sources s
         WHERE s.enabled AND (s.source_key=i.source_key OR s.source_key=ANY(i.source_keys))))
-    RETURNING *, (SELECT c.platforms->i.platform->'providers'
-                    FROM collection_config c WHERE c.singleton) AS providers`,[id,randomUUID(),stage,videoPlatforms]);
+    RETURNING *, COALESCE((SELECT "values"->('collectionProvider.' || i.platform) FROM runtime_configuration WHERE singleton),
+                    (SELECT c.platforms->i.platform->'providers' FROM collection_config c WHERE c.singleton)) AS providers`,[id,randomUUID(),stage,videoPlatforms]);
   const row = result.rows[0];
   return row && new Lease(pool, row);
 }

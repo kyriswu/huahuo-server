@@ -1,3 +1,5 @@
+import { platforms } from '../collection-config/plan.js';
+import { validProviders } from '../collection-config/providers.js';
 import type {AppConfig} from '../../config/config.js';
 import {DomainError} from '../identity/store.js';
 import { defaultTaskConcurrency, queues, DEFAULT_ASSET_GRAPH_CONCURRENCY, MAX_ASSET_GRAPH_CONCURRENCY,
@@ -83,6 +85,14 @@ export function validateValues(values:Values,base:AppConfig):Values{
  for(const[key,value]of Object.entries(values)){
   // Existing snapshots may retain this key. Admin writes are limited to registered fields.
   if(key==='features.tagProvider')continue;
+  // During the provider cutover preserve only the exact routes understood by
+  // the next release. The legacy settings API still cannot author these keys.
+  const platform=platforms.find(id=>key==='collectionProvider.'+id);
+  if(platform || key==='externalLinkProvider.xiaohongshu' || key==='externalLinkProvider.douyin'){
+   if(platform ? !validProviders(platform,value) : value!=='justone' && value!=='tikhub')throw new DomainError(400,'CONFIGURATION_INVALID');
+   all[key]=structuredClone(value);
+   continue;
+  }
   const d=settings.find(d=>d.key===key);if(!d)throw new DomainError(400,'CONFIGURATION_KEY_UNKNOWN');
   if(d.type==='number'&&!(d.default===null&&value===null)&&(!Number.isSafeInteger(value)||Number(value)<d.min!||Number(value)>d.max!)
    ||d.type==='boolean'&&typeof value!=='boolean'||d.type==='select'&&!d.options!.includes(value as string)
