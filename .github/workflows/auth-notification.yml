@@ -6,6 +6,7 @@ on:
       - 检查并测试服务端代码
       - 验证部署后的 API
       - 发布到测试环境
+      - 生成主分支发布摘要
     types: [in_progress, completed]
 
 permissions:
@@ -19,6 +20,7 @@ jobs:
     name: ${{ github.event.action == 'in_progress' && '同步本次运行进度' || '发送本次运行结果' }}
     if: >-
       github.repository == 'kyriswu/huahuo-server' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.workflow_id != 419300434 &&
       (github.event.action == 'completed' ||
        (vars.FEISHU_LIVE_PROGRESS == 'true' &&
         (github.event.workflow_run.workflow_id == 418996786 || github.event.workflow_run.workflow_id == 419017189)))
@@ -33,3 +35,19 @@ jobs:
         with:
           github-token: ${{ github.token }}
           live-progress: ${{ vars.FEISHU_LIVE_PROGRESS }}
+
+  notify-production:
+    name: 发送正式部署结果
+    if: >-
+      github.repository == 'kyriswu/huahuo-server' && github.ref == 'refs/heads/main' &&
+      github.event.action == 'completed' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.workflow_id == 419300434
+    environment:
+      name: test
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: kyriswu/huahuo-monitor/.github/actions/notify-auth@5ff9fe5dd0b6abe9d0835f79ca830449814a29eb
+        with:
+          github-token: ${{ github.token }}
