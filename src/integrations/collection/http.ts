@@ -41,7 +41,7 @@ interface Transport {
 }
 
 function createRequest({origin,authorize,unwrap,vendor}:Transport, fetchImpl:typeof fetch, record?:RecordCall) {
-  const client = new ServiceHttpClient({fetchImpl,dependency:vendor});
+  const client = new ServiceHttpClient({ publicEndpoint: true, fetchImpl,dependency:vendor});
   return async (path:string, params:Record<string,string|number>, {signal,beforeRequest}:CollectionContext,
     method:'GET'|'POST'='GET'):Promise<unknown> => {
     const url = new URL(path,origin);

@@ -14,6 +14,7 @@ import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './process
 import { ackCpuCompute } from '../integrations/funasr-compute/config.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
 import { loadVoiceprintConfig, type VoiceprintConfig } from './voiceprint.js';
+import { validateEgress } from './egress.js';
 import { loadJevConfig, type JevConfig } from './jev.js';
 import { loadSpeechConfig, type SpeechConfig } from './speech.js';
 import type { Source, ProviderId } from '../integrations/data-providers/catalog.js';
@@ -128,6 +129,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     return value;
   };
   if (env.SERVICE_ROLE && env.SERVICE_ROLE !== role) fail('SERVICE_ROLE');
+  validateEgress(role, env);
   const appEnv = env.APP_ENV ?? 'development';
   if (!['development', 'test', 'production'].includes(appEnv)) fail('APP_ENV');
   const databaseUrl = url('DATABASE_URL', ['postgres:', 'postgresql:']);

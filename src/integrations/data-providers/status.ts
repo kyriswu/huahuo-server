@@ -79,7 +79,7 @@ export class ProviderStatus {
 
   async checkOfficial(fetchImpl: typeof fetch = fetch) {
     if (!this.cache) return;
-    const http = new ServiceHttpClient({fetchImpl});
+    const http = new ServiceHttpClient({ publicEndpoint: true, fetchImpl});
     const check = async (url: URL, key: string, parse: (body: Record<string,unknown>) => string) => {
       const level = await http.request(url,{}, {timeoutMs:5000},async response => {
         if (!response.ok) return 'ERROR';

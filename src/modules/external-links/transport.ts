@@ -2,12 +2,9 @@ import { lookup } from 'node:dns';
 import type { LookupFunction } from 'node:net';
 import ipaddr from 'ipaddr.js';
 import { Agent, ProxyAgent } from 'undici';
+import { loadEgress } from '../../config/egress.js';
 import { probeLink } from './probe.js';
 import type { LinkProbe } from './types.js';
-
-// The cluster's CONNECT gateway enforces its own public IPv4 ACL on the
-// address it actually dials. Never use a caller-supplied proxy or global agent.
-export const clusterProxy = 'http://egress-proxy.net-ops:3128';
 
 const publicLookup: LookupFunction = (host, options, done) => {
   lookup(host, {all:true}, (error, addresses) => {
@@ -37,17 +34,17 @@ function checkDestination(host: string, signal: AbortSignal) {
 }
 
 export function createLinkProbe(env: NodeJS.ProcessEnv = process.env, send: typeof fetch = fetch) {
-  const inCluster = Boolean(env.KUBERNETES_SERVICE_HOST?.trim());
-  const dispatcher = inCluster
-    ? new ProxyAgent({uri:clusterProxy, connections:8})
+  const { proxy } = loadEgress(env);
+  const dispatcher = proxy
+    ? new ProxyAgent({uri:proxy, connections:8})
     : new Agent({connect:{lookup:publicLookup}, connections:8});
   const request: typeof fetch = async (input, init) => {
     if (!(input instanceof URL) || !init?.signal) throw new Error('LINK_REQUEST_INVALID');
-    if (inCluster) await checkDestination(input.hostname, init.signal);
+    if (proxy) await checkDestination(input.hostname, init.signal);
     init.signal.throwIfAborted();
     const options = {...init, dispatcher};
     return send(input, options);
   };
   const probe: LinkProbe = (target, url, signal) => probeLink(target, url, signal, request);
-  return {probe, transport:inCluster ? 'proxy' : 'direct', close:() => dispatcher.close()};
+  return {probe, transport:proxy ? 'proxy' : 'direct', close:() => dispatcher.close()};
 }
