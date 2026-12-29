@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261229-h5-review-agreements",
-  "baseRevision": "e2f3a791769a314e3bda216432a33651d2db0ceb",
+  "id": "20261229-client-log-phone",
+  "baseRevision": "2f0b7f39a2e6ec5f439278b9fbbf96c03ed48250",
   "services": [
-    "h5"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "本次仅替换测试站两份协议的静态正文及目录。用户同意记录和协议版本沿用现值，无数据变更。"
+      "reason": "用户日志列表仅查询已验证的脱敏手机号，沿用用户列表的身份表和索引。现有日志按查询时的绑定关系显示，无需迁移或回填。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 的 /terms 和 /privacy 展示审核版。沿用现有路由、客服申诉及声纹与 AI 服务商锚点，接口、任务、配置和登录同意记录兼容。",
-    "steps": "仅滚动 H5 并检查就绪状态。直接打开并刷新两页，核对审核版正文、目录、互链、投诉处理时限和联系方式。",
-    "recovery": "如页面、目录或跳转异常，按最近成功的 H5 回执恢复该角色的镜像，复验就绪状态与两页原文。"
+    "impact": "仅 Admin 的用户日志列表增加可空的 phoneMasked 字段和手机号列。旧页面忽略新增字段，读取权限、下载、App 登记接口和异步任务保持不变。",
+    "steps": "仅滚动 Admin，核对镜像和就绪状态。检查用户日志中手机号位于用户 ID 右侧，无已验证号码时显示未绑定，并复核分页和权限。",
+    "recovery": "若列表读取或页面展示异常，按上一成功回执恢复 Admin 镜像并复核就绪状态及用户日志列表，无需恢复数据。"
   },
   "smoke": "health"
 }

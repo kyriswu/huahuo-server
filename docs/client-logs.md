@@ -30,7 +30,9 @@ UPDATE public.admin_users SET can_read_client_logs = $2::boolean
  WHERE id = $1::uuid AND NOT disabled RETURNING id, can_read_client_logs;
 ```
 
-列表入口是 `GET /admin/api/v1/client-logs`。可传 `userId`、含首尾日期的 `from`、`to`；按上传时间和日志编号倒序，每页 30 个包。若 `data.hasMore` 为真，下一页传上一页最后一条的 `uploadedAt`、`logId` 作为 `before`、`beforeId`。日期列保留设备当地日期，上传时间列按北京时间展示。旧版临时回执缺少完成时刻时采用登记时刻。
+列表入口是 `GET /admin/api/v1/client-logs`。可传 `userId`、含首尾日期的 `from`、`to`，按上传时间和日志编号倒序，每页 30 个包。若 `data.hasMore` 为真，下一页传上一页最后一条的 `uploadedAt`、`logId` 作为 `before`、`beforeId`。日期列保留设备当地日期，上传时间列按北京时间展示。旧版临时回执缺少完成时刻时采用登记时刻。
+
+用户 ID 右侧的「手机号」列沿用用户列表的规则。查询时读取账号当前已验证的脱敏手机号（`phoneMasked`，例如 `138****1234`）。没有已验证号码时返回 `null`，页面显示「未绑定」。历史日志同样适用，无需重新上传。
 
 `GET /admin/api/v1/client-logs/{logId}/download` 在每次请求时核对后台会话和授权，按已登记的 OSS 对象版本流式下载。未登录返回 401，缺少权限返回 403。分享后台链接仍需通过相同检查。
 
