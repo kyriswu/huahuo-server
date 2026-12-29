@@ -1,3 +1,9 @@
+## 原文访问仅传 sourceUrl（2026-12-29）
+
+`GET /api/v1/links/open` 只接受一个必填的 `sourceUrl`。旧的业务 ID 组合与签名引用均返回 400。保留当前登录会话校验，取消文章与资产归属查询。302 读取 Location，200 HTML 提示无法访问。[App 接入](acceptance/external-links.md#接入方式)
+
+Apifox 花火AI 项目 8965877 主分支 8771298 已更新并回读原文入口 553051689。已恢复并逐项核对关注资讯 551996916 / 551996917、领域资讯 552010188 / 552010189、资产列表与详情 539018656 / 539018659、链接提取结果 542251357 的原响应、说明和示例。
+
 ## 资产自动命名（2026-12-29）
 
 首页音视频导入在转写发布后可异步更新默认标题。通用创建仍必传标题，原视频直传仍可省略标题，均要求 `sourceKind=home_upload`。Apifox 花火AI 项目 8965877 主分支 8771298 已更新并回读[创建](https://app.apifox.com/project/8965877/apis/api-539018651)、[列表](https://app.apifox.com/project/8965877/apis/api-539018656)、[详情](https://app.apifox.com/project/8965877/apis/api-539018659)和[录音卡归档](https://app.apifox.com/project/8965877/apis/api-542192140)的自动命名说明。仅修改说明，已标注待部署。`POST /api/v1/video-transcriptions` 未找到独立条目，已在列表和详情说明省略标题时的行为，未新增接口。
@@ -30,7 +36,7 @@
 
 ## 统一原文入口（2026-12-28）
 
-新增 `GET /api/v1/links/open`，用户携带登录态按资讯或资产 ID 打开原文。返回 302 或 200 HTML 提示页，鉴权与请求错误沿用原有错误响应。既有资讯、资产、链接导入接口和 `sourceUrl` 字段契约不变。未新增 Apifox 条目。[参数和客户端接入](acceptance/external-links.md#接入方式)
+当时新增的 `GET /api/v1/links/open` 使用资讯或资产 ID。2026-12-29 的重构已移除这些参数，新版仅接受 `sourceUrl`。[当前参数和客户端接入](acceptance/external-links.md#接入方式)
 
 ## DataXAPI 链接导入（2026-12-28）
 

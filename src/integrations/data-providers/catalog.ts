@@ -64,7 +64,7 @@ export const endpoints: ProviderEndpoint[] = [
   {provider:'tikhub',source:'bilibili',path:tikHubPaths.bilibiliPlay,label:'分 P 播放地址'},
 ];
 export type RecordCall = (path: string, outcome: 'success' | 'failed' | 'restricted', elapsedMs?:number) => void;
-export type RecordAccess = (source: Source, provider: ProviderId, outcome: 'success' | 'failed', elapsedMs?:number) => void;
+export type RecordAccess = (source: Source, provider: ProviderId, path: string, outcome: 'success' | 'failed', elapsedMs?:number) => void;
 
 // A physical endpoint may implement several business capabilities. Keep paths
 // static and allow admin writes to select only registered implementations.
@@ -103,6 +103,8 @@ export const operations:Operation[] = [
   // Sharing must be explicitly supported. A new search or detail adapter
   // cannot implicitly become a supplier for WebView links.
   ...(['justone','tikhub'] as const).flatMap((provider):Operation[]=>[
+    {module:'access',provider,source:'xiaohongshu',method:'GET',capability:'share',
+      path:provider==='justone'?'/api/'+justOnePaths.xiaohongshu:tikHubCollection.noteDetail,label:'按笔记 ID 查询标题'},
     {module:'access',provider,source:'xiaohongshu',method:'GET',capability:'share',
       path:provider==='justone'?justOneSearch.xiaohongshu:tikHubCollection.noteSearch,label:'按标题查找原文'},
     {module:'access',provider,source:'douyin',method:'GET',capability:'share',

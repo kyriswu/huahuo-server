@@ -83,7 +83,7 @@ async function inspect(target: LinkTarget, original: string, init: RequestInit, 
       const body = await readTextResponse(response, 8 * 1024 * 1024);
       // Some b23.tv codes first reveal the selected part at the last hop.
       // Pin it only on the first verified open, never on later redirects.
-      const partId = target.platform==='bilibili' && !target.itemId && !target.partId
+      const partId = target.platform==='bilibili' && !target.partId
         && new URL(original).hostname==='b23.tv' ? url.searchParams.get('p') : null;
       const itemId = identifyPage(partId ? {...target,partId} : target,url,body);
       if (!itemId || (target.itemId && target.itemId!==itemId)) return unavailable;
@@ -108,6 +108,7 @@ export async function probeLink(target: LinkTarget, url: string, signal: AbortSi
   } catch {
     // Outages, truncated pages, parser changes and timeouts are not expiration.
     signal.throwIfAborted();
+    if (init.signal.aborted) return {status:'unavailable',reason:'timeout'};
   }
   return unavailable;
 }

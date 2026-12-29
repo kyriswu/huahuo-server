@@ -1,14 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { digest } from '../../lib/crypto.js';
 import type { Dependencies } from '../../plugins/dependencies.js';
-import type { Scope } from '../identity/store.js';
 import { canLookup, localCandidate } from './candidate.js';
 import { isAllowedLink, probeLink } from './probe.js';
 import { linkKey, type LinkRepository, type SavedLink } from './repository.js';
-import type { LinkReference, LinkTarget, Lookup } from './types.js';
+import type { LinkTarget, Lookup } from './types.js';
 
 interface Services {
-  source(scope:Scope,ref:LinkReference):Promise<LinkTarget | undefined>;
   store: Pick<LinkRepository,'read'|'save'>;
   cache: Dependencies['cache'];
   prefix: string;
@@ -16,11 +14,8 @@ interface Services {
   lookup: Lookup;
 }
 
-function sameSource(a:LinkTarget,b?:LinkTarget) {
-  return b && linkKey(a)===linkKey(b) && a.sourceUrl===b.sourceUrl && a.itemId===b.itemId;
-}
-
-type Verify = () => Promise<boolean>;
+type Report = (stage:string,outcome:string,platform?:LinkTarget['platform'],durationMs?:number)=>void;
+type Verify = (paid?:boolean) => Promise<boolean>;
 function savedTarget(target:LinkTarget,link:SavedLink):LinkTarget {
   return {...target,itemId:link.itemId,...(link.partId && {partId:link.partId})};
 }
@@ -32,31 +27,35 @@ interface Pending {
 }
 
 // Never share the first caller's authorization. Coalesce the network work
-// only, then recheck each caller's own reference before issuing a redirect.
+// only, then recheck each caller's session before issuing a redirect.
 export class ExternalLinks {
   private readonly pending = new Map<string, Pending>();
   constructor(private readonly deps:Services) {}
 
-  async open(scope:Scope,ref:LinkReference,signal:AbortSignal):Promise<string | undefined> {
-    const {source}=this.deps;
-    const target=await source(scope,ref);
-    if (!target || signal.aborted || !isAllowedLink(target.platform,target.sourceUrl)) return;
+  async open(target:LinkTarget,signal:AbortSignal,checkSession:Verify,report:Report=()=>{}):Promise<string|undefined> {
+    if (signal.aborted || !isAllowedLink(target.platform,target.sourceUrl)) {
+      report('source','unavailable');
+      return;
+    }
     const key=linkKey(target);
+    report('source','accepted',target.platform);
     let current=this.pending.get(key);
+    if (current) report('acquire','in_flight',target.platform);
     if (!current) {
       const controller=new AbortController(),clients=new Set<Verify>();
-      const authorized=async()=>{
-        for (const verify of clients) if (await verify()) return true;
+      const authorized:Verify=async paid=>{
+        for (const verify of clients) if (await verify(paid)) return true;
         return false;
       };
-      const result=this.resolve(target,authorized,AbortSignal.any([controller.signal,AbortSignal.timeout(20_000)]))
+      const result=this.resolve(target,authorized,AbortSignal.any([controller.signal,AbortSignal.timeout(20_000)]),report)
         .finally(()=>{ if (this.pending.get(key)?.clients===clients) this.pending.delete(key); });
       current={controller,clients,result};
       this.pending.set(key,current);
     }
     let failure:unknown;
-    const verify=async()=>{
-      try { return !signal.aborted && !!sameSource(target,await source(scope,ref)) && !signal.aborted; }
+    const verify:Verify=async paid=>{
+      if (signal.aborted) return false;
+      try { return await checkSession(paid) && !signal.aborted; }
       catch (error) { failure=error; return false; }
     };
     current.clients.add(verify);
@@ -66,8 +65,8 @@ export class ExternalLinks {
     try {
       const url=await Promise.race([current.result,cancelled]);
       if (failure) throw failure;
-      if (!url || signal.aborted || !sameSource(target,await source(scope,ref))) return;
-      if (!signal.aborted) return url;
+      if (!url || signal.aborted) return;
+      if (await checkSession() && !signal.aborted) return url;
     } finally {
       signal.removeEventListener('abort',cancel);
       current.clients.delete(verify);
@@ -78,46 +77,87 @@ export class ExternalLinks {
     }
   }
 
-  private async resolve(target:LinkTarget,authorized:()=>Promise<boolean>,signal:AbortSignal) {
-    const {store,probe,cache,prefix}=this.deps;
+  private verificationKey(target:LinkTarget,url:string,itemId:string,partId?:string) {
+    return this.deps.prefix+':links:verified:'+digest(JSON.stringify([linkKey(target),url,itemId,partId??'']));
+  }
+
+  private async remember(key:string) {
+    // This only caches a successful page probe. Never cache authorization.
+    await this.deps.cache?.set(key,'verified','EX',300).catch(()=>undefined);
+  }
+
+  private async resolve(target:LinkTarget,authorized:Verify,signal:AbortSignal,report:Report) {
+    const {store,cache,prefix}=this.deps;
     const previous=await store.read(target);
     const known=previous ? savedTarget(target,previous) : target;
+    const log=(stage:string,outcome:string,start?:number)=>
+      report(stage,outcome,target.platform,start===undefined?undefined:Math.round(performance.now()-start));
+    const probe=async(url:string)=>{
+      const start=performance.now();
+      const verdict=await this.deps.probe(known,url,signal);
+      log('probe',verdict.status==='unavailable' ? verdict.reason??'unverified' : verdict.status,start);
+      return verdict;
+    };
     if (previous) {
-      const verdict=await probe(known,previous.url,signal);
-      if (verdict.status==='available') return verdict.itemId===previous.itemId ? previous.url : undefined;
+      if (!isAllowedLink(target.platform,previous.url)) return;
+      const cached=this.verificationKey(target,previous.url,previous.itemId,previous.partId);
+      if (await cache?.get(cached).catch(()=>null)==='verified') {
+        log('verification_cache','hit');
+        return previous.url;
+      }
+      const verdict=await probe(previous.url);
+      if (verdict.status==='available') {
+        if (verdict.itemId!==previous.itemId) return;
+        await this.remember(cached);
+        return previous.url;
+      }
       if (verdict.status!=='expired') return;
     }
     // A missing record means first acquisition. No other probe failure can enter here.
-    if (!cache) return;
+    if (!cache) { log('cache','unavailable'); return; }
     signal.throwIfAborted();
     // The lock and failure cooldown belong to a particular saved address. A
     // successful write naturally starts a new version with a different lock.
     const key=prefix+':links:'+linkKey(target)+':'+(previous ? digest(previous.ciphertext) : 'first');
     const owner=await cache.set(key,'busy','PX',30_000,'NX');
     if (!owner) {
+      log('acquire','coalesced_or_cooldown');
       while (await cache.get(key)==='busy') await delay(150,undefined,{signal});
       return this.winner(target,previous,signal);
     }
+    let cooldown=15_000;
     try {
       if ((await store.read(target))?.ciphertext!==previous?.ciphertext) return this.winner(target,previous,signal);
-      let url=localCandidate(known);
-      // An imported share is an initial candidate only. Once it has been
-      // replaced, never cycle back to it on a later refresh.
-      if (!url || url===previous?.url || (previous && url===known.sourceUrl)) {
-        if (!canLookup(known) || !await authorized()) return;
+      const lookup=async()=>{
+        if (!canLookup(known)) { log('lookup','unsupported_or_missing_identity'); return; }
+        if (!await authorized(true)) {
+          // A user-specific limit must not put this URL on cooldown for other users.
+          cooldown=1;
+          log('lookup','session_or_limit');
+          return;
+        }
         signal.throwIfAborted();
-        url=await this.deps.lookup(known,signal);
-      }
+        const start=performance.now();
+        const candidate=await this.deps.lookup({platform:known.platform,itemId:known.itemId},signal);
+        log('lookup',candidate?'candidate':'empty',start);
+        return candidate;
+      };
+      let url=localCandidate(known);
+      if (!url || url===previous?.url || (previous && url===known.sourceUrl)) url=await lookup();
       if (!url || url===previous?.url || !isAllowedLink(target.platform,url)) return;
-      const result=await probe(known,url,signal);
+      const result=await probe(url);
       if (result.status!=='available' || !result.itemId || (known.itemId && known.itemId!==result.itemId)) return;
-      if (!await authorized()) return;
+      if (!await authorized()) { log('authorize','revoked'); return; }
       signal.throwIfAborted();
-      if (await store.save(target,result.itemId,url,previous,result.partId)) return url;
+      if (await store.save(target,result.itemId,url,previous,result.partId)) {
+        await this.remember(this.verificationKey(target,url,result.itemId,known.partId??result.partId));
+        log('save',previous?'refreshed':'first');
+        return url;
+      }
       return this.winner(target,previous,signal);
     } finally {
       // Never retry a failed paid operation immediately, even across API replicas.
-      await cache.set(key,'finished','PX',15_000).catch(()=>undefined);
+      await cache.set(key,'finished','PX',cooldown).catch(()=>undefined);
     }
   }
 

@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | 内容采集 | `collectionProvider.` | 抖音、小红书、B 站分别配置搜索、详情、备用详情。B 站可配独立取流。领取时读取策略，搜索方变更后旧游标停止续用，保留请求预算 |
 | 链接解析 | `linkProvider.` | 五个来源分别选择导入供应商。解析任务使用执行快照，已提交的视频号转写继续由原供应商完成 |
-| 链接管理 | `externalLinkProvider.` | 小红书和抖音可选 JustOneAPI 或 TikHub。仅在需要获取新地址时使用，仍可用的地址继续复用。B 站本地生成，公众号沿用原链接，视频号暂不支持核验 |
+| 链接管理 | `externalLinkProvider.` | 小红书和抖音可选 JustOneAPI 或 TikHub。仅在需要获取新地址时使用，仍可用的地址继续复用。小红书按笔记 ID 查询标题、按标题查找原文分别计数，两个请求使用同一供应商。B 站本地生成，公众号沿用原链接，视频号暂不支持核验 |
 
 [后台接口](../../src/modules/data-providers/admin-routes.ts)保留 `GET /admin/api/v1/link-providers`，返回三组选择、凭据状态和接口统计。写入路径见[三类配置](external-links.md#供应商独立配置)。[采集计划](../../admin-ui/src/data-providers/plan.tsx)位于 `/admin#link-providers/plan`，沿用 `GET/PUT /admin/api/v1/collection-config`。计划与供应商分开保存，切换页内标签会保留未保存的计划，离开统一页面时提示确认。调度器沿用原有计划和主题记录。详见[主题选择规则](system-tags.md#采集计划)。
 

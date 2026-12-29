@@ -1,3 +1,9 @@
+## 原文访问仅传 sourceUrl（2026-12-29）
+
+发布前核对远端 Flutter `main` 的 `lib/core/network/cd_api_client.dart`（文件版本 `8696db6a`）。它仍提交 `sourceType`、`sourceId` 和可选 `topicId`，切换后原文按钮会收到 400。测试环境已确认结束旧参数联调，先切后端，App 随后改为提交原始网址。本次不支持旧测试包的原文按钮。其他页面依赖的 7 个接口保持原样。此顺序仅适用于本次测试，不能用于判断生产兼容性。
+
+本机 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart:1145` 读取链接资产的 `content.sourceUrl`，缺失时取 `sourceRef`。资讯使用已有 `sourceUrl`。客户端团队只需将原始网址作为单一查询参数，关闭自动重定向，收到 302 后由 WebView 单独加载 Location。此次未修改 App。[接入说明](acceptance/external-links.md#接入方式)
+
 ## 资产自动命名（2026-12-29）
 
 只读核对 App `main@535fcb2`，工作树干净。以下路径相对 `lib/features/`，括号内为 SHA-256 前 16 位。

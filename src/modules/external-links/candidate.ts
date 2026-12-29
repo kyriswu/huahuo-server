@@ -1,15 +1,11 @@
 import { isPlatformShortHost } from '../../lib/link-extraction/index.js';
 import { isAllowedLink } from './probe.js';
-import type { LinkTarget } from './types.js';
+import type { LinkTarget, WorkIdentity } from './types.js';
 
-// The reader marks the original title captured during import. Never send an
-// editable asset title to a third-party search endpoint.
-export function canLookup(target: LinkTarget): boolean {
-  const {platform,itemId,scope,title} = target;
+export function canLookup({platform,itemId}: WorkIdentity): boolean {
   if (!itemId) return false;
   if (platform === 'douyin') return /^[1-9]\d{0,19}$/u.test(itemId);
-  return platform === 'xiaohongshu' && (scope === 'public' || target.trustedTitle === true)
-    && /^[a-f0-9]{24}$/iu.test(itemId) && !!title?.trim();
+  return platform === 'xiaohongshu' && /^[a-f0-9]{24}$/iu.test(itemId);
 }
 
 export function localCandidate({platform,sourceUrl,itemId,partId}: LinkTarget): string | undefined {
