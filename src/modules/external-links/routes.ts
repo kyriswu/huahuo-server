@@ -10,7 +10,7 @@ import { Strict } from '../identity/schemas.js';
 import { assertScope, DomainError } from '../identity/store.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
 import { linkLookup, reserveLookup } from './lookup.js';
-import { probeLink } from './probe.js';
+import { createLinkProbe } from './transport.js';
 import { LinkRepository } from './repository.js';
 import { ExternalLinks } from './service.js';
 import { parseSourceUrl } from './source.js';
@@ -24,9 +24,11 @@ export function registerExternalLinks(app:FastifyInstance,pool:pg.Pool,
   config:AppConfig,cache:Dependencies['cache']) {
   const worker=linkLookup(config,cache);
   app.addHook('onClose',worker.close);
+  const pages=createLinkProbe();
+  app.addHook('onClose',pages.close);
   const links=new ExternalLinks({
     store:new LinkRepository(pool,config.appTokenSecret!),
-    prefix:config.queuePrefix,cache,probe:probeLink,lookup:worker.lookup,
+    prefix:config.queuePrefix,cache,probe:pages.probe,lookup:worker.lookup,
   });
   app.get<{Querystring:{sourceUrl:string}}>('/api/v1/links/open',{
     exposeHeadRoute:false,
@@ -53,7 +55,8 @@ export function registerExternalLinks(app:FastifyInstance,pool:pg.Pool,
       const target=parseSourceUrl(req.query.sourceUrl);
       const started=performance.now();
       const report=(stage:string,outcome:string,platform?:string,durationMs?:number)=>{
-        req.log.info({event:'external_link.stage',stage,outcome,platform,durationMs},'Original link decision');
+        req.log.info({event:'external_link.stage',stage,outcome,platform,durationMs,
+          transport:stage==='probe' ? pages.transport : undefined},'Original link decision');
       };
       const url=target && await withRequestCancellation(reply,signal=>
         links.open(target,AbortSignal.any([signal,AbortSignal.timeout(20_000)]),checkSession,report));

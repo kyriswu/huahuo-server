@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
-import { lookup } from 'node:dns';
+import type { LookupAddress } from 'node:dns';
+import { ProxyAgent, getGlobalDispatcher } from 'undici';
 import { isAllowedLink, probeLink } from '../../src/modules/external-links/probe.js';
+import { createLinkProbe } from '../../src/modules/external-links/transport.js';
 import type { LinkTarget } from '../../src/modules/external-links/types.js';
 
-vi.mock('node:dns',async importOriginal => ({
-  ...await importOriginal<typeof import('node:dns')>(),
-  lookup: vi.fn((_host, _options, callback) => callback(null, [
+const lookup = vi.hoisted(() => vi.fn<(
+  host:string, options:unknown, done:(error:Error|null, answers:LookupAddress[])=>void
+) => void>((_host, _options, callback) => callback(null, [
     {address:'::ffff:127.0.0.1',family:6}, {address:'10.4.5.6',family:4},
-  ])),
+  ])));
+vi.mock('node:dns',async importOriginal => ({
+  ...await importOriginal<typeof import('node:dns')>(), lookup,
 }));
+const allowOnce = () => lookup.mockImplementationOnce((_host,_opts,done) =>
+  done(null,[{address:'93.184.216.34',family:4}]));
+const cluster = {KUBERNETES_SERVICE_HOST:'10.0.0.1'};
 
 const noteId = '6b320b97000000000f03096c';
 const xhs: LinkTarget = {platform:'xiaohongshu',itemId:noteId,sourceUrl:'https://xhslink.com/o/abc',scope:'public'};
@@ -40,8 +47,57 @@ describe('external link transport and expiration evidence',()=>{
   });
 
   it('blocks private and mapped loopback DNS addresses at connection time',async()=>{
-    expect(await probeLink(xhs,xhs.sourceUrl,signal())).toEqual({status:'unavailable'});
-    expect(lookup).toHaveBeenCalledWith('xhslink.com',{all:true},expect.any(Function));
+    const pages=createLinkProbe({});
+    try {
+      expect(pages.transport).toBe('direct');
+      expect(await pages.probe(xhs,xhs.sourceUrl,signal())).toEqual({status:'unavailable'});
+      expect(lookup).toHaveBeenCalledWith('xhslink.com',{all:true},expect.any(Function));
+    } finally { await pages.close(); }
+  });
+
+  it('uses the same scoped CONNECT agent for the short link and its destination',async()=>{
+    const global=getGlobalDispatcher();
+    const url='https://www.xiaohongshu.com/discovery/item/'+noteId;
+    const send=vi.fn<typeof fetch>().mockResolvedValueOnce(redirect(url))
+      .mockResolvedValueOnce(state({noteData:{data:{noteData:{noteId,desc:'original'}}}}));
+    const pages=createLinkProbe(cluster,send);
+    allowOnce(); allowOnce();
+    try {
+      expect(pages.transport).toBe('proxy');
+      expect(await pages.probe(xhs,xhs.sourceUrl,signal())).toEqual({status:'available',itemId:noteId});
+      expect(send).toHaveBeenCalledTimes(2);
+      const [first,second]=send.mock.calls.map(([,options])=>Reflect.get(options!,'dispatcher'));
+      expect(first).toBeInstanceOf(ProxyAgent);
+      expect(first).toBe(second);
+      expect(getGlobalDispatcher()).toBe(global);
+    } finally { await pages.close(); }
+  });
+
+  it('rejects private DNS on a redirected host and never retries a failed proxy directly',async()=>{
+    const send=vi.fn<typeof fetch>().mockResolvedValueOnce(redirect('https://www.xiaohongshu.com/explore/'+noteId))
+      .mockRejectedValueOnce(new Error('proxy unavailable'));
+    const pages=createLinkProbe(cluster,send);
+    try {
+      allowOnce();
+      expect(await pages.probe(xhs,xhs.sourceUrl,signal())).toEqual({status:'unavailable'});
+      expect(lookup).toHaveBeenLastCalledWith('www.xiaohongshu.com',{all:true},expect.any(Function));
+      expect(send).toHaveBeenCalledTimes(1);
+      allowOnce();
+      expect(await pages.probe(xhs,xhs.sourceUrl,signal())).toEqual({status:'unavailable'});
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally { await pages.close(); }
+  });
+
+  it('cancels an outstanding destination check within the page deadline',async()=>{
+    const send=vi.fn<typeof fetch>(), pages=createLinkProbe(cluster,send);
+    const controller=new AbortController();
+    lookup.mockImplementationOnce(()=>{});
+    try {
+      const result=pages.probe(xhs,xhs.sourceUrl,controller.signal);
+      controller.abort();
+      await expect(result).rejects.toThrow();
+      expect(send).not.toHaveBeenCalled();
+    } finally { await pages.close(); }
   });
 
   it('requires a known work and two matching first-hop responses',async()=>{
