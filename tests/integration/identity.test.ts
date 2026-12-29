@@ -23,7 +23,7 @@ import { BearerCache } from '../../src/modules/identity/bearer-cache.js';
 import { fixtureAccessToken, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 import { SendSmsResponse, SendSmsResponseBody } from '@alicloud/dysmsapi20170525';
 import { AliyunSmsService, type AliyunSmsSdk } from '../../src/integrations/aliyun-sms.js';
-import { AuthMessages } from '../../src/integrations/auth-messages.js';
+import { AuthMessageError, AuthMessages } from '../../src/integrations/auth-messages.js';
 import { AliyunSmsProvider, AuthSmsProvider } from '../../src/integrations/sms.js';
 import { loadAliyunOtpConfig } from '../../src/config/sms.js';
 import { smsEnv, recordingSms } from '../sms-fixture.js';
@@ -313,19 +313,17 @@ describe('P02 real PG identity and scope',()=>{
   expectOrdinaryDenial(await admit(sameDevice));
   expect((await admit(web)).statusCode).toBe(204);
  });
- it('accepts both concurrent logins and leaves exactly one App session usable',async()=>{
+ it('only the newest SMS ticket can replace the App session when two devices log in concurrently',async()=>{
   const phone=nextPhone();
   const original=await login(await deviceLoginBody(phone,'original'));
   const b=await deviceLoginBody(phone,'B'), c=await deviceLoginBody(phone,'C');
-  const sessions=await Promise.all([login(b),login(c)]);
-  const admissions=await Promise.all(sessions.map(admit));
-  expect(admissions.map(response=>response.statusCode).sort()).toEqual([204,401]);
-  for(const [index, admission] of admissions.entries()){
-   const response=await refresh(sessions[index]!);
-   if(admission.statusCode===401){expectReplaced(admission);expectReplaced(response);}
-   else expect(response.statusCode).toBe(200);
-  }
+  const [superseded,current]=await Promise.all([send(api,'/api/v1/auth/login',b),login(c)]);
+  expect(superseded.statusCode).toBe(401);
+  expect(superseded.json().error.code).toBe('SMS_CODE_EXPIRED');
+  expect((await admit(current)).statusCode).toBe(204);
+  expect((await refresh(current)).statusCode).toBe(200);
   expectReplaced(await admit(original));
+  expectReplaced(await refresh(original));
   expect((await root.query("SELECT count(*)::integer AS active FROM user_sessions WHERE user_id=$1 AND client_type='app' AND revoked_at IS NULL",[original.user.userId])).rows[0].active).toBe(1);
  });
  it('replaces renewable legacy App sessions, including a known expired access JWT, while keeping ordinary failures distinct',async()=>{
@@ -429,6 +427,62 @@ describe('P02 real PG identity and scope',()=>{
   const again=await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'},h);expect(again.statusCode).toBe(200);
   expect((await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'})).statusCode).toBe(429);
  });
+ it('reports the remaining cooldown without charging phone or IP quota, including concurrent retries',async()=>{
+  const phone=nextPhone(),ip=remote(),headers={'x-idempotency-key':randomUUID()};
+  const request=(h:Record<string,string>={})=>send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'},h,'POST',ip);
+  const first=await request(headers);
+  expect(first.statusCode).toBe(200);
+  const {smsRequestId}=first.json().data;
+  const count=transport.messages.size;
+  await root.query("UPDATE otp_requests SET created_at=now()-interval '40.2 seconds' WHERE id=$1",[smsRequestId]);
+  const [one,two,replay]=await Promise.all([request(),request({'x-idempotency-key':randomUUID()}),request(headers)]);
+  for(const denied of [one,two]){
+   expect(denied.statusCode).toBe(429);
+   expect(denied.json().error.code).toBe('SMS_RATE_LIMITED');
+   expect(Number(denied.headers['retry-after'])).toBeGreaterThanOrEqual(19);
+   expect(Number(denied.headers['retry-after'])).toBeLessThanOrEqual(20);
+  }
+  expect(replay.statusCode).toBe(200);
+  expect(replay.json().data.smsRequestId).toBe(smsRequestId);
+  expect([19,20]).toContain(replay.json().data.cooldownSeconds);
+  const keys=['sms-day:'+mac(secret,'+86'+phone),'sms-ip:'+mac(secret,ip)];
+  const hits=async()=> (await root.query('SELECT hits FROM auth_rate_limits WHERE key=ANY($1::text[])',[keys])).rows.map(r=>r.hits);
+  expect(await hits()).toEqual([1,1]);
+  await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[smsRequestId]);
+  expect((await request(headers)).json().data).toMatchObject({smsRequestId,cooldownSeconds:0});
+  expect(transport.messages.size).toBe(count);
+  const retries=await Promise.all([request(),request()]);
+  expect(retries.map(r=>r.statusCode).sort()).toEqual([200,429]);
+  expect(await hits()).toEqual([2,2]);
+  expect(transport.messages.size).toBe(count+1);
+  const expiredReplay=await request(headers);
+  expect(expiredReplay.statusCode).toBe(409);
+  expect(expiredReplay.json().error.code).toBe('IDEMPOTENCY_KEY_EXPIRED');
+ });
+ it.each(['rejected','unknown'] as const)('keeps the last sent ticket usable after a %s resend',async outcome=>{
+  const prior=await ticket(),ip=remote();
+  const failure=new IdentityService(poolFor(apiConfig),apiConfig,{sms:{send:async()=>{throw new AuthMessageError(outcome);}}});
+  try{
+   await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[prior.smsRequestId]);
+   await expect(failure.sendCode({phone:prior.phone,purpose:'sign_in'},ip)).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
+   expect((await send(api,'/api/v1/auth/login',loginBody(prior))).statusCode).toBe(200);
+  }finally{await failure.pool.end();}
+ });
+ it('cannot reactivate a superseded pending request when the older send completes last',async()=>{
+  const phone=nextPhone(),ip=remote();
+  let older!:ReturnType<typeof loginBody>,newer!:ReturnType<typeof loginBody>;
+  const slow=new IdentityService(poolFor(apiConfig),apiConfig,{sms:{async send(message){
+   older=loginBody({phone,smsRequestId:message.requestId,code:message.code});
+   // Let a second request complete while this provider call is still outstanding.
+   newer=await deviceLoginBody(phone,'other-device');
+  }}});
+  try{
+   await expect(slow.sendCode({phone,purpose:'sign_in'},ip)).rejects.toMatchObject({statusCode:409,code:'SMS_CODE_EXPIRED'});
+   const expired=await send(api,'/api/v1/auth/login',older);
+   expect(expired.json().error.code).toBe('SMS_CODE_EXPIRED');
+   expect((await send(api,'/api/v1/auth/login',newer)).statusCode).toBe(200);
+  }finally{await slow.pool.end();}
+ });
  it('provider failures do not create usable OTP and missing configuration never claims success',async()=>{
   const bad=new IdentityService(poolFor(apiConfig),apiConfig,{sms:{send:async()=>{throw new Error('private-provider-key');}}});
   try{await expect(bad.sendCode({phone:'13999990001',purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
@@ -519,7 +573,14 @@ describe('P02 real PG identity and scope',()=>{
    const secondLogin=loginBody({phone:secondPhone,smsRequestId:second.json().data.smsRequestId,code});
    expect((await send(testApi,loginPath,{...secondLogin,phone})).statusCode).toBe(401);
    expect((await send(testApi,loginPath,{...secondLogin,smsCode:'001235'})).statusCode).toBe(401);
-   const accepted=await send(testApi,loginPath,secondLogin);
+   await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[secondLogin.smsRequestId]);
+   const resent=await send(testApi,sendPath,{...payload,phone:secondPhone.slice(3)});
+   expect(resent.statusCode).toBe(200);
+   expect(resent.json().data.smsRequestId).not.toBe(secondLogin.smsRequestId);
+   const superseded=await send(testApi,loginPath,secondLogin);
+   expect(superseded.statusCode).toBe(401);
+   expect(superseded.json().error.code).toBe('SMS_CODE_EXPIRED');
+   const accepted=await send(testApi,loginPath,{...secondLogin,smsRequestId:resent.json().data.smsRequestId});
    expect(accepted.statusCode).toBe(200);
    expect(accepted.json().data.user.userId).not.toBe(signedIn.json().data.user.userId);
   }finally{await testApi.close();}

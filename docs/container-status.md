@@ -1,3 +1,7 @@
+## 登录验证码重发（2026-12-29）
+
+本次仅涉及 API 的验证码和错误响应逻辑。使用本机隔离 PostgreSQL、Redis 容器验证。测试发布清单只选择 API，复用已有配置和 0097 账本，无需修改 Compose、环境变量或数据库结构。
+
 ## DataXAPI 链接导入（2026-12-28）
 
 Compose 将可选的 `DATAXAPI_KEY` 仅传给 Worker。测试发布前已核对配置注入来源，并在测试 Worker 私密配置中新增和回读该键。发布时校验 Worker 配置与角色范围，依次滚动 Worker、Scheduler、API 和 Admin。无需数据库迁移。H5 和 Web 保持原状。[验收记录](acceptance/link-extraction.md#2026-12-28-dataxapi-五条真实链接完整导入)

@@ -1,3 +1,9 @@
+## 登录验证码重发（2026-12-29）
+
+`POST /api/v1/auth/sms-code` 保留 `smsRequestId`。成功和有效幂等重放的 `cooldownSeconds` 均表示当前剩余秒数。冷却期的 `429 SMS_RATE_LIMITED` 使用 `Retry-After` 返回剩余秒数，重复申请不扣额度。重发成功后，`POST /api/v1/auth/login` 对旧票据返回 `401 SMS_CODE_EXPIRED`。详见[重发和幂等规则](runbooks/sms.md#登录验证码)。
+
+已通过 Apifox New MCP 更新并回读花火 AI 主分支的原条目 `532920378`、`532920379`。请求参数、鉴权和路径保持不变，两者均返回 JSON。同步补齐登录响应已有的 `workspace` 和账号停用错误 `403 AUTH_ACCOUNT_DISABLED`。
+
 ## DataXAPI 链接导入（2026-12-28）
 
 沿用 `POST /api/v1/link-extractions` 和 `GET /api/v1/link-extractions/{taskId}`。视频号逐字稿继续以 `contentType=video` 返回，原文和纲要仍分别记录状态。未改变公开接口契约，未写入 Apifox。[验收记录](acceptance/link-extraction.md#dataxapi-后台接入和转写分流)

@@ -91,7 +91,7 @@ export async function buildBase({ config, dependencies, backgroundHealthy, backg
   app.setErrorHandler<FastifyError>((error, req, reply) => {
     if (error instanceof DomainError) {
       if (error.statusCode >= 500) req.log.error({ err: error, errorCode: error.code, method: req.method, route: req.routeOptions.url ?? 'unmatched', statusCode: error.statusCode }, 'Request failed');
-      if (error.statusCode === 429) reply.header('Retry-After', '60');
+      if (error.statusCode === 429) reply.header('Retry-After', String(error.retryAfterSeconds ?? 60));
       if (error.code === 'AUTH_SESSION_REPLACED' && error.statusCode === 401) {
         reply.header('WWW-Authenticate', 'Bearer error="invalid_token", reason="AUTH_SESSION_REPLACED"');
       }
