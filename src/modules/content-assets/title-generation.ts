@@ -30,16 +30,22 @@ export function titleSource(raw: string) {
   return bounded;
 }
 
-// Called only by successful image interpretation and recording transcription.
+// Called only by successful image interpretation and audio/video transcription.
 // Asset row lock serializes publication and duplicate callback delivery.
-export async function enqueueAssetTitle(tx: pg.PoolClient, scope: TaskScope, assetId: string) {
+export async function enqueueAssetTitle(tx: pg.PoolClient, scope: TaskScope, assetId: string, audioResourceId?: string) {
   const { rows: [source] } = await tx.query<{ title: string; revision: string; asset_revision: string; text: string }>(`
     SELECT a.title,a.content_asset_revision_id AS asset_revision,p.part_revision_id AS revision,p.content_markdown AS text
     FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
     JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
+    LEFT JOIN video_transcription_jobs v ON v.asset_id=a.content_asset_id AND v.audio_resource_id=$3
+    LEFT JOIN task_inputs i ON i.id=v.task_id AND i.user_id=a.user_id AND i.workspace_id IS NULL
     WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.processing_status='ready'
       AND ((a.asset_kind='image' AND a.title='图片笔记') OR
-        (a.asset_kind='audio' AND a.source_kind='home_upload' AND a.title ~ '^recording_[0-9]{13}_[A-Za-z0-9]+$') OR
+        (a.asset_kind='audio' AND a.source_kind='home_upload' AND
+          -- Direct video uploads carry the server's original default. Only mobile
+          -- audio uploads (including locally extracted tracks) use App placeholders.
+          CASE WHEN v.task_id IS NOT NULL THEN i.body::jsonb->>'defaultTitle'=a.title
+            ELSE a.title ~ '^(recording|audio|video|album_video)_[0-9]{13}_[A-Za-z0-9]+$' END) OR
         (a.asset_kind='audio' AND a.source_kind='recorder_card' AND EXISTS (
           SELECT 1 FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
           WHERE ref.content_asset_id=a.content_asset_id AND ref.usage='original'
@@ -47,7 +53,7 @@ export async function enqueueAssetTitle(tx: pg.PoolClient, scope: TaskScope, ass
             -- The App may append an extension only to the upload. Match recordingSourceId's
             -- exact base64url key, removing PostgreSQL base64 padding and line breaks.
             AND (r.file_name=a.title OR split_part(a.source_id,'.',2)=
-              translate(encode(convert_to(a.title,'UTF8'),'base64'),E'+/=\\n','-_')))))`, [assetId,scope.userId]);
+              translate(encode(convert_to(a.title,'UTF8'),'base64'),E'+/=\\n','-_')))))`, [assetId,scope.userId,audioResourceId]);
   if (!source) return;
   const text = titleSource(source.text);
   if (!text) return;

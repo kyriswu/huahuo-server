@@ -564,7 +564,7 @@ export class ContentAssetService {
    await tx.query(`UPDATE content_asset_parts SET part_revision_id=$2,revision=revision+1,content_markdown=$3,
     content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,rawRevision,text,sha(text)]);
    await this.indexContentAsset(tx, scope, id);
-   if (asset.source_kind==='recorder_card' || asset.source_kind==='home_upload') await enqueueAssetTitle(tx,scope,id);
+   if (asset.source_kind==='recorder_card' || asset.source_kind==='home_upload') await enqueueAssetTitle(tx,scope,id,input.resourceId);
    if (asset.initial_outline_pending) await enqueueInitialOutline(tx,scope,id,rawRevision,text);
   }
   await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
@@ -607,11 +607,13 @@ export class ContentAssetService {
     const {bucket,credits} = videoAdmission(this.config);
     await this.resourceClaims?.ensure(tx,scope,undefined,[sourceId],undefined,undefined,input.sourceKind);
     const source = await requireVideoResource(tx,scope.userId,sourceId,bucket);
+    const title = videoAssetTitle(input.title,source.file_name);
     const asset = await this.createAssetInTransaction(tx,scope,{
-     title:videoAssetTitle(input.title,source.file_name), folderId, assetKind:'audio', sourceKind:input.sourceKind, sourceId,
+     title, folderId, assetKind:'audio', sourceKind:input.sourceKind, sourceId,
      resourceRefs:[{resourceId:sourceId,usage:'source-video'}], parts:{raw:''},
     },undefined,'video');
-    const taskId = await enqueueVideoPreparation(tx,scope,asset.contentAssetId,asset.parts.raw!.partRevisionId,sourceId,source.object_version,credits);
+    const taskId = await enqueueVideoPreparation(tx,scope,asset.contentAssetId,asset.parts.raw!.partRevisionId,
+      sourceId,source.object_version,credits,input.title === undefined ? title : undefined);
     return {contentAssetId:asset.contentAssetId,taskId};
    });
   });

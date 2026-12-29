@@ -36,7 +36,7 @@ import { afterCommit } from '../../src/modules/identity/store.js';
 import { hashPassword } from '../../src/modules/identity/crypto.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
-import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
+import { funAsrTaskKind, titleGenerationKind } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -367,6 +367,10 @@ interface WorkflowOptions {
 }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
+async function mediaTitleTasks(userId: string) {
+  return (await root.query<{id:string}>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2',[userId,titleGenerationKind])).rows;
+}
+
 async function transcriptIndexIntents(userId: string) {
   const { rows } = await root.query(`SELECT b.source_revision, t.state, o.status AS intent_status
     FROM tasks t
@@ -503,7 +507,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     await storage.uploadPart(upload.uploadUrl, source, upload.headers);
     const receipt = await post(`/api/v1/media/uploads/${upload.uploadId}/complete`, {});
     expect(receipt.statusCode, receipt.body).toBe(200);
-    const payload = { sourceKind: 'home_upload', videoResourceId: receipt.json().data.resource.resourceId, title: '视频转写' };
+    const payload = { sourceKind: 'home_upload', videoResourceId: receipt.json().data.resource.resourceId };
     const other = fixtureScopeHeaders(await insertFixtureSession(root, await insertFixtureUser(root)));
     const denied = await api.inject({ method: 'POST', url: '/api/v1/video-transcriptions',
       headers: { ...other, 'idempotency-key': randomUUID() }, payload });
@@ -515,7 +519,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     expect((await post('/api/v1/video-transcriptions', payload, key)).json().data).toEqual(created.json().data);
     const assetPath = `/api/v1/content-assets/${contentAssetId}`;
     const pending = await api.inject({ method: 'GET', url: assetPath, headers });
-    expect(pending.json().data).toMatchObject({ contentStatus: 'processing', processing: { stage: 'preparing_audio' } });
+    expect(pending.json().data).toMatchObject({ title: 'sample.mp4', contentStatus: 'processing', processing: { stage: 'preparing_audio' } });
     await dispatchDue(prepareId);
     await vi.waitFor(async () => {
       const { rows } = await root.query('SELECT state,error_code FROM tasks WHERE id=$1', [prepareId]);
@@ -878,7 +882,13 @@ describe('video upload to transcript', () => {
     });
     cleanup.push(async () => { converter.mockRestore(); });
     const provider = await fakeFunAsr(false, false, wav);
-    const scenario = await startWorkflow(provider, undefined, { video, assetIndexing: true });
+    const agent = await listenFunAsr(async (req,res) => {
+      expect(req.url).toBe('/internal/v1/ai-template-runs');
+      expect(JSON.parse((await raw(req)).toString('utf8'))).toMatchObject({text:provider.originalText,stream:false});
+      return json(res,200,{text:'视频讨论纪要'});
+    });
+    const scenario = await startWorkflow(provider, undefined, { video, assetIndexing: true, agentOrigin:agent.base });
+    expect(await mediaTitleTasks(scenario.userId)).toEqual([]);
     await vi.waitFor(async () => {
       provider.verify();
       await scenario.dispatchIfDue();
@@ -896,8 +906,18 @@ describe('video upload to transcript', () => {
     ]);
     expect(detail.json().data).toMatchObject({ contentStatus: 'ready', content: { resources: [{ usage: 'original', mimeType: 'audio/wav' }] } });
     expect(detail.json().data.resourceRefs.map((ref: { usage: string }) => ref.usage).sort()).toEqual(['original', 'source-video']);
+    const titles = await mediaTitleTasks(scenario.userId);
+    expect(titles).toHaveLength(1);
+    const titleId = titles[0]!.id;
+    await scenario.dispatchDue(titleId);
+    await vi.waitFor(async () => {
+      agent.verify();
+      expect(await scenario.state(titleId)).toBe('succeeded');
+    },{timeout:6000});
+    const named = await scenario.api.inject({ url: scenario.assetPath, headers: scenario.headers });
+    expect(named.json().data).toMatchObject({title:'视频讨论纪要',rawPartRevisionId:detail.json().data.rawPartRevisionId});
     const rename = await scenario.api.inject({ method: 'PATCH', url: scenario.assetPath + '/transcription/speaker-name',
-      headers: { ...scenario.headers, 'if-match': detail.json().data.etag, 'x-idempotency-key': randomUUID() },
+      headers: { ...scenario.headers, 'if-match': named.json().data.etag, 'x-idempotency-key': randomUUID() },
       payload: { scope: 'segment', segmentId: detail.json().data.content.transcription.segments[0].segmentId, speakerName: '视频嘉宾' } });
     expect(rename.statusCode, rename.body).toBe(200);
     const refreshed = await scenario.api.inject({ method: 'GET', url: scenario.assetPath, headers: scenario.headers });
@@ -1878,6 +1898,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
           },{timeout:8000,interval:50});
           await expectVoiceprintProcessing(scenario);
           expect(await transcriptIndexIntents(userId)).toEqual([]);
+          if (video) expect(await mediaTitleTasks(userId)).toEqual([]);
           await root.query(`UPDATE tasks SET created_at=clock_timestamp()-$2*interval '1 millisecond' WHERE id=$1`,
             [(await matching()).id,voiceprintMatchTimeoutMs+1000]);
           await scenario.makeDue();
@@ -1892,6 +1913,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
           await scenario.makeDue();
         }
         const revision = await scenario.finish();
+        if (video) expect(await mediaTitleTasks(userId)).toHaveLength(1);
         const detail = (await api.inject({url:assetPath,headers})).json().data;
         expect(detail.content.transcription.segments.map((s: {speakerNumber:number;speakerName:string|null}) =>
           ({speakerNumber:s.speakerNumber,speakerName:s.speakerName}))).toEqual([

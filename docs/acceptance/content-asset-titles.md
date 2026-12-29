@@ -1,4 +1,4 @@
-# 图片与录音默认标题生成
+# 图片与音视频默认标题生成
 
 创建资产时沿用原有标题要求。仅对下列默认标题异步命名，不回填历史数据。
 
@@ -9,10 +9,24 @@
 | 上传图片 | `saveImageInterpretation` 成功保存解读正文后 | 当前 title 恰好为“图片笔记” | 图片解读文字 |
 | 录音卡 | `finishAudioTranscription` 成功发布转写后 | audio、sourceKind=recorder_card，原音 Resource 有效，title 等于其 file_name 或本条录音的 recordingKey | 转写正文 |
 | 手机录音 | `finishAudioTranscription` 成功发布转写后 | audio、sourceKind=home_upload，title 匹配 `^recording_[0-9]{13}_[A-Za-z0-9]+$` | 转写正文 |
+| 音频文件、文件视频、相册视频 | 客户端上传音轨，服务端发布转写后 | audio、sourceKind=home_upload，完整匹配 `^(audio\|video\|album_video)_[0-9]{13}_[A-Za-z0-9]+$` | 转写正文 |
+| 原视频直传 | 服务端提取音轨并发布转写后 | 提交时省略 `title`，当前标题仍等于本次视频任务保存的默认值 | 转写正文 |
 
 没有可读文字、生成失败或输出无效时保留原标题。自动命名只更新资产标题、资产版本、etag 与同步游标，原文件名、正文版本及 contentStatus 不变。开启知识库时更新索引元信息。客户端可刷新原有详情或列表。
 
 任务入队时保存原标题、正文版本和资产版本，执行前及写回前均核对当前值。改名后又改回默认名、正文编辑、删除和恢复都会使旧结果失效。系统自动采用首次纲要时，在资产锁内同步更新标题任务的预期版本。其他元信息变更仍可能令命名跳过并保留原标题。
+
+## 首页音视频导入（2026-12-29）
+
+客户端在本地提取音轨后走通用创建。此前只识别手机录音的 `recording_`，会漏掉另外三个前缀。通用创建仍要求非空标题，无法区分与完整占位格式恰好一致的手填值。普通文件名、后缀不符或只有前缀的标题均保留。
+
+直接上传原视频走 [submitVideoTranscription](../../src/modules/content-assets/service.ts)。省略标题时，将按现有规则生成的初始标题保存为[音轨准备任务](../../src/modules/content-assets/video-transcription.ts)的 `defaultTitle`，最多 240 个字符，文件名不可用时沿用“视频转写”。准备阶段重试沿用首次提交的值，转写重试复用已登记的 WAV。发布正文时按资产和实际转写的 WAV 查找准备任务，并检查用户归属。显式标题即便等于文件名或符合 App 占位格式也保留。没有记录默认标题的旧视频准备任务不根据文件名推断。
+
+用当前工作树 CodeGraph 和源码复查了提交、重试和转写发布。普通转写与等待声纹匹配的转写分别经 `FunAsrStore.record` 和 `publishVoiceprintTranscript` 进入 `finishAudioTranscription`。标题任务只在成功发布正文后入队，继续复用纲要的任务身份。链接视频保留解析标题，文档、创作和聊天保存的资产沿用提交标题。图片与录音卡规则未变。
+
+修复前，三个 App 前缀和省略标题的直传视频均未生成标题任务，准备重试也没有原始默认值。修复后，[标题](../../tests/integration/content-asset-titles.test.ts)、[视频准备](../../tests/integration/video-preparation.test.ts)、[提交与重试](../../tests/integration/video-transcription-api.test.ts)等 7 个集成文件共 146 项通过，覆盖重复回调、相似自定义标题、同名显式标题以及转写期间改名。类型检查、Lint、构建和 2,257 项单元及契约测试通过。
+
+[FunASR 工作流](../../tests/integration/funasr-workflow.test.ts)另有 79 项通过。原视频经上传、准备音轨、转写、调度和标题写回后，详情返回新标题，正文版本未变。等待声纹匹配时不提前命名，超时发布转写后仅创建一个标题任务。集成环境使用本机隔离 PostgreSQL、Redis 和 Manticore，视频转换、OSS、转写与 Agent 均使用替身。未连接真机或调用付费服务，无迁移、部署或历史回填。
 
 ## 后台任务鉴权（2026-12-29）
 

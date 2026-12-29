@@ -95,7 +95,7 @@ async function autoOutline(scope: Awaited<ReturnType<typeof fixture>>['scope'], 
   });
 }
 
-describe('default titles for interpreted pictures and recorder transcripts', () => {
+describe('default titles for interpreted pictures and media transcripts', () => {
   it('preserves legacy task writes after expanding the kind constraint', async () => {
     const {scope} = await fixture();
     for (const kind of ['chat.agent-reply','content-asset.recording-outline','content-asset.extract-original']) {
@@ -250,13 +250,18 @@ describe('default titles for interpreted pictures and recorder transcripts', () 
     expect(request).toHaveBeenCalledTimes(1);
     expect((await root.query('SELECT title FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].title).toBe(asset.title);
   });
-  it.each(['internal','external','recorder'] as const)('titles %s recording after transcription', async mode => {
-    const {scope} = await fixture(), {asset,service,finish} = await recordingAsset(scope,mode === 'recorder' ? 'recorder_card' : 'recording');
-    await finish(); expect(await titleTasks(scope.userId)).toHaveLength(1);
+  it.each(['recording','audio','video','album_video','recorder_card'])('titles %s after transcription', async mode => {
+    const {scope} = await fixture();
+    const {asset,service,finish} = mode === 'recorder_card' ? await recordingAsset(scope,'recorder_card')
+      : await recordingAsset(scope,'recording',mode + '_1767225600000_ABC123');
+    expect(await titleTasks(scope.userId)).toHaveLength(0);
+    await finish(); await finish();
+    expect(await titleTasks(scope.userId)).toHaveLength(1);
     await run(scope.userId,runner().engine);
     expect((await service.getContentAsset(scope,asset.contentAssetId)).title).toBe('新品上线安排');
   });
-  it.each(['会议记录','recording_自定义标题','recording_1798012973000_Ab12Cd修改'])('keeps custom phone recording title %s', async title => {
+  it.each(['会议记录','recording_自定义标题','recording_1798012973000_Ab12Cd修改','video_1767225600000_ABC123.mp4',
+    'album_video_1767225600_ABC123','audio_1767225600000_','my_video_1767225600000_ABC123'])('keeps custom media title %s', async title => {
     const {scope} = await fixture(), {finish} = await recordingAsset(scope,'recording',title);
     await finish(); expect(await titleTasks(scope.userId)).toHaveLength(0);
   });

@@ -57,6 +57,8 @@ it('serializes duplicate submissions and retries while preserving the user’s r
   expect(first).toEqual(second);
   expect(first).toMatchObject({stage:'preparing_audio'});
   expect(first.taskId).not.toBe(taskId);
+  expect((await root.query("SELECT body::jsonb->>'defaultTitle' AS title FROM task_inputs WHERE id=$1",[first.taskId])).rows)
+    .toEqual([{title:'source.mov'}]);
   const jobs = await root.query('SELECT audio_resource_id FROM video_transcription_jobs WHERE asset_id=$1',[contentAssetId]);
   expect(new Set(jobs.rows.map(row=>row.audio_resource_id)).size).toBe(2);
   const current = await assets.getContentAsset(scope,contentAssetId);

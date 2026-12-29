@@ -1,5 +1,7 @@
 ## 资产自动命名（2026-12-29）
 
+首页音视频导入在转写发布后可异步更新默认标题。通用创建仍必传标题，原视频直传仍可省略标题，均要求 `sourceKind=home_upload`。Apifox 花火AI 项目 8965877 主分支 8771298 已更新并回读[创建](https://app.apifox.com/project/8965877/apis/api-539018651)、[列表](https://app.apifox.com/project/8965877/apis/api-539018656)、[详情](https://app.apifox.com/project/8965877/apis/api-539018659)和[录音卡归档](https://app.apifox.com/project/8965877/apis/api-542192140)的自动命名说明。仅修改说明，已标注待部署。`POST /api/v1/video-transcriptions` 未找到独立条目，已在列表和详情说明省略标题时的行为，未新增接口。
+
 `POST /api/v1/recorder-recordings`、`POST /api/v1/content-assets` 和资产查询继续要求当前用户鉴权，请求、响应、错误码和状态均不变。仅已受理的后台命名任务可在短期访问令牌过期后继续执行。[鉴权边界](acceptance/content-asset-titles.md#后台任务鉴权2026-12-29)
 
 ## 三方平台统一管理（2026-12-29）
