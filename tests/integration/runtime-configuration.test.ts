@@ -75,6 +75,37 @@ afterAll(async()=>{
 });
 
 describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no paid provider',()=>{
+ it('applies App review list edits on the next anonymous request for exactly one platform and version', async () => {
+  const api = await buildApiServer({config: loadConfig('api-server', {...env, DATABASE_URL:process.env.TEST_DATABASE_API_URL})});
+  const url = '/api/v1/public/app-review-status';
+  const status = async (clientplatform: string, clientversion: string) => {
+   const res = await api.inject({url, headers:{clientplatform, clientversion, clienttype:'app', devicename:'Pixel%208'}});
+   expect(res.statusCode, res.body).toBe(200);
+   expect(res.headers['cache-control']).toBe('no-store');
+   expect(res.json().success).toBe(true);
+   return res.json().data.not_review_status;
+  };
+  const ios = (versions: string[]) => save('app-review', {'appReview.ios':versions});
+  try {
+   expect(await status('ios','1.0.1')).toBe(true);
+   expect((await ios(['1.0.1+1'])).statusCode).toBe(400);
+   expect((await ios(['1.0.1','1.1.0'])).statusCode).toBe(200);
+   expect(await status('ios','1.0.1')).toBe(false);
+   expect(await status('ios','1.0.10')).toBe(true);
+   expect(await status('ios','1.0.0')).toBe(true);
+   expect(await status('android','1.0.1')).toBe(true);
+   expect((await save('app-review', {'appReview.android':['1.0.1']})).statusCode).toBe(200);
+   expect((await ios(['1.1.0'])).statusCode).toBe(200);
+   expect(await status('ios','1.0.1')).toBe(true);
+   expect(await status('ios','1.1.0')).toBe(false);
+   expect(await status('android','1.0.1')).toBe(false);
+   expect((await api.inject({url})).statusCode).toBe(400);
+   expect((await api.inject({url, headers:{clientplatform:'web',clientversion:'1.0.1'}})).statusCode).toBe(400);
+  } finally {
+   await api.close();
+   expect((await save('app-review', {'appReview.ios':[], 'appReview.android':[]})).statusCode).toBe(200);
+  }
+ });
  it('keeps the manual link provider per source across executions, audits switches, and never fails over',async()=>{
   const route='/admin/api/v1/link-providers';
   const status=new LinkProviderStatus(workerConfig.queuePrefix,cache);
@@ -261,6 +292,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect(JSON.stringify(view)).not.toContain('password_hash');
   // New readers provide the default without storing an unknown key for older readers.
   const persisted={...view.values};delete persisted['imageInterpretation.prompt'];delete persisted['asr.computePolicy'];
+  delete persisted['appReview.ios'];delete persisted['appReview.android'];
   for(const key of [GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY])if(persisted[key]===null)delete persisted[key];
   for(const source of sourceIds)delete persisted[providerKey(source)];
   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(persisted);
@@ -324,6 +356,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    expect(await app.readDrainTimeoutMs()).toBe(900000);
    const expected=validateValues({...original,'deployment.drainTimeoutMs':900000},adminConfig);
    delete expected['imageInterpretation.prompt'];delete expected['asr.computePolicy'];
+  delete expected['appReview.ios'];delete expected['appReview.android'];
    for(const key of [GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY])if(expected[key]===null)delete expected[key];
    for(const source of sourceIds)delete expected[providerKey(source)];
    expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(expected);

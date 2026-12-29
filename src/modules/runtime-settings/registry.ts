@@ -6,7 +6,8 @@ import { defaultTaskConcurrency, queues, DEFAULT_ASSET_GRAPH_CONCURRENCY, MAX_AS
 import {defaultImageInterpretationPrompt,imageInterpretationPromptKey} from '../image-interpretations/prompt.js';
 import {MAX_INDEX_OPERATION_TIMEOUT_MS} from '../../lib/search-index/operation.js';
 import { sourceIds, sources, providerKey, candidates } from '../../integrations/link-resolution/catalog.js';
-export type Category='link-providers'|'asr'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
+import { isReviewVersionList, reviewKey, reviewPlatforms } from './app-review.js';
+export type Category='app-review'|'link-providers'|'asr'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 export const DRAIN_TIMEOUT_KEY='deployment.drainTimeoutMs';
 export const DEFAULT_DRAIN_TIMEOUT_MS=600000;
 export const MAX_DRAIN_TIMEOUT_MS=3600000;
@@ -19,8 +20,14 @@ export interface CapacitySetting {
  environmentKey?:string;
  environmentDefault?:number;
 }
-export interface SettingDefinition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';default:unknown;min?:number;max?:number;options?:string[];effect:string;capacity?:CapacitySetting;}
+export interface SettingDefinition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text'|'version-list';default:unknown;min?:number;max?:number;options?:string[];effect:string;capacity?:CapacitySetting;}
 export const settings:SettingDefinition[]=[
+ ...reviewPlatforms.map((platform): SettingDefinition => ({
+  key:reviewKey(platform), category:'app-review', type:'version-list', default:[],
+  label:(platform === 'ios' ? 'iOS' : 'Android') + ' 审核中的版本',
+  description:'送审时输入安装包版本号并按回车，例如 1.0.1。审核通过后移除对应版本。',
+  effect:'保存后，下次 App 冷启动时生效',
+ })),
  ...sourceIds.map((source): SettingDefinition=>({
   key:providerKey(source),category:'link-providers',type:'select',default:'justone',options:candidates(source),
   label:sources[source],description:'链接解析供应商',effect:'下一次任务执行',
@@ -79,6 +86,7 @@ export function validateValues(values:Values,base:AppConfig):Values{
   const d=settings.find(d=>d.key===key);if(!d)throw new DomainError(400,'CONFIGURATION_KEY_UNKNOWN');
   if(d.type==='number'&&!(d.default===null&&value===null)&&(!Number.isSafeInteger(value)||Number(value)<d.min!||Number(value)>d.max!)
    ||d.type==='boolean'&&typeof value!=='boolean'||d.type==='select'&&!d.options!.includes(value as string)
+   ||d.type==='version-list'&&!isReviewVersionList(value)
    ||d.type==='string'&&(typeof value!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(value))
    ||d.type==='text'&&(typeof value!=='string'||value.trim().length<d.min!||value.length>d.max!||value.includes('\u0000')||/\p{Surrogate}/u.test(value)))throw new DomainError(400,'CONFIGURATION_INVALID');
   all[key]=structuredClone(value);

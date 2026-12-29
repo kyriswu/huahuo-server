@@ -751,3 +751,13 @@ Note索引依赖功能开关；只改outline/germination不会按raw变化重建
 ## 2026-12-22 · 独立导入退役
 
 文件统一通过共享 `file-document.parse` 任务处理；资产与聊天附件复用原件版本的 Manticore 分片。旧独立导入 API、文档专用查询 API、对应 Worker 任务与关键词集合退役。旧聊天消息提交接口仅保留文字与图片，文档进入现有 Agent 附件链路。普通资产查询继续提供 Milvus 混合检索。Admin 删除解析试用面板及其临时 API，文档日志读取共享文件解析任务。已执行的 PostgreSQL 迁移和历史原始业务记录保留。
+
+## App 版本审核状态
+
+App 每次冷启动异步请求 `GET /api/v1/public/app-review-status`。必填请求头为 `clientplatform`（`ios` 或 `android`）和 `clientversion`（安装包版本，不含构建号）。例如 `1.0.1+1` 和 `1.0.1+2` 均传 `1.0.1`。无需登录，其他统一请求头不参与匹配。
+
+成功时 `data.not_review_status` 为布尔值。平台和版本均命中时返回 `false`（审核中），列表为空或未命中时返回 `true`。响应使用 `Cache-Control: no-store`。客户端从 `false` 开始，只有成功收到布尔值 `true` 后才切换。请求头缺失或无效返回 400，配置读取失败返回错误，客户端按审核中处理。
+
+超级管理员在「配置 → 运行配置 → App 版本审核」按平台添加或移除版本并保存。版本列表默认均为空，保存后下次查询生效。配置沿用现有 PostgreSQL 运行配置、版本冲突检查及操作审计。首次启用前先将读取运行配置的各服务升级到支持此配置的版本；如需回滚到旧版，先清空两端列表并保存，以兼容旧版对未知配置键的校验。
+
+隔离 PostgreSQL 和 Redis 集成测试覆盖空列表、后台保存、跨平台和版本的精确匹配、移除后重新读取及无效请求头。[集成测试](../tests/integration/runtime-configuration.test.ts)
