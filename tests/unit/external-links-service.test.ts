@@ -23,6 +23,28 @@ function setup(previous?:SavedLink) {
 }
 
 describe('opening the original work',()=>{
+  it('rechecks a saved desktop link before replacing it with a verified mobile page',async()=>{
+    const desktop='https://www.bilibili.com/video/BV123?p=2';
+    const mobile='https://m.bilibili.com/video/BV123?p=2';
+    const input:LinkTarget={platform:'bilibili',sourceUrl:desktop,itemId:'BV123',scope:'public',partId:'2'};
+    const previous={...old,url:desktop,itemId:'BV123',partId:'2'};
+    const job=setup(previous);
+    job.cache.get.mockResolvedValue('verified');
+    job.probe.mockResolvedValue({status:'available',itemId:'BV123',verifiedUrl:mobile});
+    expect(await job.open(input)).toBe(mobile);
+    expect(job.store.save).toHaveBeenCalledWith(input,'BV123',mobile,previous,undefined);
+    expect(job.lookup).not.toHaveBeenCalled();
+  });
+
+  it('keeps the signed destination scoped to the verified short link',async()=>{
+    const job=setup();
+    const input:LinkTarget={platform:'xiaohongshu',sourceUrl:old.url,scope:'url:short'};
+    job.probe.mockResolvedValue({...available,verifiedUrl:next});
+    expect(await job.open(input)).toBe(next);
+    expect(job.store.save).toHaveBeenCalledWith(input,itemId,next,undefined,undefined);
+    expect(job.lookup).not.toHaveBeenCalled();
+  });
+
   it('sends only the identity to the worker and reports a safe probe timeout',async()=>{
     const job=setup();
     job.probe.mockResolvedValue({status:'unavailable',reason:'timeout'});

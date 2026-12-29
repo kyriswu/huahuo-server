@@ -45,6 +45,11 @@ async function inspect(target: LinkTarget, original: string, init: RequestInit, 
   for (let hop=0; hop<=5; hop++) {
     init.signal?.throwIfAborted();
     if (!isAllowedLink(target.platform,url.href)) return unavailable;
+    // Bilibili's desktop endpoint can reject the mobile WebView request.
+    // Only rewrite a validated video path and retain its exact page selection.
+    if (target.platform==='bilibili' && ['www.bilibili.com','bilibili.com'].includes(url.hostname)) {
+      url.hostname='m.bilibili.com';
+    }
     const response = await request(url,init);
     try {
       const location = response.headers.get('location');
@@ -70,7 +75,10 @@ async function inspect(target: LinkTarget, original: string, init: RequestInit, 
         && new URL(original).hostname==='b23.tv' ? url.searchParams.get('p') : null;
       const itemId = identifyPage(partId ? {...target,partId} : target,url,body);
       if (!itemId || (target.itemId && target.itemId!==itemId)) return unavailable;
-      return {status:'available',itemId,...(partId && {partId})};
+      const signedNote = target.platform==='xiaohongshu' && !isPlatformShortHost(target.platform,url.hostname)
+        && url.searchParams.getAll('xsec_token').length===1 && url.searchParams.get('xsec_token')?.trim();
+      const verifiedUrl = url.href!==original && (target.platform==='bilibili' || signedNote) ? url.href : undefined;
+      return {status:'available',itemId,...(partId && {partId}),...(verifiedUrl && {verifiedUrl})};
     } finally {
       await response.body?.cancel().catch(() => undefined);
     }

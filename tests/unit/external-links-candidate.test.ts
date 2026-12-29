@@ -31,9 +31,9 @@ describe('local external links',() => {
   it('preserves the requested part and replaces a lost Bilibili short mapping locally',() => {
     const target: LinkTarget = {platform:'bilibili',scope:'url:1',sourceUrl:'https://b23.tv/abC1234'};
     expect(localCandidate(target)).toBe(target.sourceUrl);
-    expect(localCandidate({...target,itemId:'12345'})).toBe('https://www.bilibili.com/video/av12345');
+    expect(localCandidate({...target,itemId:'12345'})).toBe('https://m.bilibili.com/video/av12345');
     expect(localCandidate({...target,itemId:'BV1dujdzrEA4',partId:'2'}))
-      .toBe('https://www.bilibili.com/video/BV1dujdzrEA4?p=2');
+      .toBe('https://m.bilibili.com/video/BV1dujdzrEA4?p=2');
     expect(localCandidate({...target,itemId:'12345',partId:'0'})).toBeUndefined();
     expect(canLookup({...target,itemId:'12345'})).toBe(false);
   });
@@ -69,11 +69,18 @@ describe('external link provider',() => {
     expect(http.mock.calls.every(([,init])=>init?.redirect==='error')).toBe(true);
   });
 
+  it('uses a matching public note token from the detail response without a second request',async()=>{
+    const http=vi.fn<typeof fetch>().mockResolvedValueOnce(detail({id:noteId,xsec_token:'signed+value='}));
+    const url=await createLinkProvider(justOne,http)(article,signal);
+    expect(new URL(url!).searchParams.get('xsec_token')).toBe('signed+value=');
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
   it('stops before search on missing titles, incompatible identity, private notes or unavailable credentials',async()=>{
     const http=vi.fn<typeof fetch>();
     const lookup=createLinkProvider(justOne,http);
     for(const note of [{id:noteId,title:' '},{id:'b'.repeat(24),title},{id:noteId,note_id:'b'.repeat(24),title},
-      {id:noteId,is_private:true,title}]) {
+      {id:noteId,is_private:true,title,xsec_token:'invalid'}]) {
       http.mockResolvedValueOnce(detail(note));
       expect(await lookup(article,signal)).toBeUndefined();
     }

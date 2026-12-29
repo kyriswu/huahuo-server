@@ -149,7 +149,7 @@ describe('verified external links with isolated PostgreSQL and Redis',()=>{
 
   it('pins the part revealed by b23.tv and rebuilds its direct URL without a provider',async()=>{
     const target=parseSourceUrl('https://b23.tv/'+randomUUID())!;
-    const direct='https://www.bilibili.com/video/BV123?p=2';
+    const direct='https://m.bilibili.com/video/BV123?p=2';
     const lookup=vi.fn();
     const page=()=>new Response('<script>window.__INITIAL_STATE__='+JSON.stringify({video:{p:2,viewInfo:{
       bvid:'BV123',aid:1234,state:0,rights:{pay:0},videos:2,pages:[{page:1,cid:98},{page:2,cid:99}],
@@ -162,8 +162,10 @@ describe('verified external links with isolated PostgreSQL and Redis',()=>{
     const service=new ExternalLinks({store,cache:deps.cache,prefix:config.queuePrefix,lookup,
       probe:(t,u,s)=>inspect(t,u,s,request)});
     const open=()=>service.open(target,AbortSignal.timeout(3000),active);
-    expect(await open()).toBe(target.sourceUrl);
-    expect(await store.read(target)).toMatchObject({partId:'2',itemId:'BV123'});
+    expect(await open()).toBe(direct);
+    expect(await store.read(target)).toMatchObject({partId:'2',itemId:'BV123',url:direct});
+    // A previously saved short link can still expire after the upgrade.
+    expect(await store.save(target,'BV123',target.sourceUrl,await store.read(target))).toBe(true);
     // Expire the positive validation cache for this address only.
     const key=config.queuePrefix+':links:verified:'+digest(JSON.stringify([linkKey(target),target.sourceUrl,'BV123','2']));
     await deps.cache!.del!(key);

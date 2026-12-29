@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261229-shared-egress",
-  "baseRevision": "f329be35bc65f47e97dcb477e54ce33415cf93d4",
+  "id": "20261229-original-link-pages",
+  "baseRevision": "ac5fe81feab711ec92c900dc12252d277712cad6",
   "services": [
     "api-server",
     "worker"
@@ -11,76 +11,18 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "统一 API 和 Worker 的公网出口，沿用现有业务数据、队列和缓存格式。"
+      "reason": "原文核验使用移动页和已验证的签名地址，复用现有外部链接记录和加密方式。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "HTTPS_PROXY",
-        "operation": "change",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "NODE_USE_ENV_PROXY",
-        "operation": "change",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "NO_PROXY",
-        "operation": "change",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "TYPESAFE_PROXY_URL",
-        "operation": "remove",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "TENCENT_ASR_PROXY_URL",
-        "operation": "remove",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      "compose.yaml",
-      "src/config/config.ts",
-      "src/config/egress.ts",
-      "src/config/jev.ts",
-      "src/config/speech.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261229-shared-egress/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [
     {
       "name": "egress-proxy",
-      "checkFile": "scripts/release/changes/20261229-shared-egress/verify-external.mjs"
+      "checkFile": "scripts/release/changes/20261229-original-link-pages/verify-external.mjs"
     }
   ],
   "backfill": {
@@ -95,9 +37,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 与 Worker 使用统一的 HTTPS 代理配置，原文检测保持独立连接池，下载优先使用专用池。",
-    "steps": "核对实际镜像和各角色配置。预检普通代理、VPC 直连及原文检测，按 Worker、API 顺序更新。使用匿名公开样本核验，不调用付费接口。",
-    "recovery": "配置不符或代理不可达时停止切换。核对实际回执和代理状态，保留上一个成功版本的配置用于恢复。"
+    "impact": "API 核验 B 站移动页及小红书短链的最终签名地址，Worker 优先使用公开详情中的同一笔记签名。",
+    "steps": "沿用当前配置，验证代理后按 Worker、API 顺序滚动。使用公开样本核验 B 站分 P、小红书短链、异常响应及旧链接。",
+    "recovery": "预检失败时停止切换。部署后核对镜像、原文检测结果和供应商状态，异常时按回执恢复，避免重复取链。"
   },
   "smoke": "health"
 }

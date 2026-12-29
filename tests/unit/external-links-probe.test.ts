@@ -131,7 +131,7 @@ describe('mobile primary page data',()=>{
   it('binds XHS noteData to the redirected path and the known work, ignoring unrelated content',async()=>{
     const url = 'https://www.xiaohongshu.com/discovery/item/'+noteId+'?xsec_token=example';
     const body = () => new Response('<script>window.__INITIAL_STATE__={"optional":undefined,"noteData":{"hasError":false,"data":{"noteData":{"noteId":"'+noteId+'","imageList":[{"url":"test"}]}}}}</script>');
-    expect(await check({...xhs,itemId:undefined},redirect(url),body())).toEqual({status:'available',itemId:noteId});
+    expect(await check({...xhs,itemId:undefined},redirect(url),body())).toEqual({status:'available',itemId:noteId,verifiedUrl:url});
     expect(await check({...xhs,itemId:'a'.repeat(24)},redirect(url),body())).toEqual({status:'unavailable'});
     expect(await check(xhs,redirect(url),state({related:[{noteId,desc:'推荐笔记'}]}))).toEqual({status:'unavailable'});
     expect(await check(xhs,redirect(url),new Response('300031 仅支持在 App 内查看'))).toEqual({status:'unavailable'});
@@ -155,10 +155,14 @@ describe('mobile primary page data',()=>{
     const page = (cid=99,pay=0) => state({video:{p:2,error:0,viewInfo:{
       bvid:'BV123',aid:1234,state:0,rights:{pay},videos:2,pages:[{page:1,cid:98},{page:2,cid}],
     }}});
-    expect(await check(target,redirect(url+'?p=2'),page())).toEqual({status:'available',itemId:'BV123'});
-    expect(await check({...bili,itemId:undefined},redirect(url+'?p=2'),page())).toEqual({status:'available',itemId:'BV123',partId:'2'});
+    expect(await check(target,redirect(url+'?p=2'),page())).toEqual({status:'available',itemId:'BV123',verifiedUrl:url+'?p=2'});
+    expect(await check({...bili,itemId:undefined},redirect(url+'?p=2'),page())).toEqual({status:'available',itemId:'BV123',partId:'2',verifiedUrl:url+'?p=2'});
     expect(await check({...bili,itemId:undefined},redirect(url+'?p=3'),page())).toEqual({status:'unavailable'});
-    expect(await check({...target,itemId:'1234'},redirect(url+'?p=2'),page())).toEqual({status:'available',itemId:'1234'});
+    expect(await check({...target,itemId:'1234'},redirect(url+'?p=2'),page())).toEqual({status:'available',itemId:'1234',verifiedUrl:url+'?p=2'});
+    const request=vi.fn<typeof fetch>().mockResolvedValueOnce(redirect('https://www.bilibili.com/video/BV123?p=2'))
+      .mockResolvedValueOnce(page());
+    expect(await probeLink(target,target.sourceUrl,signal(),request)).toMatchObject({verifiedUrl:url+'?p=2'});
+    expect(String(request.mock.calls[1]![0])).toBe(url+'?p=2');
     expect(await check(target,redirect(url),page())).toEqual({status:'unavailable'});
     expect(await check(target,redirect(url+'?p=2'),page(0))).toEqual({status:'unavailable'});
     expect(await check(target,redirect(url+'?p=2'),page(99,1))).toEqual({status:'unavailable'});

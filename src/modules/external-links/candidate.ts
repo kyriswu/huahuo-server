@@ -32,7 +32,7 @@ export function localCandidate({platform,sourceUrl,itemId,partId}: LinkTarget): 
       const page = partId ?? url.searchParams.get('p');
       if (page != null && !/^[1-9]\d*$/u.test(page)) return;
       const video = itemId.startsWith('BV') ? itemId : 'av'+itemId;
-      return 'https://www.bilibili.com/video/'+video+(page ? '?p='+page : '');
+      return 'https://m.bilibili.com/video/'+video+(page ? '?p='+page : '');
     }
   }
 }

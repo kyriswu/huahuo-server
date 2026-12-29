@@ -101,13 +101,24 @@ export class ExternalLinks {
     if (previous) {
       if (!isAllowedLink(target.platform,previous.url)) return;
       const cached=this.verificationKey(target,previous.url,previous.itemId,previous.partId);
-      if (await cache?.get(cached).catch(()=>null)==='verified') {
+      const host=new URL(previous.url).hostname;
+      const legacyPage = target.platform==='bilibili' && host!=='m.bilibili.com';
+      if (!legacyPage && await cache?.get(cached).catch(()=>null)==='verified') {
         log('verification_cache','hit');
         return previous.url;
       }
       const verdict=await probe(previous.url);
       if (verdict.status==='available') {
         if (verdict.itemId!==previous.itemId) return;
+        if (verdict.verifiedUrl && verdict.verifiedUrl!==previous.url) {
+          if (!isAllowedLink(target.platform,verdict.verifiedUrl) || !await authorized()) return;
+          signal.throwIfAborted();
+          if (!await store.save(target,previous.itemId,verdict.verifiedUrl,previous,verdict.partId)) {
+            return this.winner(target,previous,signal);
+          }
+          await this.remember(this.verificationKey(target,verdict.verifiedUrl,previous.itemId,previous.partId??verdict.partId));
+          return verdict.verifiedUrl;
+        }
         await this.remember(cached);
         return previous.url;
       }
@@ -147,6 +158,8 @@ export class ExternalLinks {
       if (!url || url===previous?.url || !isAllowedLink(target.platform,url)) return;
       const result=await probe(url);
       if (result.status!=='available' || !result.itemId || (known.itemId && known.itemId!==result.itemId)) return;
+      url=result.verifiedUrl ?? url;
+      if (!isAllowedLink(target.platform,url)) return;
       if (!await authorized()) { log('authorize','revoked'); return; }
       signal.throwIfAborted();
       if (await store.save(target,result.itemId,url,previous,result.partId)) {
@@ -165,6 +178,9 @@ export class ExternalLinks {
     const current=await this.deps.store.read(target);
     if (!current || current.ciphertext===previous?.ciphertext) return;
     const result=await this.deps.probe(savedTarget(target,current),current.url,signal);
-    if (result.status==='available' && result.itemId===current.itemId) return current.url;
+    if (result.status==='available' && result.itemId===current.itemId) {
+      const url=result.verifiedUrl ?? current.url;
+      if (isAllowedLink(target.platform,url)) return url;
+    }
   }
 }
