@@ -9,7 +9,7 @@
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261229-original-source-url/verify-db.sql",
     "dataChange": {
       "mode": "none",
       "reason": "复用 external_links 的加密地址和作品标识，按网址或公开作品查找。历史记录在点击时按需建立，无需新增字段或批量回填。"

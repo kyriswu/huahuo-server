@@ -138,7 +138,7 @@ flowchart LR
 
 测试环境上一份成功回执为 `2f56886a`，六个服务的镜像与就绪副本均匹配。发布前 30 分钟只读汇总了测试 API 全部 751 个完成请求，原文入口没有请求开始或完成。该样本只反映当时流量。已确认先切后端，再由 App 更新调用。旧联调参数退役后仍发送 ID 的 App 将收到 400。[客户端版本与影响](../app-reference.md#原文访问仅传-sourceurl2026-12-29)
 
-新增[旧任务交接验证](../../tests/integration/world-link-lookup.test.ts)，以旧版十秒票据和原加密载荷交给新 Worker，验证结果解密、重放拒绝及忽略旧标题。重新执行 `--external-world`，126 项通过。实际迁移账本由测试发布流程在集群核对。
+新增[旧任务交接验证](../../tests/integration/world-link-lookup.test.ts)，以旧版十秒票据和原加密载荷交给新 Worker，验证结果解密、重放拒绝及忽略旧标题。首轮发布检查发现缺少存储层验收文件，补充[只读数据库验收](../../scripts/release/changes/20261229-original-source-url/verify-db.sql)，在隔离环境用迁移账号和 API 账号各通过三项断言。重新执行 `--external-world`，127 项通过。实际迁移账本由测试发布流程在集群核对。
 
 ### 早期验收记录
 

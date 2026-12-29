@@ -1,9 +1,11 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
 import { createDependencies, poolFor } from '../../src/plugins/dependencies.js';
+import { runDatabaseAssertions } from '../../src/release/gates.js';
 import { LinkLookupClient, reserveLookup } from '../../src/modules/external-links/lookup.js';
 import { ExternalLinks } from '../../src/modules/external-links/service.js';
 import { digest } from '../../src/lib/crypto.js';
@@ -51,6 +53,11 @@ afterAll(async()=>{
 });
 
 describe('verified external links with isolated PostgreSQL and Redis',()=>{
+  it('checks the link indexes and grants without reading any user link',async()=>{
+    const sql=await readFile('scripts/release/changes/20261229-original-source-url/verify-db.sql','utf8');
+    for (const role of [migrator,config]) await expect(runDatabaseAssertions(role,sql)).resolves.toBe(3);
+  });
+
   it('accepts only one sourceUrl and checks the session before any platform request',async()=>{
     for (const url of [endpoint,endpoint+'?ref=example',endpoint+'?sourceType=article&sourceId='+id,
       endpoint+'?sourceType=asset&sourceId='+randomUUID(),forUrl(''),forUrl('file:///etc/hosts'),
