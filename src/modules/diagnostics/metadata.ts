@@ -1,5 +1,4 @@
 import type pg from 'pg';
-import { redact } from './log-text.js';
 
 export interface MetadataQuery {
   table: string;
@@ -17,8 +16,9 @@ const identifier = /^[a-z][a-z0-9_]{0,62}$/;
 const times = ['created_at', 'uploaded_at', 'accepted_at', 'updated_at', 'log_date'];
 // An ordinary grant on a new content-bearing text column should never make that text model-visible.
 const metadataName =
-  /^(?:status|state|kind|type|part|usage|asset_kind|error_code|created_at|updated_at|uploaded_at|accepted_at|finished_at|expires_at|log_date|[a-z][a-z0-9_]*_(?:count|bytes|duration_ms|status|state|kind|code))$/;
+  /^(?:id|user_id|task_id|asset_id|resource_id|trace_id|status|state|kind|type|part|usage|asset_kind|error_code|created_at|updated_at|uploaded_at|accepted_at|finished_at|expires_at|log_date|[a-z][a-z0-9_]*_(?:count|bytes|duration_ms|status|state|kind|code))$/;
 const scalarTypes = new Set([
+  'uuid',
   'text',
   'varchar',
   'bpchar',
@@ -117,7 +117,7 @@ export async function readMetadata(
         columns
           .map(
             (c) =>
-              c + '=' + redact(row[c] instanceof Date ? row[c].toISOString() : String(row[c] ?? '')).slice(0, 180),
+              c + '=' + (row[c] instanceof Date ? row[c].toISOString() : String(row[c] ?? '')).slice(0, 180),
           )
           .join(' '),
       )

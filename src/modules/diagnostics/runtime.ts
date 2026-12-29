@@ -2,7 +2,6 @@ import type { KubernetesDashboard } from '../admin/kubernetes-dashboard.js';
 import type { readCurrentNodeUsage, readCurrentPodUsage } from '../admin/workload-pods.js';
 import type { RuntimeQuery } from './agent-protocol.js';
 import type { DiagnosticSettings } from './config.js';
-import { redact } from './log-text.js';
 import { readJsonResponse } from './remote.js';
 import type { ChartSink } from './charts.js';
 
@@ -34,7 +33,7 @@ const filter = (field: string, value?: string) => value ? ',' + field + '=' + qu
 const round = (value: number) => Number(value.toPrecision(3));
 const labels = (value: unknown) => Object.entries(object(value)).flatMap(([key, item]) =>
   visibleLabels.has(key) && typeof item === 'string' && /^[A-Za-z0-9/_.:*-]{1,160}$/.test(item)
-    ? [key + '=' + redact(item)] : []).join(' ');
+    ? [key + '=' + item] : []).join(' ');
 
 const kubeHints: [RegExp, string][] = [
   [/insufficient cpu/i, '可用 CPU 不足以满足 Pod 的资源请求'],
@@ -267,7 +266,7 @@ export class RuntimeDiagnostics {
       ...nodes.slice(0, 8).map(item => `节点 ${item.name} ${item.ready ? '就绪' : '未就绪'} ` +
         (item.schedulable ? '可调度' : '暂停调度') + (item.pressures.length ? '，压力：' + item.pressures.join('、') : '')),
       ...issues.slice(0, 10).map(pod => `${pod.name} · 节点 ${pod.nodeName ?? '待调度'} · ${pod.state} · 重启 ${pod.restarts}` +
-        (pod.reason ? ' · ' + redact(pod.reason).slice(0, 100) : '')),
+        (pod.reason ? ' · ' + pod.reason.slice(0, 100) : '')),
       ...(usage.length ? ['当前 Pod 资源样本（有采样的前 10 个应用 Pod，按 CPU 排序）',
         ...usage.map(([name, point]) => `${name} · ${round(point!.cpu)} 核 CPU · ${round(point!.memory / 1048576)} MiB · ${point!.at}`)] :
         ['所查 Pod 当前没有可用的资源样本。']),

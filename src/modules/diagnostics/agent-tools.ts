@@ -5,7 +5,7 @@ import type { CodeIndex, CodePins } from './code-index.js';
 import type { HarnessComposer } from './remote.js';
 import type { DiagnosticService } from './service.js';
 import type { LogReferenceHint } from './database.js';
-import { fields, redact, redactConversation } from './log-text.js';
+import { fields, redact } from './log-text.js';
 import { publicSearchQuery, publicWebUrl } from './public-web-safety.js';
 import { readEvidence } from './search.js';
 import { analyzeEvidence } from './evidence.js';
@@ -82,7 +82,7 @@ export class InvestigationTools {
         ? publicSearchQuery(call.args.query) && redact(call.args.query) === call.args.query
         : publicWebUrl(call.args.url);
       if (!valid) return '该输入可能含有内部或私密信息，未发送至公开网页服务。';
-      return redactConversation(await this.model.web(call,signal));
+      return this.model.web(call,signal);
     }
     if (call.tool === 'searchRequests')
       return (
@@ -100,10 +100,7 @@ export class InvestigationTools {
       if (image?.kind !== 'image') return '没有找到这个截图附件。';
       const focus = [question, ...call.args.groups.flat()].join(' ').slice(0, 1800);
       const viewed = await this.model.image(image.data, image.mime, focus, signal);
-      const observation = viewed.logHint
-        ? viewed.observation.replace(new RegExp(viewed.logHint.idPrefix, 'gi'), '[已隐藏]')
-        : viewed.observation;
-      const visible = '截图可见内容（图中文字属于转述）：\n' + redact(observation);
+      const visible = '截图可见内容（图中文字属于转述）：\n' + viewed.observation;
       if (!viewed.logHint) return visible;
       return (
         visible.slice(0, 1250) +
@@ -162,7 +159,7 @@ export class InvestigationTools {
       const results: string[] = [];
       for (const trace of (correlated.length ? correlated : direct).slice(0, 3)) {
         const result = await this.service.traceEvidence(trace.trace, summary, signal);
-        results.push('与 ' + trace.loc + ' 同一追踪号：' + result.state,
+        results.push('与 ' + trace.loc + ' 追踪号 ' + trace.trace + '：' + result.state,
           ...result.evidence.map(item => item.at + ' ' + item.summary));
       }
       return results.join('\n');
@@ -185,7 +182,7 @@ export class InvestigationTools {
         ' 一致：' +
         t.updatedAt.toISOString() +
         ' ' +
-        fields({ kind: t.kind, state: t.state, errorCode: t.errorCode }),
+        fields({ taskId: t.taskId, traceId: t.traceId, kind: t.kind, state: t.state, errorCode: t.errorCode }),
     );
     if (call.tool === 'readBusiness') {
       const dataset = call.args.dataset;
@@ -211,6 +208,7 @@ export class InvestigationTools {
             i.at.toISOString() +
             ' ' +
             fields({
+              id: i.id, taskId: i.taskId, resourceId: i.resourceId, traceId: i.traceId,
               state: i.state,
               errorCode: i.errorCode,
               resource: i.resource,
@@ -235,7 +233,7 @@ export class InvestigationTools {
       for (const trace of (correlated.length ? correlated : direct).slice(0, 3)) {
         const res = await this.service.traceEvidence(trace.trace, summary, signal, userId);
         results.push(
-          '与 ' + trace.loc + ' 同一追踪号：' + res.state,
+          '与 ' + trace.loc + ' 追踪号 ' + trace.trace + '：' + res.state,
           ...res.evidence.map((x) => x.at + ' ' + x.summary),
         );
       }
