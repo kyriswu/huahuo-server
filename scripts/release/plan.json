@@ -1,16 +1,19 @@
 {
   "version": 1,
-  "id": "20261229-sms-resend",
-  "baseRevision": "55df514c0ca0c5f7fc5e472e718df153b3ed12b8",
+  "id": "20261229-app-review-status",
+  "baseRevision": "17937d0e67730625d45ce19ef187a43f6115cc15",
   "services": [
-    "api-server"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261229-app-review-status/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "沿用现有 otp_requests 的有效期、发送状态、手机号锁和 auth_rate_limits。重发确认时仅更新同手机号更早的未消费登录票据。无结构变更、历史修正或回填。"
+      "reason": "审核列表复用 runtime_configuration，缺省时按空列表读取。发布不改存量记录，无迁移或回填。"
     }
   },
   "configuration": {
@@ -31,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 API 处理验证码申请和登录。重发受理后旧票据失效，冷却期重复申请不扣额度并返回剩余秒数。现有 App 读取 Retry-After 和 cooldownSeconds。其他服务继续使用原有错误处理默认值。",
-    "steps": "确认测试成功基准和 0097 账本，复用配置。仅滚动 API，核对旧实例退出、各角色镜像和公开就绪检查。切换期间旧实例仍按原规则处理，待旧实例退出后验收。",
-    "recovery": "遇到异常先核对部署回执和 API 就绪情况，按测试发布流程恢复上一个成功 API 镜像或向前修复。旧版本仍识别已过期票据，回退不恢复旧码，不重放发送或清空计数。"
+    "impact": "API 新增匿名版本审核查询。Admin 新增按平台编辑的列表。Worker 和 Scheduler 均校验共享运行配置，需要识别新增的键。H5 和 Web 不读取此配置。",
+    "steps": "复用现有配置和第 0097 号账本，核对现有表和读写权限。依次切换 Worker、Scheduler、API、Admin，确认各自就绪及旧实例退出。发布成功后可由超级管理员按需配置版本。",
+    "recovery": "新列表默认为空。若已配置且需要回退，先用新 Admin 清空两端列表并保存，再恢复旧读取方，避免旧版本拒绝未知配置键。发生部分切换时核对各角色镜像及回执，保留账本，按现状向前修复。"
   },
   "smoke": "health"
 }
