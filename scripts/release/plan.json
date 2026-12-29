@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261229-image-detail-hide-outline",
-  "baseRevision": "43f65af43a9b6699192210eda354ef1f065dfdf1",
+  "id": "20261229-h5-review-agreements",
+  "baseRevision": "e2f3a791769a314e3bda216432a33651d2db0ceb",
   "services": [
-    "api-server"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅在资产详情 GET 响应中省略图片的纲要分栏和选择记录。保留历史纲要、原文和分栏读写逻辑，无需迁移或回填。"
+      "reason": "本次仅替换测试站两份协议的静态正文及目录。用户同意记录和协议版本沿用现值，无数据变更。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "只有 API 注册资产详情路由。图片的 parts 只含 raw 和 germination，省略 outlineSelection。App 按 parts 生成 Tab，允许缺少纲要和选择记录。其他资产、写接口、异步任务和鉴权保持不变。",
-    "steps": "核对 test 上次成功回执、各角色镜像和 0099 迁移账本，复用当前配置，仅滚动 API。核对副本就绪、旧实例退出和公网健康。无需手动调整。",
-    "recovery": "切换异常先核对部署回执和 API 实际镜像，按发布流程恢复上一成功 API 镜像或向前修复。无需恢复数据或重跑图片解读。"
+    "impact": "H5 的 /terms 和 /privacy 展示审核版。沿用现有路由、客服申诉及声纹与 AI 服务商锚点，接口、任务、配置和登录同意记录兼容。",
+    "steps": "仅滚动 H5 并检查就绪状态。直接打开并刷新两页，核对审核版正文、目录、互链、投诉处理时限和联系方式。",
+    "recovery": "如页面、目录或跳转异常，按最近成功的 H5 回执恢复该角色的镜像，复验就绪状态与两页原文。"
   },
   "smoke": "health"
 }
