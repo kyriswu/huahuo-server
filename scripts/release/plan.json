@@ -1,19 +1,16 @@
 {
   "version": 1,
-  "id": "20261229-app-review-status",
-  "baseRevision": "17937d0e67730625d45ce19ef187a43f6115cc15",
+  "id": "20261229-sms-fixed-phone",
+  "baseRevision": "00e5703c88aad763a88d86fa4af6225a9ec7ed00",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261229-app-review-status/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "审核列表复用 runtime_configuration，缺省时按空列表读取。发布不改存量记录，无迁移或回填。"
+      "reason": "仅调整登录验证码签发时的号码匹配和数字生成，票据存储、查询、消费和限流沿用原逻辑。无结构变更、历史数据修正或回填。"
     }
   },
   "configuration": {
@@ -34,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 新增匿名版本审核查询。Admin 新增按平台编辑的列表。Worker 和 Scheduler 均校验共享运行配置，需要识别新增的键。H5 和 Web 不读取此配置。",
-    "steps": "复用现有配置和第 0097 号账本，核对现有表和读写权限。依次切换 Worker、Scheduler、API、Admin，确认各自就绪及旧实例退出。发布成功后可由超级管理员按需配置版本。",
-    "recovery": "新列表默认为空。若已配置且需要回退，先用新 Admin 清空两端列表并保存，再恢复旧读取方，避免旧版本拒绝未知配置键。发生部分切换时核对各角色镜像及回执，保留账本，按现状向前修复。"
+    "impact": "仅 API 的 IdentityService.sendCode 根据归一化号码选择验证码。测试环境保留现有固定码规则，生产配置仅对指定账号使用固定码。客户端、短信渠道和票据校验不变。此次只发布测试环境。",
+    "steps": "核对测试环境成功版本、各角色镜像及 0097 迁移账本，复用配置。仅滚动 API，确认旧实例退出、API 就绪和公网健康检查。无需人工调整，不发送真实验证码。",
+    "recovery": "异常时先核对测试发布回执和 API 实际镜像，按发布流程恢复上一个成功 API 镜像或向前修复。已签发票据按原有效期校验，无需回滚数据库、重发短信或清空计数。"
   },
   "smoke": "health"
 }

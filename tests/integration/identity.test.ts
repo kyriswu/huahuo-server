@@ -13,6 +13,7 @@ import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { migrate } from '../../src/db/migrate.js';
 import { createDependencies, poolFor } from '../../src/plugins/dependencies.js';
 import { digest } from '../../src/lib/crypto.js';
+import * as appCrypto from '../../src/lib/crypto.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { AdminService } from '../../src/modules/admin/service.js';
@@ -503,7 +504,41 @@ describe('P02 real PG identity and scope',()=>{
   expect(login.statusCode).toBe(401);expect(login.json().error.code).toBe('SMS_CODE_EXPIRED');
   expect(transport.messages.size).toBe(count);
  });
- it('keeps random generation in development and for live tickets',async()=>{
+ it('uses the designated code for the normalized phone without bypassing live delivery or ticket checks',async()=>{
+  // Map a synthetic number to the configured digest so fixtures never contain the real number.
+  const phone=nextPhone(),normalized='+86'+phone,originalDigest=appCrypto.digest;
+  const phoneDigest=vi.spyOn(appCrypto,'digest').mockImplementation(input=>input===normalized
+   ? '36e534dd3c1ccd5ded1a0748325badc07f571cf80b096a5dc810308f32262834' : originalDigest(input));
+  const random=vi.spyOn(identityCrypto,'otpCode').mockReturnValue('004321');
+  const sdkSend=vi.fn<AliyunSmsSdk['sendSmsWithOptions']>().mockResolvedValue(new SendSmsResponse({
+   statusCode:200,body:new SendSmsResponseBody({code:'OK',bizId:'123^fixture',requestId:randomUUID()})}));
+  const sms=new AliyunSmsProvider(apiConfig.smsAliyun,new AliyunSmsService(apiConfig.smsAliyun,{
+   sendSmsWithOptions:sdkSend,querySendDetailsWithOptions:vi.fn()}));
+  const service=new IdentityService(poolFor(apiConfig),{...apiConfig,appEnv:'production'},{sms});
+  try{
+   const first=await service.sendCode({phone,purpose:'sign_in'},remote());
+   expect(first.providerMode).toBe('live');
+   expect(JSON.parse(sdkSend.mock.calls[0]![0].templateParam!).code).toBe('888888');
+   await expect(service.sendCode({phone:normalized,purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_RATE_LIMITED'});
+   expect(sdkSend).toHaveBeenCalledTimes(1);
+   await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[first.smsRequestId]);
+   const resent=await service.sendCode({phone:normalized,purpose:'sign_in'},remote());
+   expect(resent.smsRequestId).not.toBe(first.smsRequestId);
+   expect(JSON.parse(sdkSend.mock.calls[1]![0].templateParam!).code).toBe('888888');
+   const verify=(smsRequestId:string,code:string)=>service.login(loginBody({phone,smsRequestId,code}),remote(),randomUUID());
+   await expect(verify(first.smsRequestId,'888888')).rejects.toMatchObject({code:'SMS_CODE_EXPIRED'});
+   await expect(verify(resent.smsRequestId,'004321')).rejects.toMatchObject({code:'SMS_CODE_INVALID'});
+   await expect(verify(resent.smsRequestId,'888888')).resolves.toMatchObject({firstLogin:true});
+   await expect(verify(resent.smsRequestId,'888888')).rejects.toMatchObject({code:'SMS_CODE_EXPIRED'});
+   expect(random).not.toHaveBeenCalled();
+   const other=nextPhone();
+   const ordinary=await service.sendCode({phone:other,purpose:'sign_in'},remote());
+   expect(JSON.parse(sdkSend.mock.calls[2]![0].templateParam!).code).toBe('004321');
+   await expect(service.login(loginBody({phone:other,smsRequestId:ordinary.smsRequestId,code:'888888'}),remote(),randomUUID()))
+    .rejects.toMatchObject({code:'SMS_CODE_INVALID'});
+  }finally{random.mockRestore();phoneDigest.mockRestore();await service.pool.end();}
+ });
+ it('keeps random generation in development and for ordinary live tickets',async()=>{
   const random=vi.spyOn(identityCrypto,'otpCode').mockReturnValue('004321');
   const capture=recordingSms();
   try{

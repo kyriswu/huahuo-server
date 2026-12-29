@@ -1,3 +1,7 @@
+## 指定号码验证码（2026-12-29）
+
+通过 Apifox New MCP 回读 `POST /api/v1/auth/sms-code` 与 `POST /api/v1/auth/login`。号码匹配仅影响服务端发码，公开请求、响应、错误码和鉴权契约保持不变。接口仍不返回验证码，未改写 Apifox。
+
 ## 登录验证码重发（2026-12-29）
 
 `POST /api/v1/auth/sms-code` 保留 `smsRequestId`。成功和有效幂等重放的 `cooldownSeconds` 均表示当前剩余秒数。冷却期的 `429 SMS_RATE_LIMITED` 使用 `Retry-After` 返回剩余秒数，重复申请不扣额度。重发成功后，`POST /api/v1/auth/login` 对旧票据返回 `401 SMS_CODE_EXPIRED`。详见[重发和幂等规则](runbooks/sms.md#登录验证码)。
