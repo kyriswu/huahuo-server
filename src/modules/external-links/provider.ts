@@ -11,8 +11,8 @@ import type { Lookup } from './types.js';
 type Settings = Pick<AppConfig,'justOneApiToken'|'tikHubApiToken'|'externalLinkProviders'>;
 type Row = Record<string,unknown>;
 
-// Only use a title returned by the configured supplier for this exact public note.
-function noteTitle(data:unknown,id:string) {
+// Use the configured supplier’s signed address or title for this exact public note.
+function noteDetail(data:unknown,id:string) {
   for (const group of (Array.isArray(data) ? data : [data]).map(object)) {
     const items=list(group.note_list ?? group.items ?? [group]);
     for (const entry of items.map(object)) {
@@ -20,10 +20,20 @@ function noteTitle(data:unknown,id:string) {
       if ((note.id ?? note.note_id)!==id ||
           [entry.id,entry.note_id,note.note_id].some(value=>value!=null && value!==id)) continue;
       requirePublic(group,entry,note,object(note.video),object(note.video_info_v2));
+      const signed=noteAddress(note,entry,id);
+      if (signed) return {signed};
       const title=string(note.title).trim();
-      if (title && title.length<=240 && !/[\p{Cc}]/u.test(title)) return title;
+      if (title && title.length<=240 && !/[\p{Cc}]/u.test(title)) return {title};
     }
   }
+}
+
+function noteAddress(note:Row,entry:Row,id:string) {
+  if (note.xsec_token && entry.xsec_token && note.xsec_token!==entry.xsec_token) return;
+  const token=string(note.xsec_token ?? entry.xsec_token);
+  if (!token || token.length>2048 || /[\p{Cc}\s]/u.test(token)) return;
+  const query=new URLSearchParams({xsec_token:token,xsec_source:'pc_search'});
+  return 'https://www.xiaohongshu.com/discovery/item/'+id+'?'+query;
 }
 
 function noteLink(data: Row, id: string) {
@@ -33,10 +43,8 @@ function noteLink(data: Row, id: string) {
     if ((row.model_type != null && row.model_type !== 'note') || (note.id ?? note.note_id) !== id ||
         [row.id,row.note_id,note.note_id].some(value => value != null && value !== id)) continue;
     requirePublic(row,note,object(note.video),object(note.video_info_v2));
-    const token = string(note.xsec_token ?? row.xsec_token);
-    if (!token || token.length > 2048 || /\s/u.test(token)) continue;
-    const query = new URLSearchParams({xsec_token:token,xsec_source:'pc_search'});
-    return 'https://www.xiaohongshu.com/discovery/item/'+id+'?'+query;
+    const signed=noteAddress(note,row,id);
+    if (signed) return signed;
   }
 }
 
@@ -61,10 +69,10 @@ export function createLinkProvider(config: Settings, fetchImpl: typeof fetch = f
     if (!selected || !accessPolicies[platform].providers.includes(selected)) return;
     const request=selected==='justone' ? justOne : selected==='tikhub' ? tikHub : undefined;
     if (!request) return;
-    const call=async(path:string,params:Record<string,string|number>,parse:(data:unknown)=>string|undefined)=>{
+    const call=async<T>(path:string,params:Record<string,string|number>,parse:(data:unknown)=>T|undefined)=>{
       signal.throwIfAborted();
       const started=performance.now();
-      let result:string | undefined;
+      let result:T | undefined;
       try {
         result=parse(await request(path,params,{signal}));
       } catch {
@@ -77,11 +85,12 @@ export function createLinkProvider(config: Settings, fetchImpl: typeof fetch = f
     };
     const first=selected==='justone';
     if (platform==='xiaohongshu') {
-      const keyword=await call(first?'/api/'+justOnePaths.xiaohongshu:tikHubCollection.noteDetail,
-        first?{noteId:itemId}:{note_id:itemId},data=>noteTitle(data,itemId));
-      if (!keyword) return;
+      const detail=await call(first?'/api/'+justOnePaths.xiaohongshu:tikHubCollection.noteDetail,
+        first?{noteId:itemId}:{note_id:itemId},data=>noteDetail(data,itemId));
+      if (detail?.signed) return detail.signed;
+      if (!detail?.title) return;
       return call(first?justOneSearch.xiaohongshu:tikHubCollection.noteSearch,
-        {keyword,page:1},data=>noteLink(object(data),itemId));
+        {keyword:detail.title,page:1},data=>noteLink(object(data),itemId));
     }
     if (platform==='douyin') {
       return call(first?'/api/'+justOnePaths.douyin:tikHubPaths.douyin,

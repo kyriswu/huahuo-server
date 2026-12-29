@@ -12,7 +12,7 @@ export interface LinkTarget extends WorkIdentity {
 }
 
 export type ProbeResult =
-  | {status:'available'; itemId:string; partId?:string}
+  | {status:'available'; itemId:string; partId?:string; verifiedUrl?:string}
   | {status:'expired' | 'unavailable'; reason?:'timeout'|'network_or_page'|'unverified'};
 
 export type LinkProbe = (target:LinkTarget, url:string, signal:AbortSignal) => Promise<ProbeResult>;
