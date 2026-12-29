@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error Protected release tools run directly in Node.
-import { reconcileTestRelease, resolveTestReleaseTrigger } from '../../scripts/release/test-release-trigger.mjs';
+import { checkMainPlans, reconcileTestRelease, resolveTestReleaseTrigger } from '../../scripts/release/test-release-trigger.mjs';
 // @ts-expect-error Protected release tools run directly in Node.
 import { readAppliedReleases, verifyAppliedTarget, verifyUnsubmittedRetry } from '../../scripts/release/test-release-history.mjs';
 
@@ -107,6 +107,35 @@ describe('release decisions from the actual environment and first-parent Git his
     await expect(h.decide(reviewed, h.base, { direct: true })).resolves.toMatchObject({ deploy: true, lane: 'server' });
     const missing = h.commit({ [planFile]: h.plan(h.base, ['api-server', 'worker'], 'missing-sql') });
     await expect(h.decide(missing, h.base, { direct: true })).rejects.toThrow('CUMULATIVE_PLAN_REQUIRED');
+  });
+  it('checks pending services on main and test until the deployment base advances', async () => {
+    const h = history();
+    h.commit({ [planFile]: h.plan(h.base, ['worker'], 'worker'), 'src/worker.ts': 'one' });
+    const api = h.plan(h.base, ['api-server'], 'api');
+    const target = h.commit({ [planFile]: api, 'src/api.ts': 'two' });
+    expect(() => checkMainPlans(JSON.parse(api), h.root)).toThrow('CUMULATIVE_PLAN_REQUIRED');
+    await expect(h.decide(target, h.base, { direct: true })).rejects.toThrow('CUMULATIVE_PLAN_REQUIRED');
+
+    const both = h.plan(h.base, ['worker', 'api-server'], 'combined');
+    h.commit({ [planFile]: both });
+    expect(() => checkMainPlans(JSON.parse(both), h.root)).not.toThrow();
+    const deployed = history();
+    const worker = deployed.commit({ [planFile]: deployed.plan(deployed.base, ['worker'], 'worker'), 'src/worker.ts': 'one' });
+    const afterDeploy = deployed.plan(worker, ['api-server'], 'api-after-worker');
+    const next = deployed.commit({ [planFile]: afterDeploy, 'src/api.ts': 'two' });
+    expect(() => checkMainPlans(JSON.parse(afterDeploy), deployed.root)).not.toThrow();
+    await expect(deployed.decide(next, worker, { direct: true })).resolves.toMatchObject({ deploy: true });
+  });
+  it('drops services when the earlier change was fully reverted before rollout', async () => {
+    const reverted = history();
+    reverted.commit({ [planFile]: reverted.plan(reverted.base, ['worker'], 'worker'), 'src/worker.ts': 'one' });
+    const combined = reverted.plan(reverted.base, ['worker', 'api-server'], 'combined');
+    reverted.commit({ [planFile]: combined, 'src/api.ts': 'two' });
+    rmSync(join(reverted.root, 'src/worker.ts'));
+    const finalPlan = reverted.plan(reverted.base, ['api-server'], 'api');
+    const final = reverted.commit({ [planFile]: finalPlan });
+    expect(() => checkMainPlans(JSON.parse(finalPlan), reverted.root)).not.toThrow();
+    await expect(reverted.decide(final, reverted.base, { direct: true })).resolves.toMatchObject({ deploy: true });
   });
   it('stops when unplanned runtime code follows the last review, even behind another docs merge', async () => {
     const h = history();
