@@ -1,11 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { readRecordingProcessingBatch } from '../funasr/recording-status.js';
+import { assetListMatch, assetMatchProjection, plainText, type AssetMatchHit } from './content-asset-match.js';
 import { linkChannelIconUrl, readLinkCards } from './link-card.js';
 import { sourceKinds } from '../../contracts/asset-source.js';
 import type { JsonValue } from '../app-configs/model.js';
 import { recorderDevicePrefix } from '../recorder-sync/source.js';
 import { photoGallerySql } from './photo-gallery.js';
 import type pg from 'pg';
-import MarkdownIt from 'markdown-it';
 import { DomainError } from '../identity/store.js';
 import { assetSourceReferenceKind } from '../../contracts/asset-source-kind.js';
 import { assetKinds, type AssetKind } from '../../contracts/asset-kind.js';
@@ -23,7 +24,6 @@ const previewSourceLength = 2048;
 // Keep only revision IDs and counts. A warm page needs just the bounded preview from PostgreSQL.
 const recentWordCounts = new Map<string, ReadonlyMap<string, number>>();
 const maxCachedPages = 256;
-const markdown = new MarkdownIt({ html: true });
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/iu;
 interface Cursor { bindingId?: string; assetKind?: string; nameKey?: string; userId: string; createdAt: string; contentAssetId: string }
 
@@ -49,16 +49,7 @@ function decodeCursor(value: string | undefined, userId: string, assetKind?: str
 
 /** A bounded plain-text preview, not a generated summary or canonical contentAsset content. */
 function preview(source: string): string {
-  const text: string[] = [];
-  const collect = (tokens: ReturnType<typeof markdown.parse>) => {
-    for (const token of tokens) {
-      if (token.children) collect(token.children);
-      else if (['text', 'code_inline', 'code_block', 'fence'].includes(token.type)) text.push(token.content);
-      if (token.block || token.type === 'softbreak' || token.type === 'hardbreak') text.push(' ');
-    }
-  };
-  collect(markdown.parse(source, {}));
-  return [...text.join('').replace(/\s+/gu, ' ').trim()].slice(0, CONTENT_ASSET_PREVIEW_LENGTH).join('');
+  return [...plainText(source)].slice(0, CONTENT_ASSET_PREVIEW_LENGTH).join('');
 }
 
 interface ContentAssetListRow {
@@ -66,6 +57,7 @@ interface ContentAssetListRow {
   etag: string; asset_kind: AssetKind; source_kind: string; source_id: string | null; created_at: Date; updated_at: Date;
   cursor_created_at: string; content_cursor: string; preview_markdown: string | null;
   tag_names: string[];
+  match_hit?: AssetMatchHit;
   raw_revision: string | null; file_word_count:number|null; uncounted_markdown: string | null; legacy_link: string | null; has_more: boolean;
 }
 
@@ -133,7 +125,8 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
     : `AND asset.source_kind=ANY($${params.push(sources)}::text[])`;
   const deviceFilter=binding ? `AND asset.source_kind='recorder_card' AND split_part(asset.source_id,'.',1)=$${params.push(recorderDevicePrefix(binding.deviceId))}` : '';
   const term = query && '$' + params.push(query);
-  const fileMatches: string[]=[];
+  const marker = keyword === undefined ? undefined : randomUUID();
+  const fileMatches = new Map<string, string>();
   if (query && keyword!==undefined && config?.manticore && !binding && (!kinds || kinds.includes('file'))) {
     const index=fileDocumentStore(config);
     let last:string|null=null;
@@ -145,12 +138,13 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
           AND d.summary_markdown IS NOT NULL AND ($2::uuid IS NULL OR d.id>$2) ORDER BY d.id LIMIT 128`,[userId,last])).rows;
       if (!documents.length) break;
       const ids:string[]=documents.map(document=>document.id);
-      const matches=await index.searchDistinct(userId,ids,query,ids.length);
-      fileMatches.push(...matches.map(match=>match.documentId));
+      const matches=await index.searchDistinct(userId,ids,query,ids.length,undefined,marker);
+      for (const match of matches) fileMatches.set(match.documentId, match.markedPassage!);
       last=ids.at(-1)!;
     }
   }
-  const fileFilter=fileMatches.length ? ` OR raw.file_document_id=ANY($${params.push(fileMatches)}::uuid[])` : '';
+  const fileIds = fileMatches.size ? `$${params.push([...fileMatches.keys()])}::uuid[]` : undefined;
+  const fileFilter = fileIds ? ` OR raw.file_document_id=ANY(${fileIds})` : '';
   const contentFilter = term && keyword !== undefined ? `
     OR EXISTS (
       SELECT 1 FROM content_asset_tags membership
@@ -210,6 +204,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
     values: params,
     text: `WITH candidates AS MATERIALIZED (${candidatePage})
     SELECT page.content_asset_id,page.title,page.state,page.content_asset_revision_id,page.etag,
+      ${term && keyword !== undefined ? assetMatchProjection(term, fileIds) + ' AS match_hit,' : ''}
       page.asset_kind,page.source_kind,page.source_id,page.created_at,page.updated_at,
       to_char(page.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
       (SELECT count(*) > ${CONTENT_ASSET_PAGE_SIZE} FROM candidates) AS has_more,
@@ -242,6 +237,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   if (recentWordCounts.size > maxCachedPages) recentWordCounts.delete(recentWordCounts.keys().next().value!);
   return {
     items: rows.map(asset => ({
+      ...(asset.match_hit && {match: assetListMatch(asset.match_hit, query!, marker!, fileMatches)}),
       tags: asset.tag_names.map(displayName => ({ displayName })),
       wordCount: String(asset.raw_revision ? counts.get(asset.raw_revision)! : 0),
       contentAssetId: asset.content_asset_id, folderId: asset.active_folder_id, title: asset.title, state: asset.state,

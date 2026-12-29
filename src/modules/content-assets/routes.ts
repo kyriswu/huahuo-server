@@ -22,6 +22,7 @@ import { contentAssetImageViews, contentAssetListImageViews, listThumbnailLimit,
 import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './content-asset-detail-view.js';
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
+import { ASSET_SNIPPET_LENGTH, assetMatchSources } from './content-asset-match.js';
 import { withRequestCancellation } from '../../http/request-cancellation.js';
 import { createBackgroundReadGate, withBackgroundRead } from '../../http/background-reads.js';
 import type { WorkGate } from '../../lib/work-gate.js';
@@ -113,7 +114,15 @@ const contentAssetDetail=Type.Object({
  processing:Type.Optional(AssetProcessingSchema),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,content:Type.Union([ContentAssetDisplayContentSchema,Type.Null()]),
 },{additionalProperties:true});
 const decimalCount = Type.String({pattern:'^(0|[1-9][0-9]*)$'});
+const assetMatchSchema = Type.Object({
+ source: Type.Union(assetMatchSources.map(source => Type.Literal(source))),
+ snippet: Type.String({minLength:1, maxLength:ASSET_SNIPPET_LENGTH, description:'包含命中文本的纯文本片段。'}),
+ highlights: Type.Array(Type.Object({
+  start: Type.Integer({minimum:0}), end: Type.Integer({minimum:1}),
+ }, Strict), {minItems:1, description:'相对于 snippet 的 UTF-16 下标，包含 start，不包含 end。'}),
+}, {...Strict, description:'仅 keyword 查询返回。多处命中时优先展示标题、标签、正文、原文件名中的第一处。'});
 const contentAssetListItem=Type.Object({
+ match:Type.Optional(assetMatchSchema),
  tags:Type.Array(Type.Object({displayName:Type.String()},Strict)),
  wordCount:decimalCount, imageCount:Type.Optional(decimalCount), durationMs:Type.Optional(decimalCount),
  thumbnails:Type.Array(Type.Object({url:imageUrl},Strict), { maxItems: listThumbnailLimit, description: '按原图顺序返回前两张可用缩略图。imageCount 为原图总数。' }),
@@ -262,7 +271,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
      description: '单独传时匹配任一来源。与 assetKind 同传时数量须相同，匹配任一完整的类型和来源组合。'})),
     name: Type.Optional(Text(100)),
     keyword: Type.Optional(Type.String({minLength: 1, maxLength: 100, pattern: '^(?=[^\\u0000]*$)\\s*\\S',
-     description: '不区分大小写，按字面匹配资产标题、原文件名、正文或关联标签名称。'})),
+     description: '匹配标题、原文件名、正文或标签，返回 match。已索引文件正文按分词匹配，其余按字面匹配，忽略大小写。'})),
    }, Strict),
    response: {200: Envelope(Type.Object({
     items: Type.Array(contentAssetListItem, {maxItems: CONTENT_ASSET_PAGE_SIZE}),

@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261229-client-log-phone",
-  "baseRevision": "2f0b7f39a2e6ec5f439278b9fbbf96c03ed48250",
+  "id": "20261229-asset-keyword-match",
+  "baseRevision": "5615f33b201fed3cbebafc495160a68fd3f7d2bd",
   "services": [
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "用户日志列表仅查询已验证的脱敏手机号，沿用用户列表的身份表和索引。现有日志按查询时的绑定关系显示，无需迁移或回填。"
+      "reason": "资产列表按已有字段只读提取命中位置和原文片段，文件复用已发布的 Manticore 索引。无写入、迁移、回填或索引重建。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Admin 的用户日志列表增加可空的 phoneMasked 字段和手机号列。旧页面忽略新增字段，读取权限、下载、App 登记接口和异步任务保持不变。",
-    "steps": "仅滚动 Admin，核对镜像和就绪状态。检查用户日志中手机号位于用户 ID 右侧，无已验证号码时显示未绑定，并复核分页和权限。",
-    "recovery": "若列表读取或页面展示异常，按上一成功回执恢复 Admin 镜像并复核就绪状态及用户日志列表，无需恢复数据。"
+    "impact": "仅 API 在资产列表 keyword 查询中返回可选 match。旧客户端忽略新字段，普通列表、name 筛选、预览、分页和鉴权不变。文件索引只在此查询启用高亮，任务与其他角色行为不变。",
+    "steps": "核对现有配置、迁移账本及各角色镜像，单独滚动 API，检查新副本就绪、旧副本退出和公网入口。客户端搜索页可按 match.snippet 与 UTF-16 区间接入。",
+    "recovery": "若片段或文件搜索异常，按上次成功回执核对 API 镜像和实际切换状态，提交修复版本并复验列表。无需回滚数据库或重建索引。"
   },
   "smoke": "health"
 }

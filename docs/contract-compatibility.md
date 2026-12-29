@@ -1,3 +1,9 @@
+## 资产列表搜索命中片段（2026-12-29）
+
+`GET /api/v1/content-assets` 仅传入 `keyword` 时在每条资产卡片上增加 [`match`](content-assets.md#资产列表关键字搜索)。包含来源、纯文本片段及片段内的 UTF-16 高亮区间。请求、鉴权、状态码、筛选排序、分页、`preview` 和标签顺序保持不变。
+
+通过 Apifox New MCP 更新并回读花火AI `main` 的[读取资产列表](https://app.apifox.com/project/8965877/apis/api-539018656)，补齐现有响应的可空 `folderId`、文件正文分词说明及关键词搜索示例。普通列表与搜索示例均通过服务端 OpenAPI 和回读的响应 Schema 校验。
+
 ## 三方平台统一管理（2026-12-29）
 
 管理端 `GET /admin/api/v1/link-providers` 增加采集配置、凭据状态与按业务区分的接口统计。新增 `PUT /admin/api/v1/link-providers/collection/:source`。管理端 `/admin/api/v1/collection-config` 不再读取或接受供应商字段，升级时刷新旧页面。花火客户端既有接口契约不变。新增的原文访问入口见下方说明。[配置与迁移](acceptance/data-providers.md)
