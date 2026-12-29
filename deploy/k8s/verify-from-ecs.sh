@@ -27,11 +27,14 @@ previous_queue_code=
 queue_baseline=null
 rollout=${2:-}
 progress_pid=
+registry_config=
+managed_smoke=false
 exec 3>&1
 report() {
   local status=$?
   local detail
   trap - EXIT
+  if [[ -n "$registry_config" ]]; then rm -rf -- "$registry_config"; fi
   if [[ -n "$progress_pid" ]]; then finish_release_progress "$status"; fi
   if ((status == 0)); then
     if [[ -z "$failure_report" ]] || ! detail=$(jq -ce \
@@ -129,7 +132,11 @@ case "$bootstrap" in
       printf '%s\n' 'The first ACK release is already recorded.'
       exit 1
     fi
-    verification_args+=(--bootstrap-empty-db)
+    if [[ "$environment" == production && "${HUAHUO_PRODUCTION_DB_PREPARED:-false}" == true ]]; then
+      verification_args+=(--bootstrap-prepared-db)
+    else
+      verification_args+=(--bootstrap-empty-db)
+    fi
     db_target
     ;;
   *) printf '%s\n' 'The ACK bootstrap setting must be true or false.'; exit 1 ;;
@@ -138,6 +145,12 @@ esac
 # The fixed caller has verified successful push CI for the selected branch.
 # Recheck the tip on the build host and use only the committed Git archive.
 verify_branch_tip() {
+  if [[ "$environment" == production ]]; then
+    curl --disable --noproxy '*' --proto '=https' -fsS --max-time 12 --max-filesize 2000000 \
+      https://api.github.com/repos/kyriswu/huahuo-server/git/ref/heads/main |
+      jq -e --arg sha "$sha" '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha==$sha' >/dev/null
+    return
+  fi
   git -C "$source_dir" fetch --quiet --no-tags origin "refs/heads/$branch"
   if [[ "$(git -C "$source_dir" rev-parse --verify FETCH_HEAD)" != "$sha" ]]; then
     printf '%s\n' 'The requested candidate is no longer the branch tip.'
@@ -178,6 +191,10 @@ else
 fi
 chmod 0700 "$credentials_dir"
 export KUBECONFIG="$credentials_dir/$environment-kubeconfig"
+if [[ "$environment" == production ]]; then
+  registry_config=$(mktemp -d "$state_dir/registry.XXXXXXXX")
+  export DOCKER_CONFIG="$registry_config"
+fi
 if ! credential_result=$(bash "$control_dir/refresh-test-credentials.sh" cn-beijing \
     "$cluster" "$KUBECONFIG" "$context" 2>&1); then
   reason=CREDENTIAL_REFRESH_FAILED
@@ -229,7 +246,7 @@ gateway_smoke() {
     --resolve "$gateway_host:443:127.0.0.1" -o "$response" -w '%{http_code}' "$gateway/api/v1/me/status") || status=000
   if [[ "$status" != 401 ]] || ! jq -se 'length==1 and (.[0] | .success==false and .error.code=="UNAUTHORIZED")' "$response" >/dev/null; then
     rm -f -- "$response"
-    printf '%s\n' 'The test gateway did not reject an anonymous request as expected.' >&2
+    printf '%s\n' 'The gateway did not reject an anonymous request as expected.' >&2
     return 1
   fi
   rm -f -- "$response"
@@ -393,10 +410,15 @@ if [[ -n "$rollout" ]]; then
 fi
 if [[ "$environment" == production ]]; then
   stage=gateway-preflight
-  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --env-file "$smoke_env" --env "SMOKE_BASE_URL=$gateway" \
-    --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
-    "$image" node --input-type=module -e 'import {readSmokeConfig} from "/tmp/release-smoke.mjs"; readSmokeConfig()'
+  if [[ "${HUAHUO_PRODUCTION_MANAGED_SMOKE:-false}" == true ]]; then
+    managed_smoke=true
+    verification_args+=(--smoke-identity "$smoke_env")
+  else
+    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+      --env-file "$smoke_env" --env "SMOKE_BASE_URL=$gateway" \
+      --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
+      "$image" node --input-type=module -e 'import {readSmokeConfig} from "/tmp/release-smoke.mjs"; readSmokeConfig()'
+  fi
 fi
 if [[ "$update_h5" == true ]]; then
   stage=h5-preflight
@@ -433,7 +455,10 @@ if [[ -n "$rollout" || "$environment" == production ]]; then
   stage=gateway-smoke
   release_progress gateway
   gateway_smoke
-  if [[ -z "$approval" && -n "$smoke_env" ]]; then
+  if [[ "$managed_smoke" == true ]]; then
+    python3 "$control_dir/verify-candidate.py" --context "$context" --image "$image" \
+      --smoke-only --smoke-identity "$smoke_env"
+  elif [[ -z "$approval" && -n "$smoke_env" ]]; then
     docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
       --env-file "$smoke_env" --env "SMOKE_BASE_URL=$gateway" \
       --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
@@ -457,6 +482,13 @@ if [[ "$update_web" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; the
   stage=web-rollout
   release_progress changing web
   python3 "$control_dir/release-h5.py" --role web --context "$context" --image "$image"
+  if [[ "$environment" == production ]]; then
+    for web_host in huahuoai.net www.huahuoai.net; do
+      curl --noproxy '*' --resolve "$web_host:443:127.0.0.1" -fsS --max-time 8 \
+        "https://$web_host/health/ready" |
+        jq -e '.success==true and .data.service=="huahuo-web" and .data.status=="ready"' >/dev/null
+    done
+  fi
   release_progress checked web
 fi
 

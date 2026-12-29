@@ -132,6 +132,24 @@ jq -e --arg sa "$service_account" '.status.userInfo.username == ("system:service
   "$stage/identity.json" >/dev/null 2>&1
 [[ $(KUBECTL_KUBERC=false "${kube[@]}" auth can-i get deployment/huahuo-api 2>/dev/null) == yes ]] || exit 1
 
+if [[ "${HUAHUO_RELEASE_ENVIRONMENT:-test}" == production && -n "${DOCKER_CONFIG:-}" ]]; then
+  failure=TEST_ACK_CREDENTIAL_ACR_FAILED
+  [[ "$DOCKER_CONFIG" == /var/lib/huahuo-production-ack/registry.???????? && -d "$DOCKER_CONFIG" &&
+     -O "$DOCKER_CONFIG" && ! -L "$DOCKER_CONFIG" && ! -e "$DOCKER_CONFIG/config.json" ]] || exit 1
+  repository=${HUAHUO_PRODUCTION_ACR_REPOSITORY:?}
+  [[ "$repository" == huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-server &&
+     "${HUAHUO_PRODUCTION_ACR_INSTANCE:?}" =~ ^cri-[a-z0-9]+$ ]] || exit 1
+  scope=(--endpoint "cr.$region.aliyuncs.com" --RegionId "$region" --InstanceId "$HUAHUO_PRODUCTION_ACR_INSTANCE")
+  aliyun cr GetRepository "${scope[@]}" --RepoNamespaceName huahuo --RepoName huahuo-server 2>/dev/null |
+    jq -e '.IsSuccess and .RepoType=="PRIVATE" and .RepoStatus=="NORMAL"' >/dev/null
+  aliyun cr GetAuthorizationToken "${scope[@]}" --ExpiresInHours 1 2>/dev/null |
+    jq -e --arg registry "${repository%%/*}" '
+      select(.IsSuccess==true and .ExpireTime > (now*1000) and
+        (.TempUsername | length>0) and (.AuthorizationToken | length>0)) |
+      {auths:{($registry):{auth:((.TempUsername+":"+.AuthorizationToken)|@base64)}}}
+    ' >"$DOCKER_CONFIG/config.json"
+fi
+
 failure=TEST_ACK_CREDENTIAL_WRITE_FAILED
 chmod 0600 "$stage/candidate"
 mv -f -- "$stage/candidate" "$destination"

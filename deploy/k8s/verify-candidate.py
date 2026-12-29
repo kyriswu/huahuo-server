@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+import ipaddress
 import json
 import os
 import re
@@ -44,6 +45,16 @@ try {
       || decodeURIComponent(url.pathname.slice(1)) !== database
       || decodeURIComponent(url.username) !== expectedRole) throw new Error();
   if (['api-server', 'worker'].includes(config.role) && config.storageDriver === 'local') throw new Error();
+
+  if (config.appEnv === 'production' && ['api-server', 'worker'].includes(config.role)) {
+    const {MILVUS_ADDRESS, ZILLIZ_ENDPOINT, VOICEPRINT_MILVUS_DATABASE} = process.env;
+    if (!/^in[0-9]+-[a-f0-9]+-privatelink\\.ali-cn-beijing\\.vectordb\\.zilliz\\.com\\.cn:19530$/.test(MILVUS_ADDRESS)
+        || ZILLIZ_ENDPOINT !== 'https://' + MILVUS_ADDRESS || !config.milvus.tls
+        || config.milvus.database !== 'huahuo_online' || VOICEPRINT_MILVUS_DATABASE !== config.milvus.database) {
+      console.error(JSON.stringify({status: 'failed', code: 'INVALID_CONFIG:PRODUCTION_ZILLIZ_TARGET'}));
+      process.exit(1);
+    }
+  }
 
   url.port = port;
   const pool = poolFor({...config, databaseUrl: url.href});
@@ -157,12 +168,15 @@ def submit_job(context, job):
     return f"job/{name}"
 
 
-def create_job(context, role, stage, workload_pod, target=None, *, rollout=False):
+def create_job(context, role, stage, workload_pod, target=None, *, rollout=False, smoke_identity=None):
     container = dict(workload_pod["containers"][0])
     for key in ("args", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe", "ports"):
         container.pop(key, None)
     container.update(command=["node", "dist/entrypoints/release-gate.js", stage], imagePullPolicy="Always")
-    if target is not None:
+    if smoke_identity is not None:
+        program = Path(__file__).with_name("production-smoke.mjs").read_text()
+        container["command"] = ["node", "--input-type=module", "-e", program, stage, *smoke_identity]
+    elif target is not None:
         container["command"] = target_command(role, target, "rollout-config" if rollout else "config")
     pod = {
         **workload_pod,
@@ -184,6 +198,32 @@ def create_job(context, role, stage, workload_pod, target=None, *, rollout=False
         },
     }
     return submit_job(context, job)
+
+
+def production_smoke(context, image, identity_file, stage):
+    # Only IDs cross the Job boundary. The signing key and access token stay in the API container.
+    lines = identity_file.read_text().splitlines()
+    keys = ("SMOKE_USER_ID", "SMOKE_WORKSPACE_ID")
+    if len(lines) != len(keys) or not all(
+            re.fullmatch(key + r"=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", line)
+            for key, line in zip(keys, lines)):
+        raise VerificationError("invalid production smoke identity")
+    identity = [line.split("=")[1] for line in lines]
+    pod = read_workload(context, "api", image)["spec"]["template"]["spec"]
+    gateway_ip = os.getenv("HUAHUO_PRODUCTION_GATEWAY_IP")
+    if gateway_ip:
+        try:
+            address = ipaddress.IPv4Address(gateway_ip)
+        except ValueError:
+            raise VerificationError("invalid private gateway address") from None
+        if not address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified:
+            raise VerificationError("invalid private gateway address")
+        # Only this Job uses the internal route. Preserve the public Host, TLS SNI and certificate validation.
+        pod["hostAliases"] = [{"ip": str(address), "hostnames": ["api.huahuoai.net"]}]
+    job = create_job(context, "api", stage, pod, smoke_identity=identity)
+    if not wait_for_job(context, job):
+        raise VerificationError(f"{stage} failed ({job})")
+    print(f"Verified api/{stage} ({job})", flush=True)
 
 
 def pending_pod_reason(context, job, timeout):
@@ -343,14 +383,53 @@ def check_shared_resources(context, workloads):
     kubectl(context, "read workload ServiceAccount", "get", "serviceaccount/sa-huahuo-server", "-o", "name")
 
 
-def check_initial_cluster(context, workloads):
+def check_initial_cluster(context, workloads, *, worker_digest=None):
     check_shared_resources(context, workloads)
+    worker = None
     for role in RUNTIME_ROLES:
-        if kubectl(context, "check for existing application Deployment", "get", f"deployment/huahuo-{role}",
-                   "--ignore-not-found", "-o", "name").strip():
+        source = kubectl(context, "check for existing application Deployment", "get", f"deployment/huahuo-{role}",
+                         "--ignore-not-found", "-o", "json")
+        if not source.strip():
+            continue
+        if role != "worker" or not worker_digest:
             raise VerificationError("the first release requires no existing Server Deployments")
-    if kubectl(context, "check for existing Server Pods", "get", "pods", "-l", "app.kubernetes.io/name=huahuo-server", "-o", "name").strip():
-        raise VerificationError("existing Server or migration Pods require inspection before a first release")
+        worker = parse_object(source, "read first release worker")
+    pods = parse_object(kubectl(context, "check for existing Server Pods", "get", "pods", "-l",
+                                "app.kubernetes.io/name=huahuo-server", "-o", "json"), "read Server Pods")["items"]
+    if not worker_digest:
+        if pods:
+            raise VerificationError("existing Server or migration Pods require inspection before a first release")
+        return None
+
+    # Resume only the reviewed Worker left by the interrupted first rollout.
+    if not worker or not re.fullmatch(r"sha256:[a-f0-9]{64}", worker_digest):
+        raise VerificationError("the first release worker and its original digest are required")
+    candidate = workloads["worker"]["spec"]
+    live = worker["spec"]
+    template = live["template"]["spec"]
+    expected = candidate["template"]["spec"]
+    container, = template["containers"]
+    target, = expected["containers"]
+    volumes = copy.deepcopy(expected.get("volumes", []))
+    for volume in volumes:
+        if "configMap" in volume:
+            volume["configMap"].setdefault("defaultMode", 0o644)
+    image = target["image"].split("@")[0] + "@" + worker_digest
+    if (worker["metadata"].get("deletionTimestamp") or not deployment_ready(worker)
+            or live["replicas"] != 1 or live["selector"] != candidate["selector"]
+            or live["strategy"] != candidate["strategy"] or template.get("initContainers")
+            or template.get("volumes", []) != volumes
+            or any(template.get(k) != expected.get(k) for k in ("nodeSelector", "serviceAccountName"))
+            or any(container.get(k) != target.get(k)
+                   for k in ("name", "command", "args", "env", "envFrom", "volumeMounts"))
+            or container["image"] != image):
+        raise VerificationError("existing worker does not match the prepared first release")
+    owned = deployment_pods(context, "worker", worker)
+    if (len(pods) != 1 or len(owned) != 1 or owned[0]["metadata"]["uid"] != pods[0]["metadata"]["uid"]
+            or owned[0]["metadata"].get("deletionTimestamp") or not pod_uses_image(owned[0], "worker", image)):
+        raise VerificationError("unexpected Pods during first release recovery")
+    patch_image(context, "worker", worker, target["image"], dry_run=True)
+    return worker
 
 
 def migrate_empty_database(context, workload, target):
@@ -435,11 +514,18 @@ def migrate_existing_database(context, workload, target, history, progress, *, m
         raise wrapped from None
 
 
-def deploy_first(context, workloads):
+def deploy_first(context, workloads, worker=None):
     for role in RELEASE_ORDER:
-        kubectl(context, f"create {role} Deployment", "create", "-f", "-", source=json.dumps(workloads[role]))
-        kubectl(context, f"wait for {role} readiness", "rollout", "status", f"deployment/huahuo-{role}",
-                f"--timeout={ROLLOUT_SECONDS}s", timeout=ROLLOUT_SECONDS + 5)
+        workload = workloads[role]
+        image = workload["spec"]["template"]["spec"]["containers"][0]["image"]
+        if role == "worker" and worker:
+            updated = patch_image(context, role, worker, image)
+        else:
+            operation = f"create {role} Deployment"
+            updated = parse_object(kubectl(context, operation, "create", "-f", "-", "-o", "json",
+                                           source=json.dumps(workload)), operation)
+        # Use named reads and the same owned-Pod checks as subsequent releases.
+        wait_for_rollout(context, role, updated, image, set(), time.monotonic() + ROLLOUT_SECONDS)
     print(f"Created four {ENVIRONMENT} Server Deployments and verified their readiness", flush=True)
 
 
@@ -511,6 +597,27 @@ def prepare_rollout(context, workloads, image, *, roles=RELEASE_ORDER, resume_qu
         pods[role] = {**template, "containers": [{**containers[0], "image": image}]}
     for role in roles:
         patch_image(context, role, deployments[role], image, dry_run=True)
+    return deployments, pods
+
+
+def prepare_runtime_resume(context, workloads, image, digest):
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise VerificationError("invalid initial runtime image digest")
+    deployments, pods = prepare_rollout(context, workloads, image)
+    previous_image = image.split("@")[0] + "@" + digest
+    expected = set()
+    for role, deployment in deployments.items():
+        live = deployment_pods(context, role, deployment)
+        if (len(live) != 1 or deployment["spec"]["replicas"] != 1
+                or not pod_uses_image(deployment["spec"]["template"], role, previous_image)
+                or not pod_uses_image(live[0], role, previous_image)
+                or live[0]["metadata"].get("deletionTimestamp")):
+            raise VerificationError(f"unexpected {role} workload during first release recovery")
+        expected.add(live[0]["metadata"]["uid"])
+    actual = parse_object(kubectl(context, "check for unexpected Server Pods", "get", "pods", "-l",
+                                "app.kubernetes.io/name=huahuo-server", "-o", "json"), "read Server Pods")
+    if {item["metadata"]["uid"] for item in actual["items"]} != expected:
+        raise VerificationError("unexpected Pods during first release recovery")
     return deployments, pods
 
 
@@ -756,6 +863,10 @@ def main():
                         help="Reviewed plan services to update; static web services are released by the caller")
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh database")
+    release_mode.add_argument("--bootstrap-prepared-db", action="store_true",
+                             help="Verify a fully migrated production database before its first deployment")
+    release_mode.add_argument("--smoke-only", action="store_true", help="Run the authenticated production smoke checks")
+    parser.add_argument("--smoke-identity", type=Path, help="Private file containing the dedicated user and workspace IDs")
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing Deployments by digest")
     parser.add_argument("--check-external", action="store_true",
                         help="Run the reviewed plan's external checks even when API is not updated")
@@ -771,6 +882,11 @@ def main():
     parser.add_argument("--resume-queue-maintenance", action="store_true",
                         help="Resume the approved 0052 maintenance from verified paused test deployments")
     args = parser.parse_args()
+    initial = args.bootstrap_empty_db or args.bootstrap_prepared_db
+    if (args.bootstrap_prepared_db or args.smoke_only or args.smoke_identity) and ENVIRONMENT != "production":
+        parser.error("prepared bootstrap and managed smoke require production")
+    if args.smoke_only and not args.smoke_identity:
+        parser.error("--smoke-only requires --smoke-identity")
     if not args.context.strip():
         parser.error("--context cannot be empty")
     if args.rollout_timeout is not None and (not args.rollout_existing or not 1 <= args.rollout_timeout <= MAX_ROLLOUT_SECONDS):
@@ -799,7 +915,7 @@ def main():
     target = None
     if ENVIRONMENT == "production" and maintenance:
         parser.error("test maintenance is unavailable for production")
-    if args.bootstrap_empty_db or args.rollout_existing:
+    if initial or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", args.expected_database or "")):
             parser.error("deployment requires an explicit database host and name")
@@ -808,23 +924,34 @@ def main():
             parser.error("database port must be between 1 and 65535")
         target = (args.expected_db_host, port, args.expected_database)
     elif any(value is not None for value in (args.expected_db_host, args.expected_db_port, args.expected_database)):
-        parser.error("database target options require --bootstrap-empty-db or --rollout-existing")
+        parser.error("database target options require bootstrap or --rollout-existing")
     runtime_checks = tuple(role for role in RUNTIME_ROLES if not args.rollout_existing or role in roles)
     verification_roles = (*runtime_checks, "migrate")
     progress = {"database": "not-started", "deployments": "not-started"}
     preflight_started = time.monotonic()
     rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
     try:
+        if args.smoke_only:
+            production_smoke(args.context, args.image, args.smoke_identity, "smoke")
+            return 0
         workloads = {role: read_workload(args.context, role, args.image) for role in ROLES}
         pods = {role: workload["spec"]["template"]["spec"] for role, workload in workloads.items()}
-        if args.bootstrap_empty_db:
-            check_initial_cluster(args.context, workloads)
+        runtime_digest = os.getenv("HUAHUO_PRODUCTION_BOOTSTRAP_RUNTIME_DIGEST") if args.bootstrap_prepared_db else None
+        worker_digest = os.getenv("HUAHUO_PRODUCTION_BOOTSTRAP_WORKER_DIGEST") if args.bootstrap_prepared_db else None
+        if runtime_digest and worker_digest:
+            raise VerificationError("ambiguous first release recovery target")
+        if runtime_digest:
+            deployments, live_pods = prepare_runtime_resume(args.context, workloads, args.image, runtime_digest)
+            pods.update(live_pods)
+        elif initial:
+            worker = check_initial_cluster(args.context, workloads, worker_digest=worker_digest)
         if args.rollout_existing:
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles,
                                                      resume_queue=args.resume_queue_maintenance)
             pods.update(live_pods)
         for role in verification_roles:
-            check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing, maintenance=maintenance)
+            check(args.context, role, "config", pods[role], target,
+                  rollout=args.rollout_existing or args.bootstrap_prepared_db, maintenance=maintenance)
         if not args.bootstrap_empty_db:
             history = check(args.context, "migrate", "db-preflight", pods["migrate"],
                             allowed_migrations=args.maintenance_migrations or args.automatic_migrations or (),
@@ -858,8 +985,15 @@ def main():
             check(args.context, role, "db-verify", pods[role])
         for role in runtime_checks:
             check(args.context, role, "runtime", pods[role])
-        if args.bootstrap_empty_db:
-            deploy_first(args.context, workloads)
+        if args.smoke_identity:
+            production_smoke(args.context, args.image, args.smoke_identity, "smoke-preflight")
+        if initial:
+            progress["deployments"] = "started"
+            if runtime_digest:
+                deploy_existing(args.context, deployments, args.image, rollout_timeout)
+            else:
+                deploy_first(args.context, workloads, worker)
+            progress["deployments"] = "complete"
         if args.rollout_existing:
             if args.rollout_deadline is not None and time.time() + rollout_timeout + 60 > args.rollout_deadline:
                 error = VerificationError("not enough command time remains for the rollout and gateway check")

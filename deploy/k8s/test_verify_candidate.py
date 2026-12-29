@@ -30,11 +30,35 @@ class VerifierJobDiagnosticsTest(unittest.TestCase):
                 manifest = release.run([release.sys.executable, str(Path(__file__).with_name("render.py")),
                                         role, "--image", NEW, "--environment", "production"], "render")
                 self.assertIn("value: production", manifest)
-                self.assertNotIn("hzkeyouxiang.cn", manifest)
+                self.assertNotIn("hzkeyouxiang.cn", manifest.replace("https://auth.hzkeyouxiang.cn", ""))
+                if role in ROLES:
+                    self.assertIn('name: REDIS_KEY_PREFIX\n              value: "huahuo-online"', manifest)
+                if role in ("api", "worker"):
+                    self.assertNotIn("vectordb.zilliz.com.cn", manifest)
+                    for key in ("MILVUS_ADDRESS", "ZILLIZ_ENDPOINT"):
+                        self.assertEqual(manifest.count(f"name: {key}"), 1)
+                        self.assertIn(f"name: huahuo-api-env\n                  key: {key}", manifest)
+                    self.assertIn('value: "http://huahuo-agent:4111"', manifest)
+                    self.assertIn('value: "http://huahuo-voiceprint.ns-applications.svc.cluster.local:8000"', manifest)
+                    for key in ("MILVUS_DATABASE", "VOICEPRINT_MILVUS_DATABASE"):
+                        self.assertIn(f'name: {key}\n              value: "huahuo_online"', manifest)
+                if role == "admin":
+                    for key in ("HUAHUO_AUTH_URL", "HUAHUO_AUTH_PUBLIC_ORIGIN"):
+                        self.assertIn(f'name: {key}\n              value: "https://auth.hzkeyouxiang.cn"', manifest)
                 if role == "h5":
                     self.assertIn("https://h5.huahuoai.net", manifest)
                 if role == "migrate":
                     self.assertIn("config.appEnv !== 'production'", manifest)
+
+    def test_test_workloads_keep_their_own_service_settings(self):
+        for role in ROLES:
+            manifest = release.run([release.sys.executable, str(Path(__file__).with_name("render.py")),
+                                    role, "--image", NEW, "--environment", "test"], "render")
+            self.assertIn("value: test", manifest)
+            self.assertNotIn("huahuo_online", manifest)
+            self.assertNotIn("huahuo-online", manifest)
+            self.assertNotIn("-privatelink.", manifest)
+            self.assertNotIn("https://auth.hzkeyouxiang.cn", manifest)
 
     def test_reports_the_worker_outline_collection_check(self):
         source = {"status": "passed", "stage": "config", "role": "worker",
@@ -498,6 +522,122 @@ class ExistingRolloutTest(unittest.TestCase):
                 self.assertNotEqual(result, 0)
                 self.assertEqual(cluster.live, before)
                 self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_first_release_waits_using_named_reads_without_deployment_list_or_watch(self):
+        cluster = FakeCluster()
+        manifests = {role: cluster.candidate(role) for role in ROLES}
+
+        def kube(context, operation, *args, **kw):
+            if args[0] == "create":
+                manifest = json.loads(kw["source"])
+                cluster.live[manifest["metadata"]["name"].removeprefix("huahuo-")] = manifest
+                return json.dumps(manifest)
+            self.assertEqual(args[0], "get")
+            self.assertNotEqual(args[1], "deployments")
+            return cluster.kubectl(context, operation, *args, **kw)
+
+        with patch.object(release, "kubectl", side_effect=kube):
+            release.deploy_first("test-ack", manifests)
+        self.assertTrue(all(release.deployment_ready(item) for item in cluster.live.values()))
+
+    def test_first_release_resumes_only_the_pinned_ready_worker(self):
+        cluster = FakeCluster()
+        manifests = {role: cluster.candidate(role) for role in ROLES}
+        digest = OLD.split("@")[1]
+        worker = cluster.live["worker"]
+        pod = cluster.pod("worker", False)
+
+        def kube(context, operation, *args, **kw):
+            if args[:2] == ("get", "pods"):
+                return json.dumps({"items": [pod]})
+            if args[:2] in (("get", "deployment/huahuo-api"), ("get", "deployment/huahuo-scheduler"),
+                             ("get", "deployment/huahuo-admin")):
+                return ""
+            return cluster.kubectl(context, operation, *args, **kw)
+
+        with patch.object(release, "kubectl", side_effect=kube):
+            with self.assertRaises(release.VerificationError):
+                release.check_initial_cluster("test-ack", manifests)
+            with self.assertRaises(release.VerificationError):
+                release.check_initial_cluster("test-ack", manifests, worker_digest=NEW.split("@")[1])
+            self.assertEqual(cluster.events, [])
+            self.assertEqual(release.check_initial_cluster("test-ack", manifests, worker_digest=digest), worker)
+            self.assertEqual(cluster.events, ["dry:worker"])
+            pod["metadata"]["uid"] = "unexpected"
+            with self.assertRaises(release.VerificationError):
+                release.check_initial_cluster("test-ack", manifests, worker_digest=digest)
+
+    def test_prepared_first_release_requires_complete_history_and_never_migrates(self):
+        arguments = ["verify-candidate.py", "--context", "production", "--image", NEW,
+                     "--bootstrap-prepared-db", "--expected-db-host", "db.example", "--expected-database", "prod"]
+        workload = {"spec": {"template": {"spec": {}}}}
+        with (patch.object(release.sys, "argv", arguments),
+              patch.object(release, "ENVIRONMENT", "production"),
+              patch.object(release, "read_workload", return_value=workload),
+              patch.object(release, "check_initial_cluster") as initial,
+              patch.object(release, "check") as check,
+              patch.object(release, "migrate_empty_database") as migrate,
+              patch.object(release, "deploy_first") as deploy):
+            check.side_effect = lambda context, role, stage, *a, **kw: (
+                release.verify_result({"status": "passed", "stage": stage, "role": "migrate",
+                    "automaticReleaseReady": True, "result": {"pending": [2], "current": 1, "target": 2}},
+                    True, role, stage) if stage == "db-preflight" else None)
+            self.assertEqual(release.main(), 1)
+            deploy.assert_not_called()
+            check.side_effect = None
+            check.reset_mock()
+            self.assertEqual(release.main(), 0)
+            initial.assert_called()
+            migrate.assert_not_called()
+            deploy.assert_called_once()
+            stages = [call.args[2] for call in check.call_args_list]
+            self.assertEqual(stages.count("db-verify"), len(release.ROLES))
+            self.assertEqual(stages.count("runtime"), len(release.RUNTIME_ROLES))
+            self.assertTrue(all(call.kwargs["rollout"] for call in check.call_args_list if call.args[2] == "config"))
+
+    def test_first_release_can_resume_all_ready_roles_at_the_verified_digest(self):
+        cluster = FakeCluster()
+        manifests = {role: cluster.candidate(role) for role in ROLES}
+        digest = OLD.split("@")[1]
+
+        def kube(context, operation, *args, **kw):
+            if args[:2] == ("get", "pods"):
+                return json.dumps({"items": [cluster.pod(role, False) for role in ROLES]})
+            return cluster.kubectl(context, operation, *args, **kw)
+
+        with patch.object(release, "kubectl", side_effect=kube):
+            deployments, _ = release.prepare_runtime_resume("test-ack", manifests, NEW, digest)
+            self.assertEqual(deployments, cluster.live)
+            with self.assertRaises(release.VerificationError):
+                release.prepare_runtime_resume("test-ack", manifests, NEW, NEW.split("@")[1])
+            self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_production_smoke_uses_a_private_gateway_only_for_its_own_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory) / "identity"
+            identity.write_text("SMOKE_USER_ID=00000000-0000-0000-0000-000000000001\n"
+                                "SMOKE_WORKSPACE_ID=00000000-0000-0000-0000-000000000002\n")
+            with (patch.dict(release.os.environ, {"HUAHUO_PRODUCTION_GATEWAY_IP": "10.0.0.5"}),
+                  patch.object(release, "read_workload", return_value=FakeCluster().candidate("api")),
+                  patch.object(release, "create_job") as job, patch.object(release, "wait_for_job", return_value=True)):
+                release.production_smoke("production", NEW, identity, "smoke")
+                self.assertEqual(job.call_args.args[3]["hostAliases"],
+                                 [{"ip": "10.0.0.5", "hostnames": ["api.huahuoai.net"]}])
+                with patch.dict(release.os.environ, {"HUAHUO_PRODUCTION_GATEWAY_IP": "127.0.0.1"}):
+                    with self.assertRaises(release.VerificationError):
+                        release.production_smoke("production", NEW, identity, "smoke")
+                job.assert_called_once()
+
+    def test_smoke_identity_rejects_extra_fields_before_creating_a_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory) / "identity"
+            identity.write_text("SMOKE_USER_ID=00000000-0000-0000-0000-000000000001\n"
+                                "SMOKE_WORKSPACE_ID=00000000-0000-0000-0000-000000000002\n"
+                                "SMOKE_ACCESS_TOKEN=unexpected\n")
+            with patch.object(release, "read_workload") as read:
+                with self.assertRaises(release.VerificationError):
+                    release.production_smoke("production", NEW, identity, "smoke")
+                read.assert_not_called()
 
     def test_service_selection_cannot_enable_partial_bootstrap(self):
         cluster = FakeCluster()
