@@ -17,7 +17,11 @@ describe('dedicated membership maintenance smoke', () => {
     ];
     const writes: object[] = [];
     await expect(membershipSmoke(mode, env, async (url: string, options: RequestInit) => {
-      expect(new URL(url).hostname).toMatch(/^test-(api|admin)\.hzkeyouxiang\.cn$/);
+      const target = new URL(url);
+      expect(target.origin).toBe('https://test-api.hzkeyouxiang.cn');
+      if (target.pathname.startsWith('/admin/')) {
+        expect(new Headers(options.headers).get('origin')).toBe(target.origin);
+      }
       expect(options.redirect).toBe('error');
       if (options.method === 'POST') writes.push(JSON.parse(String(options.body)));
       return Response.json({ success: true, data: replies.shift() });

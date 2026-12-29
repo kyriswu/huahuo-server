@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 const api = 'https://test-api.hzkeyouxiang.cn';
-const admin = 'https://test-admin.hzkeyouxiang.cn';
 const codes = '/admin/api/v1/redemption-codes';
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const require = condition => { if (!condition) throw Error('MEMBERSHIP_MAINTENANCE_SMOKE_FAILED'); };
@@ -13,7 +12,7 @@ export async function membershipSmoke(mode, env = process.env, send = fetch) {
   require(typeof token === 'string' && token.length <= 8192 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)
     && typeof session === 'string' && /^[A-Za-z0-9_-]{32,256}$/.test(session) && uuid(user) && uuid(administrator));
   const apiHeaders = { authorization: `Bearer ${token}` };
-  const adminHeaders = { cookie: `hh_admin_session=${session}`, origin: admin };
+  const adminHeaders = { cookie: `hh_admin_session=${session}`, origin: api };
   async function request(base, path, headers, payload) {
     const response = await send(base + path, {
       headers: payload ? { ...headers, 'content-type': 'application/json' } : headers,
@@ -35,14 +34,14 @@ export async function membershipSmoke(mode, env = process.env, send = fetch) {
 
   const me = await request(api, '/api/v1/me/status', apiHeaders);
   require(me.user?.userId === user);
-  const operator = await request(admin, '/admin/api/v1/me', adminHeaders);
+  const operator = await request(api, '/admin/api/v1/me', adminHeaders);
   require(operator.admin?.adminId === administrator && operator.admin?.role === 'superadmin'
     && typeof operator.csrfToken === 'string' && /^[A-Za-z0-9_-]{16,256}$/.test(operator.csrfToken));
   if (mode === 'preflight') return;
 
-  const list = () => request(admin, `${codes}?page=1&pageSize=20`, adminHeaders);
+  const list = () => request(api, `${codes}?page=1&pageSize=20`, adminHeaders);
   const before = await list();
-  const issued = await request(admin, codes, { ...adminHeaders, 'x-csrf-token': operator.csrfToken,
+  const issued = await request(api, codes, { ...adminHeaders, 'x-csrf-token': operator.csrfToken,
     'x-idempotency-key': randomUUID() }, { count: 1, grantDays: 1 });
   const after = await list();
   require(issued.count === 1 && Array.isArray(before.items) && Array.isArray(after.items) && after.total === before.total + 1);
