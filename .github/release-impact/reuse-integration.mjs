@@ -7,6 +7,7 @@ import { CI_PATH, REPOSITORY, githubReader, isSha } from '../../scripts/release/
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
 const succeeded = item => item?.status === 'completed' && item.conclusion === 'success';
 const integrationPrefix = 'PostgreSQL and Redis integration (';
+export const integrationStep = 'PostgreSQL, Redis and Manticore integration tests';
 
 function completeList(response, key) {
   const items = response?.[key];
@@ -64,7 +65,7 @@ export async function findReusableIntegration({ revision, before, tree, parents 
     const proof = ['Integration checkout', before, tree].join(' · ');
     for (const name of names) {
       const job = passedJob(name);
-      if (!passedStep(job, proof) || !passedStep(job, 'PostgreSQL and Redis integration tests')) return null;
+      if (!passedStep(job, proof) || !passedStep(job, integrationStep)) return null;
     }
     return { runId: run.id, prNumber: pr.number };
   } catch {
