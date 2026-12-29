@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ciIntegrationGroups } from '../../scripts/integration-groups.mjs';
-import { findReusableIntegration } from './reuse-integration.mjs';
+import { readFileSync } from 'node:fs';
+import { findReusableIntegration, integrationStep } from './reuse-integration.mjs';
 
 const before = '1'.repeat(40), head = '2'.repeat(40), revision = '3'.repeat(40), tree = '4'.repeat(40);
 const repo = { full_name: 'kyriswu/huahuo-server', id: 1415659399 };
@@ -20,7 +21,7 @@ function fixture() {
     job('Select and verify CI scope'),
     job('Server code checks', [['PR 检查记录', prNumber, 'test', pr.head.ref, head, repo.id].join(' · ')]),
     ...ciIntegrationGroups.map(group => job('PostgreSQL and Redis integration (' + group + ')',
-      [['Integration checkout', before, tree].join(' · '), 'PostgreSQL and Redis integration tests'])),
+      [['Integration checkout', before, tree].join(' · '), integrationStep])),
     job('Server CI'),
   ];
   const runs = [run];
@@ -36,6 +37,12 @@ function fixture() {
   };
   return { pr, run, runs, jobs, read };
 }
+
+test('the workflow names the integration step checked by the reuse verifier', () => {
+  const workflow = readFileSync(new URL('../workflows/release-smoke-check.yml', import.meta.url), 'utf8');
+  const steps = workflow.split('\n').filter(line => line.trim() === '- name: ' + integrationStep);
+  assert.equal(steps.length, 1);
+});
 
 test('reuses the actual merged tree only after every PR integration job passed', async () => {
   const f = fixture();
@@ -82,6 +89,7 @@ test('missing, skipped, failed or mismatched checkout/integration steps force a 
     f => { f.jobs[1].steps[0].name = 'PR 检查记录 · other'; },
     f => { f.jobs[2].steps[0].name = ['Integration checkout', before, head].join(' · '); },
     f => { f.jobs[2].steps[0].name = ['Integration checkout', head, tree].join(' · '); },
+    f => { f.jobs[2].steps[1].name = 'PostgreSQL and Redis integration tests'; },
     f => { f.jobs[2].steps[1].conclusion = 'skipped'; },
     f => { f.jobs[2].conclusion = 'failure'; },
     f => { f.jobs.splice(3, 1); },

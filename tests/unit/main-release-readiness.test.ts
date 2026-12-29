@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error Release tooling uses dependency-free JavaScript.
-import { prepareMainRelease } from '../../scripts/release/main-release-readiness.mjs';
+import { prepareMainRelease, requestedByOwner } from '../../scripts/release/main-release-readiness.mjs';
 // @ts-expect-error Release tooling uses dependency-free JavaScript.
 import { verifyProductionSource, verifyProductionTarget } from '../../scripts/release/production-source.mjs';
 const repo = 'kyriswu/huahuo-server', sha = 'a'.repeat(40);
@@ -8,6 +8,27 @@ const run = () => ({ id: 17, path: '.github/workflows/release-smoke-check.yml', 
 const context = () => ({ repository: repo, eventName: 'workflow_run', ref: 'refs/heads/main', controlSha: sha, trigger: run() });
 const plan = () => ({ version: 1, id: 'ready-main', baseRevision: 'b'.repeat(40), services: ['api-server'], database: { migrations: [] }, configuration: { changes: [{ key: 'PUBLIC_FEATURE', secretValue: 'synthetic-private-detail' }] } });
 const read = async (path: string) => path.startsWith('/actions/runs/') ? run() : { ref: 'refs/heads/main', object: { type: 'commit', sha } };
+it('requires the exact Owner publish merge before requesting production', async () => {
+  const base = 'b'.repeat(40), head = 'c'.repeat(40);
+  const commit = { sha, parents: [{ sha: base }, { sha: head }],
+    message: 'Huahuo Harness · 合并并发布 #42\n\nmain ' + base + '\nhead ' + head + '\n' };
+  const pr = { number: 42, merged: true, merged_by: { id: 5120703 }, merge_commit_sha: sha,
+    base: { ref: 'main', sha: base, repo: { full_name: repo } }, head: { sha: head, repo: { full_name: repo } } };
+  const check = (entry = commit, pull = pr) => requestedByOwner(sha, async (path: string) => {
+    if (path === '/git/commits/' + sha) return entry;
+    if (path === '/pulls/42') return pull;
+    throw Error('unexpected API');
+  });
+  expect(await check()).toBe(true);
+  for (const message of ['Huahuo Harness · 仅合并', 'Merge pull request #42', 'PR title\n\n' + commit.message]) {
+    expect(await check({ ...commit, message })).toBe(false);
+  }
+  expect(await check({ ...commit, parents: [{ sha: head }, { sha: base }] })).toBe(false);
+  expect(await check(commit, { ...pr, merged_by: { id: 1 } })).toBe(false);
+  expect(await check(commit, { ...pr, merge_commit_sha: head })).toBe(false);
+  expect(await check(commit, { ...pr, base: { ...pr.base, ref: 'test' } })).toBe(false);
+});
+
 describe('main readiness without production access', () => {
   it('prepares the exact main candidate while keeping production uninitialized and omitting values', async () => {
     const result = await prepareMainRelease(context(), plan(), read);
