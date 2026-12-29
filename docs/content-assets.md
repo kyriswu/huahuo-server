@@ -188,11 +188,25 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 `GET /api/v1/content-assets?keyword=活动复盘` 查询当前账号的有效资产。搜索只需传 `keyword`。`name` 限于标题和原文件名。同传两个参数返回 400 `BAD_REQUEST`。不搜索时省略该参数。参数最多 100 个字符，首尾空白会被忽略，空串、纯空白和含空字符的值返回 400 `BAD_REQUEST`。
 
-标题、原文件名、当前正文（`raw` 保存的 Markdown 全文）或关联标签的显示名称任一处包含搜索词即可命中。匹配不区分大小写，`%` 和 `_` 按字面处理。多处命中只返回一条资产。纲要和深度洞察不参与匹配，查询不依赖向量索引。
+标题、原文件名、当前正文（`raw` 保存的 Markdown 全文）或关联标签显示名称任一处命中即可。已索引的文件正文由 Manticore 按分词匹配，同一分片中的命中词可以不连续。其他字段按不区分大小写的子串匹配，`%` 和 `_` 按字面处理。多处命中只返回一条资产。纲要和深度洞察不参与匹配，查询不依赖向量索引。
 
-可叠加 `assetKind` 和 `bindingId`。先筛选再按创建时间倒序分页，返回列表卡片和正文开头预览。切换搜索词或其他条件时从首页重新查询，复用不匹配的游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。
+可叠加 `assetKind`、`sourceKind` 和 `bindingId`。先筛选再按创建时间倒序分页。切换搜索词或其他条件时从首页重新查询，复用不匹配的游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。
 
-App 的 `cd_content_asset_repository.dart` 通过列表请求发送游标、类型和录音卡绑定 ID，通过 `readCards` 按 ID 批量读取卡片，通过独立搜索方法发送 `keyword`。[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [原文件名回归](../tests/integration/document-extraction.test.ts)
+传入 `keyword` 时，每条 `data.items[]` 增加 `match`，按标题 `title`、标签 `tag`、正文 `content`、原文件名 `fileName` 的优先级选一处。普通列表和仅传 `name` 时省略该字段。`preview` 保持原来的正文开头或文件概览，标签顺序不变。
+
+例如搜索「营销」时，命中位置可能远在预览之后。搜索卡片可优先展示以下 `match` 中的 `snippet`。
+
+```json
+{
+  "source": "content",
+  "snippet": "…后续需要针对新客户调整营销策略。",
+  "highlights": [{ "start": 12, "end": 14 }]
+}
+```
+
+`snippet` 是最多 120 个 Unicode 字符的纯文本，包含可能出现的省略号。命中 Markdown 链接地址等隐藏内容时可只返回命中原词。`highlights` 相对该片段按 UTF-16 计数，包含 `start`、不包含 `end`。上例 `snippet.substring(12, 14)` 为「营销」。文件正文分词命中时可有多个区间。单行卡片裁切时应保留命中区域，按 ID 刷新搜索结果时需同时传原 `keyword`。
+
+[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [文件正文与原文件名回归](../tests/integration/document-extraction.test.ts) · [片段边界](../tests/unit/content-asset-match.test.ts)
 
 ## 资产分类
 

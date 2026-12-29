@@ -1,3 +1,9 @@
+## 资产列表搜索命中片段（2026-12-29）
+
+`GET /api/v1/content-assets` 仅传入 `keyword` 时在每条资产卡片上增加 [`match`](content-assets.md#资产列表关键字搜索)。包含来源、纯文本片段及片段内的 UTF-16 高亮区间。请求、鉴权、状态码、筛选排序、分页、`preview` 和标签顺序保持不变。
+
+通过 Apifox New MCP 更新并回读花火AI `main` 的[读取资产列表](https://app.apifox.com/project/8965877/apis/api-539018656)，补齐现有响应的可空 `folderId`、文件正文分词说明及关键词搜索示例。普通列表与搜索示例均通过服务端 OpenAPI 和回读的响应 Schema 校验。
+
 ## 指定号码验证码（2026-12-29）
 
 通过 Apifox New MCP 回读 `POST /api/v1/auth/sms-code` 与 `POST /api/v1/auth/login`。号码匹配仅影响服务端发码，公开请求、响应、错误码和鉴权契约保持不变。接口仍不返回验证码，未改写 Apifox。

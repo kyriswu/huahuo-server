@@ -233,12 +233,13 @@ it('filters before pagination, returns ordered options with labels and icons, an
 it('matches a single keyword against the current raw body, title or owned tag before pagination', async () => {
   const owner = await fixture(), other = await fixture(), ids = await seed(owner, 25);
   const foreign = (await seed(other, 1))[0]!;
-  const body = '前文'.repeat(1200) + '复盘Echo%_';
+  const body = '前文'.repeat(1200) + '😀**复盘Echo%_**，下一步';
   await root.query(`INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256)
     SELECT gen_random_uuid(),id,CASE WHEN id=$2 THEN 'outline' ELSE 'raw' END,1,$3,$4
     FROM unnest($1::uuid[]) AS id`, [[...ids.slice(3, 22), ids[22], foreign], ids[22], body, createHash('sha256').update(body).digest('hex')]);
   await root.query("UPDATE content_assets SET title='复盘ECHO%_标题' WHERE content_asset_id=$1", [ids[2]]);
   for (const [userId, label, members] of [
+    ...['a','b','c'].map(label => [owner.scope.userId, label, [ids[0]]] as const),
     [owner.scope.userId, '复盘Echo%_标签', [ids[0], ids[1], ids[2], ids[3]]],
     [owner.scope.userId, '复盘Echo%_第二个', [ids[1]]],
     [other.scope.userId, '复盘Echo%_其他账号', [ids[23]]],
@@ -259,10 +260,23 @@ it('matches a single keyword against the current raw body, title or owned tag be
     expect(first.statusCode, first.body).toBe(200);
     const {items, nextCursor: cursor} = first.json().data;
     expect(items).toHaveLength(20);
+    expect(items[0].tags[3]).toEqual({displayName:'复盘Echo%_标签'});
+    expect(items[0].match).toEqual({source:'tag',snippet:'复盘Echo%_标签',highlights:[{start:0,end:8}]});
+    expect(items[2].match).toEqual({source:'title',snippet:'复盘ECHO%_标题',highlights:[{start:0,end:8}]});
+    expect(items[3].match.source).toBe('tag');
+    expect(items[4].preview).toBe('前文'.repeat(100));
+    expect((await get({...filters, keyword})).json().data.items).toEqual(items);
     expect(cursor).toBeTypeOf('string');
     const last = (await get({...filters, keyword, cursor})).json().data;
     expect(last.nextCursor).toBeNull();
     expect([...items, ...last.items].map(row => row.contentAssetId).sort()).toEqual(ids.slice(0, 22).sort());
+    for (const {match} of [...items.slice(4), ...last.items]) {
+      expect(match.source).toBe('content');
+      expect(match.snippet).toContain('😀复盘Echo%_，下一步');
+      expect([...match.snippet].length).toBeLessThanOrEqual(120);
+      const [{start,end}] = match.highlights;
+      expect(match.snippet.slice(start,end)).toBe('复盘Echo%_');
+    }
     const invalid: Record<string, string>[] = [{...filters, cursor}, {...filters, cursor, keyword: '复盘'}, {cursor, keyword}];
     for (const query of invalid) {
       expect((await get(query)).json().error.code).toBe('CONTENT_ASSET_CURSOR_INVALID');
@@ -272,11 +286,14 @@ it('matches a single keyword against the current raw body, title or owned tag be
     expect((await get({keyword: '前文'})).json().data.items).toHaveLength(19);
     const targeted = (await get({...filters, keyword, contentAssetId:[ids[1]!, ids[21]!, ids[22]!, foreign]})).json().data;
     expect(targeted.items.map((row:{contentAssetId:string})=>row.contentAssetId)).toEqual([ids[1],ids[21]]);
+    expect(targeted.items[1].match).toEqual(last.items[1].match);
     expect(targeted.nextCursor).toBeNull();
     expect((await get({keyword: 'content%asset'})).json().data.items).toEqual([]);
     expect((await get({keyword, assetKind: 'image'})).json().data.items).toEqual([]);
     for (const value of ['', '   ', 'a'.repeat(101), 'a\0b']) expect((await get({keyword: value})).statusCode).toBe(400);
     expect((await get({name: keyword})).json().data.items).toMatchObject([{contentAssetId: ids[2]}]);
+    expect((await get({name: keyword})).json().data.items[0]).not.toHaveProperty('match');
+    expect((await get({})).json().data.items[0]).not.toHaveProperty('match');
     expect((await get({...filters, name: keyword, cursor})).json().error.code).toBe('CONTENT_ASSET_CURSOR_INVALID');
     expect((await get({name: keyword, keyword})).statusCode).toBe(400);
     const old = (await get({name: 'content-asset-'})).json().data;
