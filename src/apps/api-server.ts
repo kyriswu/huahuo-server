@@ -55,6 +55,7 @@ import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
 import { HomeModules } from '../modules/app-configs/home-modules.js';
 import { AppConfigs } from '../modules/app-configs/service.js';
 import { registerAuthenticatedConfig } from '../modules/app-configs/template-routes.js';
+import { registerAppReviewRoute } from '../modules/app-configs/review-route.js';
 import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
 import { BearerCache } from '../modules/identity/bearer-cache.js';
 import { PgEvents } from '../lib/pg-events.js';
@@ -221,6 +222,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const appConfigs = new AppConfigs(pool, options.config, homeModules);
  registerPublicApi(app, publicApi => {
   registerAppConfigRoutes(publicApi, appConfigs);
+  registerAppReviewRoute(publicApi, pool);
   registerDefaultAssetFileRoutes(publicApi,pool,options.config);
   registerTagFiles(publicApi,new TagBackgrounds(pool,options.config,cache));
  });

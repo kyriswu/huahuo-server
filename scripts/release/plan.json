@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261229-sms-fixed-phone",
-  "baseRevision": "17937d0e67730625d45ce19ef187a43f6115cc15",
+  "baseRevision": "00e5703c88aad763a88d86fa4af6225a9ec7ed00",
   "services": [
     "api-server"
   ],

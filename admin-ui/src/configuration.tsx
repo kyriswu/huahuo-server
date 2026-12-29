@@ -7,10 +7,11 @@ import {CopyValue, SaveBar} from './ui';
 import {ComputeStatusPanel} from './compute-status';
 import {ConcurrencyControls} from './concurrency-controls';
 import type {SettingDefinition} from '../../src/modules/runtime-settings/registry.js';
+import { isReviewVersionList } from '../../src/modules/runtime-settings/app-review.js';
 import type {CapacityBoundary} from '../../src/modules/runtime-settings/capacity.js';
 import './configuration.css';
 
-type SettingsCategory='rag'|'tasks'|'storage'|'billing';
+type SettingsCategory='app-review'|'rag'|'tasks'|'storage'|'billing';
 type Values=Record<string,unknown>;
 interface Configuration {revision:number;values:Values;updatedAt:string;definitions:SettingDefinition[];capacityBoundaries?:CapacityBoundary[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
@@ -19,7 +20,7 @@ interface Node {id:string;name:string;capabilities:('document'|'audio')[];resour
 interface NodeStatus {state:'online'|'offline'|'starting'|'stopping'|'unknown';source:'ecs'|'eci'|'http';serviceReady:boolean|null;serviceStatus:'ready'|'unreachable'|'not_checked'|'not_running';canStart:boolean;checkedAt?:string;reason?:string;instanceStatus?:string;startup?:{taskId:string;state:string;error?:string}|null;}
 const nodeStatusLabels = { online: '在线', offline: '不在线', starting: '开机中', stopping: '停机中', unknown: '状态未知' };
 const nodeStatusDetail=(status?:NodeStatus)=>!status?'正在读取实例状态':status.state==='online'?`${status.source==='http'?'服务已运行':'实例已运行'} · ${status.serviceStatus==='ready'?'解析 API 可访问':status.serviceStatus==='not_checked'?'尚未确认解析 API 状态':'解析 API 暂不可达'}`:status.state==='starting'?'正在通过云端控制接口开机':status.state==='stopping'?'正在按空闲策略停机':status.state==='offline'?'实例或服务未运行':'无法确认实例状态，请检查查询权限和连接';
-const labels:Record<SettingsCategory,string>={rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略'};
+const labels:Record<SettingsCategory,string>={'app-review':'App 版本审核',rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略'};
 const configurationTabs = [
   { key: 'nodes', label: '处理节点' },
   { key: 'concurrency', label: '并发与容量' },
@@ -76,8 +77,13 @@ function SettingsEditor({data,category,editable,save}:{data:Configuration;catego
             {fields.map(definition => (
               <Form.Item key={definition.key} name={definition.key} label={definition.label}
                 extra={<span className="configuration-field-hint">{definition.description}<br />生效：{definition.effect}</span>}
-                rules={definition.type === 'number' ? [{ required: true, message: '请填写有效数值。' }] : []}>
+                rules={definition.type === 'number' ? [{ required: true, message: '请填写有效数值。' }]
+                  : definition.type === 'version-list' ? [{ validator: async (_, value: unknown) => {
+                    if (!isReviewVersionList(value)) throw new Error('请输入安装包版本号，例如 1.0.1。请去掉 +1 等构建号。');
+                  } }] : []}>
                 {definition.type === 'number' ? <InputNumber min={definition.min} max={definition.max} precision={0} className="w-full" />
+                  : definition.type === 'version-list' ? <Select mode="tags" allowClear
+                    tokenSeparators={[',', ' ']} placeholder="输入版本号后按回车" />
                   : definition.key === 'billing.policyVersion' ? <Select options={data.billingPolicies.map(policy => ({
                     value: policy.policy_version, label: `${policy.policy_version} · ${policy.mode}`,
                   }))} />

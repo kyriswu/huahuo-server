@@ -78,6 +78,10 @@ export class RuntimeSettings {
    // Keep older instances compatible with ordinary configuration saves during rollout.
    const storedValues={...values};
    for(const field of settings)if((field.category==='link-providers'||field.default===null)&&storedValues[field.key]===field.default)delete storedValues[field.key];
+   for(const field of settings){
+    const value=storedValues[field.key];
+    if(field.type==='version-list'&&Array.isArray(value)&&!value.length)delete storedValues[field.key];
+   }
    if(storedValues['asr.computePolicy']==='gpu-first')delete storedValues['asr.computePolicy'];
    if(storedValues[imageInterpretationPromptKey]===defaultImageInterpretationPrompt)delete storedValues[imageInterpretationPromptKey];
    const result=await tx.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1,updated_by=$2,updated_at=now() WHERE singleton=true RETURNING revision,updated_at',[JSON.stringify(storedValues),scope.adminId]);
