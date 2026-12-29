@@ -59,6 +59,7 @@ export class MockOssStorageAdapter extends LocalStorageAdapter {
     return {...metadata,bytes:object.size,...this.headOverrides.get(key)};
   }
   setHeadMetadata(key:string,overrides:Partial<ObjectMetadata>):void{this.headOverrides.set(key,overrides);}
+  async imageDimensions() { return {width:1024,height:768}; }
   signUrl(key:string,expiresSeconds?:number,options?:SignedObjectOptions){return this.signer.signUrl(key,expiresSeconds,options);}
 
   async beginUpload(key: string, contentType: string, sessionId: string): Promise<string> {

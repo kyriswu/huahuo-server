@@ -86,3 +86,25 @@ describe('image interpretation Agent transport', () => {
       .rejects.toMatchObject({ statusCode: 503 });
   });
 });
+
+it('stops after a failed batch and never submits the remaining tiles', async () => {
+  const source = {
+    dimensions: async () => ({width: 1080, height: 30000}),
+    crop: ({y}: {y:number}) => image.url + '&y=' + y,
+  };
+  const f = fixture();
+  f.storage.playback.mockResolvedValue({...image,source});
+  f.agent.generate.mockRejectedValueOnce(new DomainError(502, 'IMAGE_INTERPRETATION_FAILED'));
+  await expect(f.service.interpret(scope,resourceId)).rejects.toMatchObject({code:'IMAGE_INTERPRETATION_FAILED'});
+  expect(f.agent.generate).toHaveBeenCalledTimes(3);
+});
+
+it('checks the signed crop URL before passing it to the Agent', async () => {
+  const f = fixture();
+  f.storage.playback.mockResolvedValue({...image, source:{
+    dimensions: async () => ({width: 1080,height:12064}),
+    crop: () => 'https://bucket.oss-cn-beijing-internal.aliyuncs.com/photo',
+  }});
+  await expect(f.service.interpret(scope,resourceId)).rejects.toMatchObject({code:'IMAGE_INTERPRETATION_PUBLIC_URL_UNAVAILABLE'});
+  expect(f.agent.generate).not.toHaveBeenCalled();
+});

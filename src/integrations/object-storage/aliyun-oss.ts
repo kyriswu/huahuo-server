@@ -105,6 +105,20 @@ export class AliyunOssStorageAdapter implements StoragePort {
     if(version!==undefined&&(typeof version!=='string'||!version||version.length>1024||invalidHeader(version,true)))throw new Error('STORAGE_METADATA_INVALID');
     return {bytes:Number(length),contentType:type.split(';',1)[0]!.trim().toLowerCase(),etag,version:version&&version!=='null'?`oss-version:${version}`:`etag:${etag}`,...(session===undefined?{}:{uploadSessionId:uploadSession(session,'STORAGE_METADATA_INVALID')})};
   }
+  async imageDimensions(key:string, version:string, signal?:AbortSignal) {
+    signal?.throwIfAborted();
+    const versionId=ossVersion(version);
+    const result=await this.client.get(objectKey(this.config.keyPrefix,key),{
+      process:'image/info', timeout:this.controlTimeoutMs, ctx:signal,
+      ...(versionId ? {versionId} : version===key ? {} : {headers:{'If-Match':strongEtag(version)}}),
+    });
+    signal?.throwIfAborted();
+    const info=JSON.parse(result.content.toString('utf8'));
+    const width=Number(info.ImageWidth?.value),height=Number(info.ImageHeight?.value);
+    if(!Number.isSafeInteger(width)||width<1||!Number.isSafeInteger(height)||height<1)
+      throw new Error('STORAGE_METADATA_INVALID');
+    return {width,height};
+  }
   async read(key: string, range?: { start: number; end: number }, version?: string, signal?: AbortSignal): Promise<Readable> {
     signal?.throwIfAborted();
     const name = objectKey(this.config.keyPrefix, key);
@@ -214,6 +228,13 @@ export class AliyunOssStorageAdapter implements StoragePort {
   }
   signUrl(key:string, expiresSeconds=900, options:SignedObjectOptions={}):Promise<string>{
     const queries:Record<string,string>={};
+    if(options.jpegCrop){
+      const {x,y,width,height}=options.jpegCrop;
+      if(options.thumbnail||![x,y,width,height].every(Number.isSafeInteger)||x<0||y<0||width<1||height<1||
+        x+width>30000||y+height>30000)throw new Error('STORAGE_CROP_INVALID');
+      // Native-resolution JPEG tiles avoid shipping multi-MiB PNG crops to the vision downloader.
+      queries['x-oss-process']=`image/crop,x_${x},y_${y},w_${width},h_${height}/format,jpg/quality,Q_95`;
+    }
     if(options.thumbnail)queries['x-oss-process']='image/resize,m_lfit,w_512,h_512,limit_1';
     for(const [name,value] of [['response-content-disposition',options.contentDisposition],['response-content-encoding',options.contentEncoding]] as const){
       if(value!==undefined){if(!value||invalidHeader(value))throw new Error('STORAGE_RESPONSE_HEADER_INVALID');queries[name]=value;}
