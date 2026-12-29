@@ -62,8 +62,8 @@ export class ProviderStatus {
   record:RecordCall = (path,outcome,elapsed) => this.observe('import',path,outcome,elapsed);
   recordCollection:RecordCall = (path,outcome,elapsed) => this.observe('collection',path,outcome,elapsed);
 
-  recordAccess:RecordAccess = (source,provider,outcome,elapsed) => {
-    const item=operations.find(op=>op.module==='access' && op.source===source && op.provider===provider);
+  recordAccess:RecordAccess = (source,provider,path,outcome,elapsed) => {
+    const item=operations.find(op=>op.module==='access' && op.source===source && op.provider===provider && op.path===path);
     if (!item) return;
     this.observe('access',item.path,outcome,elapsed);
     const value=JSON.stringify({provider,outcome,called:Date.now()});

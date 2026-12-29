@@ -1,5 +1,5 @@
 import { describe,expect,it,vi } from 'vitest';
-import { DomainError, type Scope } from '../../src/modules/identity/store.js';
+import { DomainError } from '../../src/modules/identity/store.js';
 import { ExternalLinks } from '../../src/modules/external-links/service.js';
 import type { LinkTarget,Lookup } from '../../src/modules/external-links/types.js';
 import type { probeLink } from '../../src/modules/external-links/probe.js';
@@ -7,25 +7,42 @@ import type { SavedLink } from '../../src/modules/external-links/repository.js';
 
 const itemId='a'.repeat(24);
 const target:LinkTarget={itemId,platform:'xiaohongshu',sourceUrl:'https://www.xiaohongshu.com/explore/'+itemId,
-  title:'公开原题',scope:'public'};
+  scope:'public'};
 const next='https://www.xiaohongshu.com/discovery/item/'+itemId+'?xsec_token=token';
 const old:SavedLink={itemId,url:'https://xhslink.com/o/old',ciphertext:'v1',written:'2026-12-28'};
 const available={status:'available' as const,itemId};
 const expired={status:'expired' as const};
-const scope={sessionId:'s',userId:'u',traceId:'t'};
-const ref={sourceType:'article' as const,sourceId:'123'};
 
 function setup(previous?:SavedLink) {
-  const source=vi.fn<(scope:Scope)=>Promise<LinkTarget|undefined>>().mockResolvedValue(target);
+  const session=vi.fn<()=>Promise<boolean>>().mockResolvedValue(true);
   const store={read:vi.fn().mockResolvedValue(previous),save:vi.fn().mockResolvedValue(true)};
   const probe=vi.fn<typeof probeLink>().mockResolvedValue(available);
   const lookup=vi.fn<Lookup>().mockResolvedValue(next);
   const cache={get:vi.fn().mockResolvedValue('finished'),set:vi.fn().mockResolvedValueOnce('OK').mockResolvedValue(null)};
-  const svc=new ExternalLinks({source,store,cache,prefix:'test',probe,lookup});
-  return {source,store,probe,lookup,cache,svc,open:()=>svc.open(scope,ref,AbortSignal.timeout(2000))};
+  const svc=new ExternalLinks({store,cache,prefix:'test',probe,lookup});
+  return {session,store,probe,lookup,cache,svc,open:(input=target)=>svc.open(input,AbortSignal.timeout(2000),session)};
 }
 
 describe('opening the original work',()=>{
+  it('sends only the identity to the worker and reports a safe probe timeout',async()=>{
+    const job=setup();
+    job.probe.mockResolvedValue({status:'unavailable',reason:'timeout'});
+    const report=vi.fn();
+    expect(await job.svc.open(target,AbortSignal.timeout(2000),job.session,report)).toBeUndefined();
+    expect(job.lookup).toHaveBeenCalledWith({platform:'xiaohongshu',itemId},expect.anything());
+    expect(job.store.save).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith('probe','timeout','xiaohongshu',expect.any(Number));
+    expect(JSON.stringify(report.mock.calls)).not.toMatch(/xsec_token|可信原题|https|example/u);
+  });
+
+  it('does not query or write on an ambiguous failure before the first verified address',async()=>{
+    const job=setup();
+    job.probe.mockResolvedValue({status:'unavailable'});
+    expect(await job.open({...target,sourceUrl:old.url})).toBeUndefined();
+    expect(job.lookup).not.toHaveBeenCalled();
+    expect(job.store.save).not.toHaveBeenCalled();
+  });
+
   it('obtains the first share from a bare source and verifies before inserting',async()=>{
     const job=setup();
     expect(await job.open()).toBe(next);
@@ -36,9 +53,8 @@ describe('opening the original work',()=>{
 
   it('never treats an unverified short link as expired and never recursively refreshes',async()=>{
     const job=setup();
-    job.source.mockResolvedValue({...target,sourceUrl:old.url});
     job.probe.mockResolvedValue(expired);
-    expect(await job.open()).toBeUndefined();
+    expect(await job.open({platform:'xiaohongshu',sourceUrl:old.url,scope:'url:unknown'})).toBeUndefined();
     expect(job.lookup).not.toHaveBeenCalled();
     expect(job.store.save).not.toHaveBeenCalled();
   });
@@ -49,7 +65,7 @@ describe('opening the original work',()=>{
     job.probe.mockResolvedValue({status:'unavailable'});
     expect(await job.open()).toBeUndefined();
     expect(job.lookup).not.toHaveBeenCalled();
-    expect(job.cache.set).not.toHaveBeenCalled();
+    expect(job.cache.set).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(':verified:'),'verified','EX',300);
     expect(job.store.save).not.toHaveBeenCalled();
   });
 
@@ -75,19 +91,31 @@ describe('opening the original work',()=>{
   it('does not reuse the original short code on a subsequent refresh',async()=>{
     const job=setup({...old,url:next});
     const replacement=next+'-refreshed';
-    job.source.mockResolvedValue({...target,sourceUrl:old.url});
     job.probe.mockResolvedValueOnce(expired);
     job.lookup.mockResolvedValue(replacement);
-    expect(await job.open()).toBe(replacement);
+    expect(await job.open({...target,sourceUrl:old.url})).toBe(replacement);
     expect(job.lookup).toHaveBeenCalledTimes(1);
     expect(job.probe).toHaveBeenLastCalledWith(expect.objectContaining({itemId}),replacement,expect.any(AbortSignal));
+  });
+
+  it('only consumes a lookup allowance for a paid acquisition and stops if exhausted',async()=>{
+    const job=setup();
+    job.session.mockResolvedValue(false);
+    expect(await job.open()).toBeUndefined();
+    expect(job.session).toHaveBeenCalledWith(true);
+    expect(job.lookup).not.toHaveBeenCalled();
+    expect(job.store.save).not.toHaveBeenCalled();
+    const cached=setup(old);
+    cached.cache.get.mockResolvedValue('verified');
+    expect(await cached.open()).toBe(old.url);
+    expect(cached.session).not.toHaveBeenCalledWith(true);
   });
 
   it('does not deliver or save a new URL after revocation during the request',async()=>{
     const job=setup(old);
     job.probe.mockResolvedValueOnce(expired);
-    job.lookup.mockImplementation(async()=>{job.source.mockResolvedValue(undefined);return next;});
-    expect(await job.open()).toBeUndefined();
+    job.lookup.mockImplementation(async()=>{job.session.mockRejectedValue(new DomainError(401,'UNAUTHORIZED'));return next;});
+    await expect(job.open()).rejects.toMatchObject({statusCode:401});
     expect(job.store.save).not.toHaveBeenCalled();
   });
 
@@ -95,18 +123,15 @@ describe('opening the original work',()=>{
     it('keeps another authorized caller when the first has '+reason,async()=>{
       const job=setup(old);
       const first=new AbortController();
-      const other={...scope,userId:'other',sessionId:'other-session'};
+      const other=async()=>true;
       job.probe.mockResolvedValueOnce(expired);
       job.lookup.mockImplementation(async()=>{
         if (reason==='disconnected') first.abort();
-        else job.source.mockImplementation(async caller=>{
-          if (caller.userId===scope.userId) throw new DomainError(401,'UNAUTHORIZED');
-          return target;
-        });
+        else job.session.mockRejectedValue(new DomainError(401,'UNAUTHORIZED'));
         return next;
       });
       const [a,b]=await Promise.allSettled([
-        job.svc.open(scope,ref,first.signal),job.svc.open(other,ref,AbortSignal.timeout(2000)),
+        job.svc.open(target,first.signal,job.session),job.svc.open(target,AbortSignal.timeout(2000),other),
       ]);
       expect(a).toMatchObject(reason==='disconnected' ? {status:'fulfilled',value:undefined}
         : {status:'rejected',reason:{statusCode:401}});

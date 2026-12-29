@@ -1,17 +1,18 @@
 {
   "version": 1,
-  "id": "20261229-asset-media-titles",
-  "baseRevision": "8bc5c66a48fa7557737eb3efd35aee008f89b472",
+  "id": "20261229-original-source-url",
+  "baseRevision": "2f56886aca4f5750e05bde72f0fd61c582b3e869",
   "services": [
     "worker",
-    "api-server"
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261229-original-source-url/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "沿用现有资产、任务和任务输入。新提交的原视频可在准备任务中记录默认标题，旧任务缺少该值时保留原标题。无迁移、历史回填或失败任务重放。"
+      "reason": "复用 external_links 的加密地址和作品标识，按网址或公开作品查找。历史记录在点击时按需建立，无需新增字段或批量回填。"
     }
   },
   "configuration": {
@@ -31,10 +32,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "Worker 以已认领的任务身份生成标题，执行和写回仍检查账号、归属与版本。API 与 Worker 在转写发布后识别首页音视频默认标题。API 提交和重试视频时保留省略标题的初值。公开接口和交互鉴权不变。Scheduler 投递与恢复、Admin、H5 和 Web 均无变化。",
-    "steps": "核对账本、配置和镜像。先滚动 Worker，确认旧副本退出再滚动 API。旧任务的会话字段仍可读取，缺少 defaultTitle 的原视频不按文件名猜测。核验各角色就绪、实际镜像与公开入口。",
-    "recovery": "异常时先核对远端回执及实际镜像。保留兼容新旧任务的 Worker，按需先恢复 API，再提交向前修复。旧 Worker 对无会话任务可能拒绝命名。不得重放结果未知的模型请求，不回退数据。"
+    "mode": "staged",
+    "impact": "仅限 test。本次联调明确退役旧原文参数，旧 Flutter 主分支的 ID 请求会返回 400，无法向后兼容。API 兼容范围限于本阶段继续支持的调用方，7 个资讯、资产和提取契约不变，未发现其他原文调用方。发布前 30 分钟测试 API 完成 751 个请求，原文请求为零。详情见 docs/app-reference.md。不得据此认定生产兼容。",
+    "steps": "按已确认的联调顺序先切后端。核对账本及各角色镜像。Worker 可读取旧 API 的在途票据，旧副本退出后滚动 API，再更新 Admin 的供应商接口统计。Scheduler、H5、Web 保持原镜像。公网验收后 App 只传 sourceUrl，携带登录态，关闭自动跳转检查 302 Location 和 200 HTML。",
+    "recovery": "异常时暂停原文联调，核对实际镜像和回执，保留可消费两种票据的 Worker 并向前修复。若恢复旧 API，需同步停止新版原文调用。无需回退数据库，不重放付费请求。"
   },
   "smoke": "health"
 }

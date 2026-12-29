@@ -1,7 +1,7 @@
 import type { AppConfig } from '../../config/config.js';
 import { createJustOneRequest, createTikHubRequest } from '../../integrations/collection/http.js';
 import { decimalId, requirePublic } from '../../integrations/collection/normalize.js';
-import { justOneSearch, tikHubCollection, justOnePaths, tikHubPaths, type ProviderId, type RecordAccess } from '../../integrations/data-providers/catalog.js';
+import { justOneSearch, tikHubCollection, justOnePaths, tikHubPaths, type RecordAccess } from '../../integrations/data-providers/catalog.js';
 import { list, object, string } from '../../integrations/link-resolution/normalize.js';
 import { canLookup } from './candidate.js';
 import { accessPolicies } from '../data-providers/access.js';
@@ -10,6 +10,21 @@ import type { Lookup } from './types.js';
 
 type Settings = Pick<AppConfig,'justOneApiToken'|'tikHubApiToken'|'externalLinkProviders'>;
 type Row = Record<string,unknown>;
+
+// Only use a title returned by the configured supplier for this exact public note.
+function noteTitle(data:unknown,id:string) {
+  for (const group of (Array.isArray(data) ? data : [data]).map(object)) {
+    const items=list(group.note_list ?? group.items ?? [group]);
+    for (const entry of items.map(object)) {
+      const note=object(entry.note ?? entry.note_card ?? entry);
+      if ((note.id ?? note.note_id)!==id ||
+          [entry.id,entry.note_id,note.note_id].some(value=>value!=null && value!==id)) continue;
+      requirePublic(group,entry,note,object(note.video),object(note.video_info_v2));
+      const title=string(note.title).trim();
+      if (title && title.length<=240 && !/[\p{Cc}]/u.test(title)) return title;
+    }
+  }
+}
 
 function noteLink(data: Row, id: string) {
   if (object(data.result).success === false) return;
@@ -33,64 +48,44 @@ function douyinLink(data: Row, id: string) {
   if (isAllowedLink('douyin',url)) return url;
 }
 
-interface LinkAdapter {
-  note(title:string, id:string, signal:AbortSignal): Promise<string | undefined>;
-  douyin(id:string, signal:AbortSignal): Promise<string | undefined>;
-}
-
-function justOneAdapter(token:string, fetchImpl:typeof fetch):LinkAdapter {
-  const request=createJustOneRequest(token,fetchImpl);
-  return {
-    async note(keyword,id,signal) {
-      return noteLink(object(await request(justOneSearch.xiaohongshu,{keyword,page:1},{signal})),id);
-    },
-    async douyin(id,signal) {
-      return douyinLink(object(await request('/api/'+justOnePaths.douyin,{videoId:id},{signal})),id);
-    },
-  };
-}
-
-function tikHubAdapter(token:string, fetchImpl:typeof fetch):LinkAdapter {
-  const request=createTikHubRequest(token,fetchImpl);
-  return {
-    async note(keyword,id,signal) {
-      return noteLink(object(await request(tikHubCollection.noteSearch,{keyword,page:1},{signal})),id);
-    },
-    async douyin(id,signal) {
-      const data=await request(tikHubPaths.douyin,{aweme_id:id,need_anchor_info:'false'},{signal});
-      return douyinLink(object(data),id);
-    },
-  };
-}
-
-// Capabilities are independent from import. In particular, DataXAPI has
-// import credentials but no verified signed-note operation.
+// Import credentials alone do not authorize a share lookup. Keep both steps
+// on the same access provider and charge at most one request per step.
 export function createLinkProvider(config: Settings, fetchImpl: typeof fetch = fetch, record?:RecordAccess): Lookup {
-  const adapters: Partial<Record<ProviderId,Partial<LinkAdapter>>> = {};
-  if (config.justOneApiToken) adapters.justone=justOneAdapter(config.justOneApiToken,fetchImpl);
-  if (config.tikHubApiToken) adapters.tikhub=tikHubAdapter(config.tikHubApiToken,fetchImpl);
+  const justOne=config.justOneApiToken && createJustOneRequest(config.justOneApiToken,fetchImpl);
+  const tikHub=config.tikHubApiToken && createTikHubRequest(config.tikHubApiToken,fetchImpl);
   return async (target,signal) => {
     signal.throwIfAborted();
-    if (!canLookup(target) || !target.itemId) return;
-    // The runtime configuration owns defaults. A missing snapshot must
-    // never authorize a charge to a different provider.
-    const selected = config.externalLinkProviders?.[target.platform];
-    if (!selected || !accessPolicies[target.platform].providers.includes(selected)) return;
-    const adapter = adapters[selected];
-    if (!adapter) return;
-    let url:string | undefined;
-    const started=performance.now();
-    try {
-      if (target.platform === 'xiaohongshu' && target.title && adapter.note) {
-        url=await adapter.note(target.title.trim(),target.itemId,signal);
-      } else if (target.platform === 'douyin' && adapter.douyin) {
-        url=await adapter.douyin(target.itemId,signal);
-      } else return;
-    } catch {
-      // Never propagate a vendor response, share token, or URL to a queued job.
+    const {platform,itemId}=target;
+    if (!canLookup(target) || !itemId) return;
+    const selected=config.externalLinkProviders?.[platform];
+    if (!selected || !accessPolicies[platform].providers.includes(selected)) return;
+    const request=selected==='justone' ? justOne : selected==='tikhub' ? tikHub : undefined;
+    if (!request) return;
+    const call=async(path:string,params:Record<string,string|number>,parse:(data:unknown)=>string|undefined)=>{
       signal.throwIfAborted();
+      const started=performance.now();
+      let result:string | undefined;
+      try {
+        result=parse(await request(path,params,{signal}));
+      } catch {
+        // Never expose supplier payloads, titles or tokens in a job failure.
+        signal.throwIfAborted();
+      } finally {
+        record?.(platform,selected,path,result?'success':'failed',performance.now()-started);
+      }
+      return result;
+    };
+    const first=selected==='justone';
+    if (platform==='xiaohongshu') {
+      const keyword=await call(first?'/api/'+justOnePaths.xiaohongshu:tikHubCollection.noteDetail,
+        first?{noteId:itemId}:{note_id:itemId},data=>noteTitle(data,itemId));
+      if (!keyword) return;
+      return call(first?justOneSearch.xiaohongshu:tikHubCollection.noteSearch,
+        {keyword,page:1},data=>noteLink(object(data),itemId));
     }
-    record?.(target.platform,selected,url ? 'success' : 'failed',performance.now()-started);
-    return url;
+    if (platform==='douyin') {
+      return call(first?'/api/'+justOnePaths.douyin:tikHubPaths.douyin,
+        first?{videoId:itemId}:{aweme_id:itemId,need_anchor_info:'false'},data=>douyinLink(object(data),itemId));
+    }
   };
 }

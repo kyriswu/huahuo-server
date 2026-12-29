@@ -4,7 +4,7 @@ import { createLinkProvider } from '../../src/modules/external-links/provider.js
 import type { LinkTarget } from '../../src/modules/external-links/types.js';
 
 const noteId = 'a'.repeat(24), aweme = '7721651154601446694';
-const article: LinkTarget = {platform:'xiaohongshu',itemId:noteId,scope:'public',title:'公开的完整原标题',
+const article: LinkTarget = {platform:'xiaohongshu',itemId:noteId,scope:'public',
   sourceUrl:'https://www.xiaohongshu.com/explore/'+noteId};
 const douyin: LinkTarget = {platform:'douyin',itemId:aweme,scope:'public',sourceUrl:'https://www.douyin.com/video/'+aweme};
 const signal = new AbortController().signal;
@@ -29,7 +29,7 @@ describe('local external links',() => {
   });
 
   it('preserves the requested part and replaces a lost Bilibili short mapping locally',() => {
-    const target: LinkTarget = {platform:'bilibili',scope:'asset:1',sourceUrl:'https://b23.tv/abC1234'};
+    const target: LinkTarget = {platform:'bilibili',scope:'url:1',sourceUrl:'https://b23.tv/abC1234'};
     expect(localCandidate(target)).toBe(target.sourceUrl);
     expect(localCandidate({...target,itemId:'12345'})).toBe('https://www.bilibili.com/video/av12345');
     expect(localCandidate({...target,itemId:'BV1dujdzrEA4',partId:'2'}))
@@ -40,8 +40,8 @@ describe('local external links',() => {
 
   it('does not exchange or drop WeChat share parameters',() => {
     for (const target of [
-      {platform:'wechat',scope:'asset:1',sourceUrl:'https://mp.weixin.qq.com/s?__biz=MzA4NjczMzE1Mw%3D%3D&mid=2649165016&idx=1&sn=3734492e4a22f2f1aec9639ad2db643c'},
-      {platform:'wechat_channels',scope:'asset:2',sourceUrl:'https://weixin.qq.com/sph/AXwsQHdvu9'},
+      {platform:'wechat',scope:'url:1',sourceUrl:'https://mp.weixin.qq.com/s?__biz=MzA4NjczMzE1Mw%3D%3D&mid=2649165016&idx=1&sn=3734492e4a22f2f1aec9639ad2db643c'},
+      {platform:'wechat_channels',scope:'url:2',sourceUrl:'https://weixin.qq.com/sph/AXwsQHdvu9'},
     ] as const) {
       expect(localCandidate(target)).toBe(target.sourceUrl);
       expect(canLookup(target)).toBe(false);
@@ -50,57 +50,81 @@ describe('local external links',() => {
 });
 
 describe('external link provider',() => {
-  it('uses one page of JustOne search and binds a token to the exact note, not a similar title',async() => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({code:0,data:{items:[
-      {model_type:'note',note:{id:'b'.repeat(24),title:article.title,xsec_token:'wrong'}},
-      {model_type:'note',note:{id:noteId,type:'normal',xsec_token:'new+token='}},
-    ]}}));
-    const lookup = createLinkProvider(justOne,fetchImpl);
-    const candidate = new URL((await lookup({...article,sourceUrl:article.sourceUrl+'?xsec_token=old'},signal))!);
-    expect(candidate.pathname).toBe('/discovery/item/'+noteId);
-    expect(candidate.searchParams.get('xsec_token')).toBe('new+token=');
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const [url,init] = fetchImpl.mock.calls[0]!;
-    const request = new URL(String(url));
-    expect(request.pathname).toBe('/api/xiaohongshu/search-note/v2');
-    expect(Object.fromEntries(request.searchParams)).toEqual({token:'test',keyword:article.title,page:'1'});
-    expect(init?.redirect).toBe('error');
-  });
+  const title='公开的完整原标题';
+  const detail=(note:unknown={id:noteId,title})=>Response.json({code:0,data:[{note_list:[note]}]});
 
-  it('rejects sponsored cards, mismatched IDs, missing tokens and unsuccessful search envelopes',async() => {
-    const note = {id:noteId,type:'normal',xsec_token:'signed'};
-    const fetchImpl = vi.fn<typeof fetch>()
+  it('fetches the title by ID and matches the exact note on one page without sending the source URL',async()=>{
+    const http=vi.fn<typeof fetch>().mockResolvedValueOnce(detail())
       .mockResolvedValueOnce(Response.json({code:0,data:{items:[
-        {model_type:'ads',ads:{note}}, {model_type:'ads',note},
-        {model_type:'note',note:{...note,note_id:'b'.repeat(24)}},
-        {model_type:'note',note:{id:noteId,type:'normal'}},
-      ]}}))
-      .mockResolvedValueOnce(Response.json({code:0,data:{result:{success:false},items:[{model_type:'note',note}]}}))
-      .mockResolvedValueOnce(Response.json({code:302,data:{items:[{model_type:'note',note}]}}));
-    const lookup = createLinkProvider(justOne,fetchImpl);
-    for (let i=0;i<3;i++) expect(await lookup(article,signal)).toBeUndefined();
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
+        {model_type:'note',note:{id:'b'.repeat(24),title,xsec_token:'wrong'}},
+        {model_type:'note',note:{id:noteId,type:'normal',xsec_token:'new+token='}},
+      ]}}));
+    const lookup=createLinkProvider(justOne,http);
+    const result=new URL((await lookup(article,signal))!);
+    expect(result.pathname).toBe('/discovery/item/'+noteId);
+    expect(result.searchParams.get('xsec_token')).toBe('new+token=');
+    const requests=http.mock.calls.map(([url])=>new URL(String(url)));
+    expect(requests.map(u=>u.pathname)).toEqual(['/api/xiaohongshu/get-note-detail/v1','/api/xiaohongshu/search-note/v2']);
+    expect(requests.map(u=>Object.fromEntries(u.searchParams))).toEqual([{noteId,token:'test'},{token:'test',keyword:title,page:'1'}]);
+    expect(http.mock.calls.every(([,init])=>init?.redirect==='error')).toBe(true);
   });
 
-  it('uses the current provider snapshot, rejects restricted works and never silently switches',async() => {
-    const settings: Parameters<typeof createLinkProvider>[0] = {
+  it('stops before search on missing titles, incompatible identity, private notes or unavailable credentials',async()=>{
+    const http=vi.fn<typeof fetch>();
+    const lookup=createLinkProvider(justOne,http);
+    for(const note of [{id:noteId,title:' '},{id:'b'.repeat(24),title},{id:noteId,note_id:'b'.repeat(24),title},
+      {id:noteId,is_private:true,title}]) {
+      http.mockResolvedValueOnce(detail(note));
+      expect(await lookup(article,signal)).toBeUndefined();
+    }
+    for(const itemId of [undefined,'bad']) expect(await lookup({...article,itemId},signal)).toBeUndefined();
+    await expect(lookup(article,AbortSignal.abort())).rejects.toMatchObject({name:'AbortError'});
+    expect(await createLinkProvider({externalLinkProviders:justOne.externalLinkProviders},http)(article,signal)).toBeUndefined();
+    expect(http).toHaveBeenCalledTimes(4);
+    expect(canLookup(article)).toBe(true);
+  });
+
+  it('rejects sponsored cards, mismatched IDs, missing tokens and failed search envelopes',async()=>{
+    const note={id:noteId,type:'normal',xsec_token:'signed'};
+    const http=vi.fn<typeof fetch>();
+    const lookup=createLinkProvider(justOne,http);
+    for(const payload of [
+      {code:0,data:{items:[{model_type:'ads',note},{model_type:'note',note:{...note,note_id:'b'.repeat(24)}},
+        {model_type:'note',note:{id:noteId,type:'normal'}}]}},
+      {code:0,data:{result:{success:false},items:[{model_type:'note',note}]}},
+      {code:302,data:{items:[{model_type:'note',note}]}},
+    ]) {
+      http.mockResolvedValueOnce(detail()).mockResolvedValueOnce(Response.json(payload));
+      expect(await lookup(article,signal)).toBeUndefined();
+    }
+    expect(http).toHaveBeenCalledTimes(6);
+  });
+
+  it('uses only the selected TikHub snapshot and measures the two endpoints separately',async()=>{
+    const settings:Parameters<typeof createLinkProvider>[0]={
       externalLinkProviders:{xiaohongshu:'tikhub'},tikHubApiToken:'test',justOneApiToken:'other',
     };
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
-      code:200,data:{data:{items:[{id:noteId,note_card:{note_id:noteId},xsec_token:'abc'}]}},
-    })).mockResolvedValueOnce(Response.json({code:200,data:{items:[{note:{id:noteId,is_private:true,xsec_token:'abc'}}]}}));
+    const http=vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({code:200,data:{data:{note_list:[{note_id:noteId,title}]}}}))
+      .mockResolvedValueOnce(Response.json({code:200,data:{data:{items:[{id:noteId,note_card:{note_id:noteId},xsec_token:'abc'}]}}}))
+      .mockResolvedValueOnce(new Response(null,{status:503}));
     const record=vi.fn();
-    const lookup = createLinkProvider(settings,fetchImpl,record);
+    const lookup=createLinkProvider(settings,http,record);
     expect(await lookup(article,signal)).toContain('xsec_token=abc');
-    expect(new URL(String(fetchImpl.mock.calls[0]![0])).hostname).toBe('api.tikhub.io');
-    expect(new Headers(fetchImpl.mock.calls[0]![1]?.headers).get('authorization')).toBe('Bearer test');
+    expect(new URL(String(http.mock.calls[0]![0])).searchParams.get('note_id')).toBe(noteId);
+    expect(new Headers(http.mock.calls[0]![1]?.headers).get('authorization')).toBe('Bearer test');
     expect(await lookup(article,signal)).toBeUndefined();
-    settings.externalLinkProviders = {xiaohongshu:'dataxapi'};
+    settings.externalLinkProviders={xiaohongshu:'dataxapi'};
     expect(await lookup(article,signal)).toBeUndefined();
-    settings.externalLinkProviders = undefined;
+    settings.externalLinkProviders=undefined;
     expect(await lookup(article,signal)).toBeUndefined();
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(record.mock.calls).toEqual([['xiaohongshu','tikhub','success',expect.any(Number)],['xiaohongshu','tikhub','failed',expect.any(Number)]]);
+    expect(http).toHaveBeenCalledTimes(3);
+    expect(http.mock.calls.every(([u])=>new URL(String(u)).hostname==='api.tikhub.io')).toBe(true);
+    expect(record.mock.calls.map(c=>[c[1],c[2],c[3]])).toEqual([
+      ['tikhub','/api/v1/xiaohongshu/app_v2/get_note_detail','success'],
+      ['tikhub','/api/v1/xiaohongshu/app_v2/search_notes','success'],
+      ['tikhub','/api/v1/xiaohongshu/app_v2/get_note_detail','failed'],
+    ]);
   });
 
   it('never uses import settings to choose an access provider, even when its credentials are present',async()=>{
@@ -110,21 +134,6 @@ describe('external link provider',() => {
     for(const target of [article,douyin]) expect(await lookup(target,signal)).toBeUndefined();
     expect(request).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
-  });
-
-  it('only accepts the original title verified by the source reader, not editable asset metadata',async() => {
-    const fetchImpl = vi.fn<typeof fetch>();
-    const lookup = createLinkProvider(justOne,fetchImpl);
-    for (const invalid of [{scope:'asset:1'},{title:'  '},{itemId:undefined},{itemId:'bad'}]) {
-      expect(await lookup({...article,...invalid},signal)).toBeUndefined();
-    }
-    expect(await createLinkProvider({externalLinkProviders:justOne.externalLinkProviders},fetchImpl)(article,signal)).toBeUndefined();
-    await expect(lookup(article,AbortSignal.abort())).rejects.toMatchObject({name:'AbortError'});
-    expect(fetchImpl).not.toHaveBeenCalled();
-    const saved = {...article,scope:'asset:1',trustedTitle:true};
-    expect(canLookup(saved)).toBe(true);
-    expect(canLookup({...saved,itemId:undefined})).toBe(false);
-    expect(canLookup({...saved,title:undefined})).toBe(false);
   });
 
   it('selects only a same-work Douyin share page and suppresses vendor errors',async() => {

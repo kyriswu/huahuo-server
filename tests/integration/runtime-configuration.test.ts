@@ -218,8 +218,10 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const http=vi.fn<typeof fetch>()
    .mockResolvedValueOnce(Response.json({code:'ok',meta:{result_status:'complete'},
     data:{item:{id:itemId,type:'image',title:target.title,images:['https://img.example/note.jpg']}}}))
+   .mockResolvedValueOnce(Response.json({code:200,data:{note_list:[{id:itemId,title:target.title}]}}))
    .mockResolvedValueOnce(Response.json({code:200,data:{items:[{id:itemId,note_card:{note_id:itemId},xsec_token:'fixture-tik'}]}}))
    .mockResolvedValueOnce(new Response(null,{status:503}))
+   .mockResolvedValueOnce(Response.json({code:0,data:[{note_list:[{id:itemId,title:target.title}]}]}))
    .mockResolvedValueOnce(Response.json({code:0,data:{items:[{model_type:'note',note:{id:itemId,xsec_token:'fixture-one'}}]}}));
   const extractor=createLinkExtractor(cfg,status.record,http);
   const lookup=createLinkProvider(cfg,http,status.recordAccess);
@@ -267,7 +269,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect(after.sources).toContainEqual(expect.objectContaining({id:'xiaohongshu',selected:'dataxapi'}));
   await expect(settings.run(open)).resolves.toContain('xsec_token=fixture-one');
   expect(http.mock.calls.map(([url])=>new URL(String(url)).hostname))
-   .toEqual(['api.dataxapi.com','api.tikhub.io','api.tikhub.io','api.justoneapi.com']);
+   .toEqual(['api.dataxapi.com','api.tikhub.io','api.tikhub.io','api.tikhub.io','api.justoneapi.com','api.justoneapi.com']);
   expect((await change('import','justone',after.revision)).statusCode).toBe(200);
   const stored=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values;
   expect(stored).not.toHaveProperty(['externalLinkProvider.xiaohongshu']);
@@ -335,7 +337,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const signal=new AbortController().signal;
   await Promise.all(Array.from({length:3},()=>adapter.search!(input,{signal})));
   await expect(adapter.search!(input,{signal,beforeRequest:async()=>{throw Error('no budget');}})).rejects.toThrow();
-  metrics.recordAccess('xiaohongshu','justone','failed',120);
+  metrics.recordAccess('xiaohongshu','justone',path,'failed',120);
   metrics.recordCollection(path+'?token=secret','success',1);
   const info=await metrics.report();
   expect(info.operations).toContainEqual(expect.objectContaining({module:'collection',path,

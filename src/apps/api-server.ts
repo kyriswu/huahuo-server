@@ -193,7 +193,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const newsIndex = options.config.worldSearch ?? options.config.manticore;
  const worldReader = newsIndex && new ManticoreWorldStore(newsIndex);
  const newsFeed = new NewsFeed(pool,worldReader,options.config.appTokenSecret!);
- registerExternalLinks(app,pool,worldReader,options.config,cache);
+ registerExternalLinks(app,pool,options.config,cache);
  const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription,listCache,assetReads,newsFeed);
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));

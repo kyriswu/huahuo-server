@@ -10,8 +10,7 @@ export interface SavedLink {
   written: string;
 }
 
-// When importing a short URL, its work ID is unknown until validation.
-// The trusted asset scope stays stable when the share code later expires.
+// Short links keep the same address key after a verified page reveals the work ID.
 export function linkKey(target:LinkTarget) {
   if (target.scope==='public' && !target.itemId) throw new Error('LINK_TARGET_MISSING');
   return digest(JSON.stringify([target.platform,target.scope,target.partId ?? '',
