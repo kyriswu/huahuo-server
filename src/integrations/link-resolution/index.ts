@@ -4,17 +4,9 @@ import { JustOneApiAdapter } from '../justone-api.js';
 import { TikHubAdapter } from '../tikhub.js';
 import { DataXApiAdapter } from '../dataxapi.js';
 import { XiaoyuzhouAdapter } from '../xiaoyuzhou.js';
-import type { ProviderId, RecordCall } from './catalog.js';
+import type { ProviderId, RecordCall } from '../data-providers/catalog.js';
 
 type Options = Pick<AppConfig,'linkProviders'|'huahuoShareHost'|'justOneApiToken'|'tikHubApiToken'|'dataXApiKey'>;
-
-export function configuredProviders(config: Options): ProviderId[] {
-  const enabled: ProviderId[] = [];
-  if (config.justOneApiToken) enabled.push('justone');
-  if (config.tikHubApiToken) enabled.push('tikhub');
-  if (config.dataXApiKey?.trim()) enabled.push('dataxapi');
-  return enabled;
-}
 
 export function createLinkExtractor(config: Options, record?: RecordCall, fetchImpl: typeof fetch = fetch) {
   const providers: Record<ProviderId,LinkProvider> = {

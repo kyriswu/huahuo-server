@@ -1,7 +1,7 @@
 import { identifyPlatform, isPlatformShortHost, LinkError, type LinkProvider, type Platform } from '../lib/link-extraction/index.js';
 import { articleNodes } from '../lib/link-extraction/wechat.js';
 import { ServiceHttpClient, readJsonResponse } from './http-client.js';
-import { tikHubPaths as paths, type RecordCall } from './link-resolution/catalog.js';
+import { tikHubPaths as paths, type RecordCall } from './data-providers/catalog.js';
 import { access, list, mapBilibili, mapDouyin, mapNote, object, partSources, string } from './link-resolution/normalize.js';
 import { localWorkId } from './link-resolution/work-id.js';
 
@@ -50,6 +50,7 @@ export class TikHubAdapter implements LinkProvider {
     } else {
       url.search = new URLSearchParams(params).toString();
     }
+    const started=performance.now();
     try {
       const value = await this.http.request(url, init, {timeoutMs:path === paths.wechat ? 30_000 : 60_000}, async response => {
         if (!response.ok) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
@@ -58,11 +59,11 @@ export class TikHubAdapter implements LinkProvider {
         if (body.data == null || body.filter_detail != null) throw new LinkError('LINK_ACCESS_UNKNOWN');
         return unwrap(body.data);
       });
-      this.record?.(path,'success');
+      this.record?.(path,'success',performance.now()-started);
       return value;
     } catch (error) {
       signal.throwIfAborted();
-      this.record?.(path,error instanceof LinkError && error.code !== 'LINK_PROVIDER_UNAVAILABLE' ? 'restricted' : 'failed');
+      this.record?.(path,error instanceof LinkError && error.code !== 'LINK_PROVIDER_UNAVAILABLE' ? 'restricted' : 'failed',performance.now()-started);
       if (error instanceof LinkError) throw error;
       throw new LinkError(error instanceof Error && error.name === 'TimeoutError' ? 'LINK_EXTRACTION_TIMEOUT' : 'LINK_PROVIDER_UNAVAILABLE');
     }

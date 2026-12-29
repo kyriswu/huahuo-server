@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { identifyPlatform, isPlatformShortHost, LinkError, LinkTranscriptPending, plainText, mediaUrl,
   type LinkProvider, type LinkResolutionRun, type LinkTranscriptState, type Platform, type ResolvedLink } from '../lib/link-extraction/index.js';
 import { readJsonResponse, ServiceHttpClient } from './http-client.js';
-import { dataXPaths, sources, type RecordCall } from './link-resolution/catalog.js';
+import { dataXPaths, sources, type RecordCall } from './data-providers/catalog.js';
 import { access, gallery, list, mapBilibili, object, string } from './link-resolution/normalize.js';
 import { localWorkId } from './link-resolution/work-id.js';
 
@@ -78,6 +78,7 @@ export class DataXApiAdapter implements LinkProvider {
     const url = new URL(path,'https://api.dataxapi.com');
     url.search = new URLSearchParams({...params,view:'full'}).toString();
     const idempotency = createHash('sha256').update(JSON.stringify([taskId,path,params,poll])).digest('hex');
+    const started=performance.now();
     try {
       const result = await this.http.request(url,{signal,headers:{
         authorization:'Bearer '+this.key,'Idempotency-Key':idempotency,'X-Max-Price':maxPrice.toFixed(4),
@@ -96,11 +97,11 @@ export class DataXApiAdapter implements LinkProvider {
         checkAccess(item);
         return parse(item);
       });
-      this.record?.(path,'success');
+      this.record?.(path,'success',performance.now()-started);
       return result;
     } catch(error) {
       signal.throwIfAborted();
-      this.record?.(path,error instanceof LinkError && error.code!=='LINK_PROVIDER_UNAVAILABLE' ? 'restricted' : 'failed');
+      this.record?.(path,error instanceof LinkError && error.code!=='LINK_PROVIDER_UNAVAILABLE' ? 'restricted' : 'failed',performance.now()-started);
       if (error instanceof LinkError) throw error;
       throw new LinkError(error instanceof Error && error.name==='TimeoutError'?'LINK_EXTRACTION_TIMEOUT':'LINK_PROVIDER_UNAVAILABLE');
     }

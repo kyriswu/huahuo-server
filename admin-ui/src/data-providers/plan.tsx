@@ -4,9 +4,7 @@ import { canonical, maxCount, maxTimes, planIssue, platformNames, totals,
   type Plan, type PlatformPlan, type Settings } from '../../../src/modules/collection-config/plan';
 import { Icon } from '../icons';
 import { AdminApiError, adminRequest, useAdminRead } from '../session';
-import { ProviderSelection } from './providers';
 import { TopicSelection } from './topics';
-import './style.css';
 
 const path = 'collection-config';
 type Props = {editable: boolean; csrfToken: string; onSessionExpired: () => void; onDirtyChange: (value: boolean) => void};
@@ -14,7 +12,6 @@ type Props = {editable: boolean; csrfToken: string; onSessionExpired: () => void
 const messages: Record<string,string> = {
   COLLECTION_TIME_INVALID: '请填写完整的采集时间，同一天的时间不能重复。',
   COLLECTION_COUNT_INVALID: '每轮数量须为 1 至 1,000 的整数。',
-  COLLECTION_PROVIDER_INVALID: '供应商组合不支持当前采集流程，请检查各平台的供应商设置。',
   COLLECTION_TOPIC_DISABLED: '有已停用的主题，请刷新后重新选择。',
   COLLECTION_STALE: '标签或计划已被修改。本次未保存，请重新加载最新配置。',
 };
@@ -81,7 +78,7 @@ function Editor({initial, editable, csrfToken, onSessionExpired, onDirtyChange, 
         headers: {'Content-Type':'application/json','X-CSRF-Token':csrfToken},
         body: JSON.stringify({revision: saved.revision, plan}),
       });
-      setSaved(data); setPlan(data.plan); setNotice('已保存采集时间、各平台的供应商和主题配置。');
+      setSaved(data); setPlan(data.plan); setNotice('采集计划已保存。');
     } catch (cause) {
       if (cause instanceof AdminApiError && cause.status === 401) onSessionExpired();
       else if (cause instanceof AdminApiError && cause.status === 403) setError('当前账号没有保存权限，请重新登录。');
@@ -91,14 +88,15 @@ function Editor({initial, editable, csrfToken, onSessionExpired, onDirtyChange, 
   function refresh() {
     if (!dirty || window.confirm('重新加载将放弃本次未保存的修改，确认继续？')) reload();
   }
-  return <section className="operations-page collection-page">
-    <header className="page-heading">
-      <div><h1 className="page-title">采集配置</h1>
-        <p className="page-description">按平台设置供应商和每轮采集数量。保存后，新任务按新配置执行，已开始的任务沿用原配置。{!editable && '当前账号只读。'}</p></div>
+  return <section className="operations-page collection-plan" aria-label="采集计划">
+    <header className="collection-plan-heading">
+      <div><h2 className="text-base font-semibold">采集时间与范围</h2>
+        <p className="mt-1 text-xs text-console-muted">所有平台共用每日时间，分别设置主题和数量。{!editable && '当前账号只读。'}</p>
+      </div>
       <Space wrap>
         {dirty && <span className="collection-unsaved">未保存</span>}
         <Button disabled={busy} onClick={refresh} icon={<Icon name="refresh" />}>重新加载</Button>
-        {editable && <Button type="primary" disabled={!dirty || !!issue} loading={busy} onClick={submit}>保存配置</Button>}
+        {editable && <Button type="primary" disabled={!dirty || !!issue} loading={busy} onClick={submit}>保存计划</Button>}
       </Space>
     </header>
     {error && <Alert type="error" showIcon title={error} />}
@@ -120,7 +118,6 @@ function Editor({initial, editable, csrfToken, onSessionExpired, onDirtyChange, 
           disabled={!canEdit} value={current.defaultCount} onChange={n => platformChange({defaultCount:n ?? 0})} />条 / 轮</Space>
         <span className="collection-muted">本平台每轮 <b>{row.perRun.toLocaleString('zh-CN')}</b> 条{row.paused > 0 && '，已排除 ' + row.paused + ' 个停用主题'}</span>
       </div>
-      <ProviderSelection current={current} editable={canEdit} update={providers => platformChange({providers})} />
       <div className="collection-topics-heading">
         <h2>采集主题</h2>
         <span>按二级主题名称搜索，每个主题独立计数。数量留空时使用平台默认值。</span>
@@ -130,7 +127,7 @@ function Editor({initial, editable, csrfToken, onSessionExpired, onDirtyChange, 
   </section>;
 }
 
-export function CollectionConfigPage(props: Props) {
+export function CollectionPlan(props: Props) {
   const [refresh, setRefresh] = useState(0);
   const result = useAdminRead<Settings>(path, refresh, props.onSessionExpired);
   const reload = () => setRefresh(n=>n+1);

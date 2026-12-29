@@ -14,7 +14,7 @@ import { AiTemplateCatalog } from '../modules/ai-templates/catalog.js';
 import { HomeModules } from '../modules/app-configs/home-modules.js';
 import { AppConfigs } from '../modules/app-configs/service.js';
 import { TagBackgrounds } from '../modules/system-tags/backgrounds.js';
-import { LinkProviderStatus } from '../integrations/link-resolution/status.js';
+import { ProviderStatus } from '../integrations/data-providers/status.js';
 import {RuntimeSettings} from '../modules/runtime-settings/service.js';
 import {ProcessingNodes} from '../modules/processing-nodes/service.js';
 import {ProcessingNodeJobs} from '../modules/processing-nodes/jobs.js';
@@ -83,7 +83,7 @@ export async function buildAdminServer(options: BuildOptions) {
     app.log.warn({ event: 'diagnostics.configuration.invalid' }, 'Diagnostic service disabled because its configuration is invalid');
   }
   const tagFiles = new TagBackgrounds(pool, config, dependencies.cache);
-  registerAdminRoutes(app, adminService, config, new TaskService(pool, secret), {tagFiles,links:new LinkProviderStatus(config.queuePrefix,dependencies.cache),settings:new RuntimeSettings(pool,config),nodes,nodeJobs,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,appConfigs:new AppConfigs(pool,config,homeModules),redemptionCodes:new AdminRedemptionCodes(pool,secret),diagnostics,threads}, reply => (
+  registerAdminRoutes(app, adminService, config, new TaskService(pool, secret), {tagFiles,providers:new ProviderStatus(config.queuePrefix,dependencies.cache),settings:new RuntimeSettings(pool,config),nodes,nodeJobs,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,appConfigs:new AppConfigs(pool,config,homeModules),redemptionCodes:new AdminRedemptionCodes(pool,secret),diagnostics,threads}, reply => (
     reply
       .header('X-Content-Type-Options', 'nosniff')
       .header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")

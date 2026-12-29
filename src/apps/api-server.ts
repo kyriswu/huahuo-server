@@ -23,6 +23,7 @@ import { ManticoreWorldStore } from '../integrations/search-index/world.js';
 import { NewsFeed } from '../modules/news-feed/service.js';
 import { TagBackgrounds, registerTagFiles } from '../modules/system-tags/backgrounds.js';
 import { registerNewsFeed } from '../modules/news-feed/routes.js';
+import { registerExternalLinks } from '../modules/external-links/routes.js';
 import type { VerifyWorldWorkload } from '../modules/external-world/search/internal-routes.js';
 import { createWorldMtls } from '../http/world-mtls.js';
 import { ChatService } from '../modules/chat/service.js';
@@ -190,7 +191,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
   });
  });
  const newsIndex = options.config.worldSearch ?? options.config.manticore;
- const newsFeed = new NewsFeed(pool,newsIndex && new ManticoreWorldStore(newsIndex),options.config.appTokenSecret!);
+ const worldReader = newsIndex && new ManticoreWorldStore(newsIndex);
+ const newsFeed = new NewsFeed(pool,worldReader,options.config.appTokenSecret!);
+ registerExternalLinks(app,pool,worldReader,options.config,cache);
  const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription,listCache,assetReads,newsFeed);
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));

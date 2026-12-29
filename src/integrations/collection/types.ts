@@ -1,6 +1,6 @@
 import { redirectWorkId } from '../link-resolution/work-id.js';
 import { platforms, type Platform } from '../../modules/collection-config/plan.js';
-import type { CollectionVendor } from '../../modules/collection-config/providers.js';
+import type { CollectionVendor } from '../../modules/data-providers/collection.js';
 
 export interface WorldItem {
   platform: Platform;

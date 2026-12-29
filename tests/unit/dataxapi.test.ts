@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
-import { candidates, endpoints, sourceIds } from '../../src/integrations/link-resolution/catalog.js';
-import { configuredProviders, createLinkExtractor } from '../../src/integrations/link-resolution/index.js';
+import { candidates, endpoints, sourceIds } from '../../src/integrations/data-providers/catalog.js';
+import { configuredProviders } from '../../src/integrations/data-providers/credentials.js';
+import { createLinkExtractor } from '../../src/integrations/link-resolution/index.js';
 import { LinkTranscriptPending, type LinkResolutionRun } from '../../src/lib/link-extraction/index.js';
 import { env } from '../helpers.js';
 
@@ -83,7 +84,7 @@ describe('DataXAPI manual link provider',()=>{
     Response.json({code:'ok',meta:{result_status:'partial'},data:{item:done}})])('rejects incomplete Channels responses',async response=>{
     const {extractor,record}=fixture(response);
     await expect(extractor.extract(channel,signal())).rejects.toMatchObject({code:'LINK_ACCESS_UNKNOWN'});
-    expect(record).toHaveBeenCalledWith('/v1/wechat_channels/videos/transcript/get','restricted');
+    expect(record).toHaveBeenCalledWith('/v1/wechat_channels/videos/transcript/get','restricted',expect.any(Number));
   });
   it('does not call on unsupported previews, cancellation or missing credentials',async()=>{
     const {extractor,fetchImpl}=fixture();

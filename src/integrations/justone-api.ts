@@ -1,7 +1,7 @@
 import { ServiceHttpClient, readJsonResponse } from './http-client.js';
 import { LinkError, type LinkProvider, type Platform } from '../lib/link-extraction/index.js';
 import { articleNodes } from '../lib/link-extraction/wechat.js';
-import { justOnePaths, type RecordCall } from './link-resolution/catalog.js';
+import { justOnePaths, transferPath, type RecordCall } from './data-providers/catalog.js';
 import { localWorkId, redirectWorkId } from './link-resolution/work-id.js';
 import { access, mapBilibili, mapDouyin, mapNote, object, string } from './link-resolution/normalize.js';
 
@@ -21,16 +21,17 @@ export class JustOneApiAdapter implements LinkProvider {
     const url = new URL('/api/' + path, 'https://api.justoneapi.com');
     url.searchParams.set('token',this.token);
     for (const [key,value] of Object.entries(params)) url.searchParams.set(key,value);
+    const started=performance.now();
     try {
       return await this.http.request(url,{signal},{timeoutMs:60_000},async response => {
         if (!response.ok) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
         const body = object(await readJsonResponse(response,4 * 1024 * 1024));
         if (body.code !== 0) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
-        this.record?.(url.pathname,'success');
+        this.record?.(url.pathname,'success',performance.now()-started);
         return body.data;
       });
     } catch (error) {
-      if (!signal.aborted) this.record?.(url.pathname,'failed');
+      if (!signal.aborted) this.record?.(url.pathname,'failed',performance.now()-started);
       if (signal.aborted || error instanceof Error && error.name === 'TimeoutError') throw new LinkError('LINK_EXTRACTION_TIMEOUT');
       throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
     }
@@ -40,7 +41,7 @@ export class JustOneApiAdapter implements LinkProvider {
     const local = await localWorkId(platform, original, signal, this.fetchImpl);
     if (local) return local;
     signal.throwIfAborted();
-    const result = object(await this.get(platform + '/share-url-transfer/v1',{shareUrl:original},signal));
+    const result = object(await this.get(transferPath(platform),{shareUrl:original},signal));
     const target = string(result.redirect_url);
     const url = URL.parse(target);
     const id = url && redirectWorkId(platform,url);

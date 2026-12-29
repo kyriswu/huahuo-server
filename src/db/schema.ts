@@ -161,6 +161,20 @@ export const newsTaggingJobs = pgTable('news_tagging_jobs', {
   check('news_tagging_jobs_check',sql`(${t.state}='running') = (${t.leaseToken} IS NOT NULL)`),
 ]);
 
+export const externalLinks = pgTable('external_links', {
+  id: text().primaryKey(),
+  platform: text().notNull(),
+  platformItemId: text('platform_item_id').notNull(),
+  partId: text('part_id').notNull().default(''),
+  accessScope: text('access_scope').notNull(),
+  accessUrl: text('access_url').notNull(),
+  updatedAt: instant('updated_at').notNull().default(sql`clock_timestamp()`),
+}, t => [
+  unique('external_links_target').on(t.platform,t.platformItemId,t.partId,t.accessScope),
+  check('external_links_platform_check',sql`${t.platform} IN ('xiaohongshu','douyin','bilibili','wechat','wechat_channels')`),
+  check('external_links_platform_item_id_check',sql`length(${t.platformItemId}) BETWEEN 1 AND 256`),
+]);
+
 export const newsTagFollows = pgTable('news_tag_follows', {
   userId: uuid('user_id').notNull(),
   tagId: uuid('tag_id').notNull(),

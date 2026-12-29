@@ -1,17 +1,9 @@
-import { tikHubPaths } from '../link-resolution/catalog.js';
+import { tikHubPaths, tikHubCollection as paths, type RecordCall } from '../data-providers/catalog.js';
 import { object, string } from '../link-resolution/normalize.js';
-import { cards, checkResponse, createRequest, checkEnvelope, rejected, safely, validCursor } from './http.js';
+import { cards, checkResponse, createTikHubRequest, safely, validCursor } from './http.js';
 import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCandidate, noteDetail,
   requirePublic, requireWork } from './normalize.js';
 import { canonicalWorkUrl, type Card, type CollectionAdapter, type Row } from './types.js';
-
-const paths = {
-  douyinSearch:'/api/v1/douyin/search/fetch_video_search_v2',
-  noteSearch:'/api/v1/xiaohongshu/app_v2/search_notes',
-  noteDetail:'/api/v1/xiaohongshu/app_v2/get_note_detail',
-  biliSearch:'/api/v1/bilibili/app/fetch_search_by_type',
-  biliDetail:'/api/v1/bilibili/app/fetch_one_video',
-};
 
 function biliCard(row:Row):Card|undefined {
   const id = decimalId(row.param), av = object(row.av);
@@ -55,19 +47,8 @@ function douyinSession(data:Row) {
 
 const finished = (value:unknown) => value===false || value===0 || value==='0';
 
-export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch):CollectionAdapter {
-  const request = createRequest({
-    vendor:'tikhub',
-    origin:'https://api.tikhub.io',
-    authorize(_url,headers) { headers.set('Authorization','Bearer '+token); },
-    unwrap(body,response) {
-      if (body.code!==200) rejected(response.status,response,body.code);
-      const wrapper = object(body.data);
-      if (!('data' in wrapper)) return body.data;
-      checkEnvelope(wrapper);
-      return wrapper.data;
-    },
-  },fetchImpl);
+export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch, record?:RecordCall):CollectionAdapter {
+  const request = createTikHubRequest(token,fetchImpl,record);
   return {
     id:'tikhub',
     search({platform,keyword: term, page, cursor},context) {
