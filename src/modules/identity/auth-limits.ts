@@ -6,34 +6,51 @@ export interface LimitCache {
 
 // Check every budget before spending any. A denied request never extends a window.
 // Each key has a (maximum, seconds) pair. A zero duration only checks a failure lock.
-const admit = `
-for i,key in ipairs(KEYS) do
-  if tonumber(redis.call('GET',key) or '0') >= tonumber(ARGV[2*i-1]) then
-    if ARGV[2*i] == '0' then return math.max(1,math.ceil(redis.call('PTTL',key)/1000)) end
-    return 60
+export const admitLua = `
+local function admit(keys, args)
+  for i,key in ipairs(keys) do
+    if tonumber(redis.call('GET',key) or '0') >= tonumber(args[2*i-1]) then
+      if tonumber(args[2*i]) == 0 then return math.max(1,math.ceil(redis.call('PTTL',key)/1000)) end
+      return 60
+    end
   end
-end
-for i,key in ipairs(KEYS) do
-  local seconds = tonumber(ARGV[2*i])
-  if seconds > 0 and redis.call('INCR',key) == 1 then redis.call('EXPIRE',key,seconds) end
-end
-return 0`;
+  for i,key in ipairs(keys) do
+    local seconds = tonumber(args[2*i])
+    if seconds > 0 and redis.call('INCR',key) == 1 then redis.call('EXPIRE',key,seconds) end
+  end
+  return 0
+end`;
 
 // Serialize the decision with the result, including concurrent password checks.
 // Only a new failure refreshes the timer. Even a valid credential cannot clear a lock.
-const recordResult = `
-local failures = tonumber(redis.call('GET',KEYS[1]) or '0')
-if failures >= tonumber(ARGV[1]) then
-  return math.max(1,math.ceil(redis.call('PTTL',KEYS[1])/1000))
-end
-if ARGV[3] == '1' then
-  redis.call('DEL',KEYS[1])
-else
-  redis.call('SET',KEYS[1],failures+1,'EX',ARGV[2])
-end
-return 0`;
+export const recordResultLua = `
+local function recordResult(key, maximum, seconds, valid)
+  local failures = tonumber(redis.call('GET',key) or '0')
+  if failures >= maximum then
+    return math.max(1,math.ceil(redis.call('PTTL',key)/1000))
+  end
+  if valid then
+    redis.call('DEL',key)
+  else
+    redis.call('SET',key,failures+1,'EX',seconds)
+  end
+  return 0
+end`;
 
-const maxFailures = 5;
+const admit = `${admitLua}
+return admit(KEYS, ARGV)`;
+const recordResult = `${recordResultLua}
+return recordResult(KEYS[1], tonumber(ARGV[1]), ARGV[2], ARGV[3] == '1')`;
+
+export const maxFailures = 5;
+
+export async function evalAuth(cache: LimitCache | undefined, script: string, keys: string[], ...args: (string | number)[]) {
+  try {
+    const reply = await cache?.eval?.(script, keys.length, ...keys, ...args);
+    if (reply != null) return reply;
+  } catch { /* Do not expose Redis details. */ }
+  throw new DomainError(503, 'DEPENDENCY_NOT_READY');
+}
 
 export class AuthLimits {
   private readonly prefix: string;
@@ -42,29 +59,15 @@ export class AuthLimits {
   }
 
   private async check(script: string, code: string, keys: string[], ...args: number[]) {
-    let retry: unknown;
-    try {
-      retry = await this.cache?.eval?.(script, keys.length, ...keys.map(key => this.prefix + key), ...args);
-    } catch {
-      throw new DomainError(503, 'DEPENDENCY_NOT_READY');
-    }
+    const retry = await evalAuth(this.cache, script, keys.map(key => this.prefix + key), ...args);
     if (typeof retry !== 'number' || !Number.isSafeInteger(retry) || retry < 0) {
       throw new DomainError(503, 'DEPENDENCY_NOT_READY');
     }
     if (retry > 0) throw new DomainError(429, code, false, {retryAfterSeconds: retry});
   }
 
-  sms(ipHash: string, phoneHash: string) {
-    return this.check(admit, 'SMS_RATE_LIMITED', ['otp:'+phoneHash, 'sms-ip:'+ipHash, 'sms-day:'+phoneHash],
-      maxFailures, 0, 20, 3600, 10, 86400);
-  }
-
   login(ipHash: string) {
     return this.check(admit, 'SMS_RATE_LIMITED', ['login:'+ipHash], 60, 600);
-  }
-
-  otpResult(phoneHash: string, valid: boolean) {
-    return this.check(recordResult, 'SMS_CODE_ATTEMPTS_EXCEEDED', ['otp:'+phoneHash], maxFailures, 300, Number(valid));
   }
 
   admin(ipHash: string, userHash: string) {

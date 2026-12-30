@@ -1,4 +1,4 @@
-import { digest, seal, unseal, canonical } from '../../lib/crypto.js';
+import { digest, canonical } from '../../lib/crypto.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
@@ -7,10 +7,11 @@ import type { AppConfig } from '../../config/config.js';
 import { createSmsProvider, type SmsProvider } from '../../integrations/sms.js';
 import { SmsProviderError } from '../../integrations/aliyun-sms.js';
 import { AuthMessageError } from '../../integrations/auth-messages.js';
-import { constantEqual, mac, maskedPhone, normalizePhone, otpCode, token } from './crypto.js';
+import { mac, maskedPhone, normalizePhone, otpCode, token } from './crypto.js';
 import { loadEd25519Keys, publicJwks, signAccessToken, verifyAccessToken, type JwtSettings } from './jwt.js';
 import { DomainError, transaction, lock, audit, assertScope, type Scope, type AccessScope, afterCommit } from './store.js';
 import { AuthLimits, type LimitCache } from './auth-limits.js';
+import { OtpStore } from './otp-store.js';
 import type { BearerCache } from './bearer-cache.js';
 import { createDefaultContentAssets } from '../default-content-assets/provision.js';
 export type ClientType='app'|'web';
@@ -18,14 +19,12 @@ export interface LoginInput { phone:string; smsRequestId:string; smsCode:string;
 export interface TokenPair { tokenType:'Bearer'; accessToken:string; refreshToken:string; accessTokenExpiresAt:string; expiresIn:number; rotated:boolean; }
 export interface IdentityOptions { sms?: SmsProvider; }
 const lockSessionChanges = (tx: pg.PoolClient, userId: string) => lock(tx, `auth.logout:${userId}`);
-const smsCooldownSeconds = 60;
 // SHA-256 of the designated E.164 number. Only issuance changes, never ticket verification.
 const fixedOtpPhoneDigest = '36e534dd3c1ccd5ded1a0748325badc07f571cf80b096a5dc810308f32262834';
-// Use the database clock after acquiring the phone lock, including time spent waiting for it.
-const remainingCooldownSql = `GREATEST(0, ceil(${smsCooldownSeconds} + extract(epoch FROM created_at - statement_timestamp())))::int`;
 
 export class IdentityService {
   private readonly limits: AuthLimits;
+  private readonly otp: OtpStore;
   private readonly secret: string;
   private readonly jwtSettings: JwtSettings;
   private readonly jwtKeys: ReturnType<typeof loadEd25519Keys>;
@@ -35,6 +34,7 @@ export class IdentityService {
     if (!config.appTokenSecret) throw new Error('APP_TOKEN_SECRET_REQUIRED');
     this.secret=config.appTokenSecret;
     this.limits=new AuthLimits(options.limitCache, config.queuePrefix);
+    this.otp=new OtpStore(options.limitCache, config.queuePrefix);
     this.jwtSettings={issuer:config.jwt.issuer,audience:config.jwt.audience,serverAudience:config.jwt.serverAudience,keyId:config.jwt.keyId,accessTtlSeconds:config.jwt.accessTtlSeconds,refreshTtlSeconds:config.jwt.refreshTtlSeconds,privateKeyPem:config.jwt.privateKeyPem,publicKeyPem:config.jwt.publicKeyPem};
     this.jwtKeys=loadEd25519Keys(this.jwtSettings);
     this.sms=options.sms ?? createSmsProvider(config);
@@ -46,55 +46,19 @@ export class IdentityService {
     const { appEnv } = this.config;
     const fixedForPhone = (appEnv === 'production' || appEnv === 'test') && digest(phone) === fixedOtpPhoneDigest;
     const code = fixedForPhone || (appEnv === 'test' && this.smsMode === 'mock') ? '888888' : otpCode();
-    const id=randomUUID(), hash=mac(this.secret,canonical({phone,purpose:input.purpose}));
-    const data={smsRequestId:id,cooldownSeconds:smsCooldownSeconds,providerMode:this.smsMode};
-    const existing=await transaction(this.pool,async tx=>{
-      await lock(tx,'phone:'+subjectHash);
-      const recent=await tx.query<{remaining:number}>(`
-        SELECT ${remainingCooldownSql} AS remaining FROM otp_requests
-        WHERE provider='phone' AND subject_hash=$1 ORDER BY created_at DESC LIMIT 1`,[subjectHash]);
-      const remaining=recent.rows[0]?.remaining ?? 0;
-      if(key){
-        const r=await tx.query<{request_hash:string;response_cipher:string;delivery_status:string;provider_mode:string;valid:boolean}>("SELECT request_hash,response_cipher,delivery_status,provider_mode,expires_at>statement_timestamp() valid FROM otp_requests WHERE provider='phone' AND subject_hash=$1 AND request_key=$2",[subjectHash,key]);
-        if(r.rows[0]){
-          if(r.rows[0].request_hash!==hash)throw new DomainError(409,'IDEMPOTENCY_CONFLICT');
-          if(!r.rows[0].valid)throw new DomainError(409,'IDEMPOTENCY_KEY_EXPIRED');
-          if(r.rows[0].delivery_status!=='sent'||r.rows[0].provider_mode!==this.smsMode)throw new DomainError(409,'SMS_DELIVERY_NOT_CONFIRMED');
-          const receipt=unseal<typeof data>(r.rows[0].response_cipher,this.secret);
-          return {smsRequestId:receipt.smsRequestId,cooldownSeconds:remaining,providerMode:this.smsMode};
-        }
-      }
-      if(remaining>0)throw new DomainError(429,'SMS_RATE_LIMITED',false,{retryAfterSeconds:remaining});
-      await this.limits.sms(mac(this.secret,ip),subjectHash);
-      await tx.query(`INSERT INTO otp_requests(id,provider,subject_hash,purpose,code_hash,delivery_status,provider_mode,request_key,request_hash,response_cipher,created_at,expires_at)
-       VALUES($1,'phone',$2,'sign_in',$3,'pending',$4,$5,$6,$7,statement_timestamp(),statement_timestamp()+interval '5 minutes')`,[id,subjectHash,mac(this.secret,`${id}:${code}`),this.smsMode,key??null,hash,seal(data,this.secret)]);
-      return null;
-    });
+    const id=randomUUID();
+    const request={phoneHash:subjectHash,id,mode:this.smsMode,keyHash:key ? mac(this.secret,key) : undefined};
+    const existing=await this.otp.reserve(request,mac(this.secret,ip));
     if(existing)return existing;
     try { await this.sms.send({phone,code,purpose:'sign_in',requestId:id}); }
     catch (error) {
       // A timeout may follow gateway acceptance. Keep pending and forbid same-key resends.
       if (!((error instanceof SmsProviderError || error instanceof AuthMessageError) && error.outcome === 'unknown'))
-        await this.pool.query("UPDATE otp_requests SET delivery_status='failed' WHERE id=$1",[id]);
+        await this.otp.finish(request,null);
       throw new DomainError(503,'SMS_PROVIDER_FAILED',false,{cause:error});
     }
-    return transaction(this.pool,async tx=>{
-      await lock(tx,'phone:'+subjectHash);
-      const sent=await tx.query<{valid:boolean;remaining:number}>(`
-        UPDATE otp_requests SET delivery_status='sent' WHERE id=$1
-        RETURNING expires_at>statement_timestamp() AS valid, ${remainingCooldownSql} AS remaining`,[id]);
-      const confirmed=sent.rows[0];
-      if(!confirmed?.valid)throw new DomainError(409,'SMS_CODE_EXPIRED',true);
-      // Expire earlier pending requests too, so a late provider response cannot revive them.
-      await tx.query(`
-        UPDATE otp_requests AS older SET expires_at=statement_timestamp()
-        FROM otp_requests AS fresh
-        WHERE fresh.id=$1 AND older.subject_hash=fresh.subject_hash
-          AND older.provider=fresh.provider AND older.purpose=fresh.purpose
-          AND older.created_at<fresh.created_at AND older.consumed_at IS NULL
-          AND older.delivery_status IN ('sent','pending') AND older.expires_at>statement_timestamp()`,[id]);
-      return {...data,cooldownSeconds:confirmed.remaining};
-    });
+    const cooldownSeconds=await this.otp.finish(request,mac(this.secret,`${id}:${code}`));
+    return {smsRequestId:id,cooldownSeconds,providerMode:this.smsMode};
   }
   async login(input:LoginInput,ip:string,traceId:string,key?:string) {
     const phone=normalizePhone(input.phone), subjectHash=mac(this.secret,phone);
@@ -107,13 +71,10 @@ export class IdentityService {
       await lock(tx,'phone:'+subjectHash);
       const loginScope=(this.smsMode==='mock'?'login:mock:':'login:')+subjectHash;
       const result=await idempotent(tx,this.secret,loginScope,'auth.sign-in',key,mac(this.secret,canonical(input)),async()=>{
-        const r=await tx.query<{code_hash:string;valid:boolean;consumed_at:Date|null;delivery_status:string;provider_mode:string}>("SELECT code_hash,expires_at>statement_timestamp() valid,consumed_at,delivery_status,provider_mode FROM otp_requests WHERE id=$1 AND provider='phone' AND subject_hash=$2 AND purpose='sign_in' FOR UPDATE",[input.smsRequestId,subjectHash]);
-        const otp=r.rows[0];
-        if(!otp||!otp.valid||otp.consumed_at||otp.delivery_status!=='sent'||otp.provider_mode!==this.smsMode)throw new DomainError(401,'SMS_CODE_EXPIRED');
-        const valid=constantEqual(otp.code_hash,mac(this.secret,`${input.smsRequestId}:${input.smsCode}`));
-        await this.limits.otpResult(subjectHash,valid);
-        if(!valid)throw new DomainError(401,'SMS_CODE_INVALID');
-        await tx.query('UPDATE otp_requests SET consumed_at=now() WHERE id=$1',[input.smsRequestId]);
+        await this.otp.consume({phoneHash:subjectHash,id:input.smsRequestId,mode:this.smsMode},
+          mac(this.secret,`${input.smsRequestId}:${input.smsCode}`));
+        // A rolled-back login must not release the cooldown or resurrect the consumed code.
+        afterCommit(tx,()=>this.otp.releaseCooldown(subjectHash,input.smsRequestId));
         const prior=await tx.query<{id:string;user_id:string}>("SELECT id,user_id FROM user_identities WHERE provider='phone' AND subject_hash=$1",[subjectHash]);
         const identity=prior.rows[0],firstLogin=!identity,userId=identity?.user_id??randomUUID();
         if(firstLogin){

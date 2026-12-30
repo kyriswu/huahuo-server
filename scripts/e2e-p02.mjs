@@ -13,7 +13,7 @@ const dbUrl=role=>{const u=new URL(env[`DATABASE_${role}_URL`]);u.pathname='/'+d
 let created=false;
 try{
  psql(`CREATE DATABASE ${db} OWNER huahuo_migrator; REVOKE ALL ON DATABASE ${db} FROM PUBLIC; GRANT CONNECT ON DATABASE ${db} TO huahuo_migrator,huahuo_api,huahuo_admin;`);created=true;
- const common={APP_ENV:'test',DATABASE_SSL_MODE:'disable',REDIS_CACHE_URL:'redis://redis:6379/14',REDIS_QUEUE_URL:'redis://redis:6379/15',LOG_LEVEL:'silent',HOST:'0.0.0.0',PORT:'3000'};
+ const common={APP_ENV:'test',DATABASE_SSL_MODE:'disable',REDIS_CACHE_URL:'redis://redis:6379/14',REDIS_QUEUE_URL:'redis://redis:6379/15',REDIS_KEY_PREFIX:`p02-${suffix}`,LOG_LEVEL:'silent',HOST:'0.0.0.0',PORT:'3000'};
  const migration=envFile('migration',{APP_ENV:'test',DATABASE_URL:dbUrl('MIGRATION'),SERVICE_ROLE:'migrate'});
  docker(['run','--rm','--network',`${project}_backend`,'--env-file',migration,image,'node','dist/entrypoints/migrate.js'],{stdio:'inherit'});
  const apiEnv=envFile('api',{...common,SERVICE_ROLE:'api-server',DATABASE_URL:dbUrl('API'),APP_TOKEN_SECRET:appSecret,APP_PUBLIC_BASE_URL:'http://api.test',ALIYUN_RAM_ACCESS_KEY_ID:'fixture-access-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture-access-secret',SMS_ALIYUN_SIGN_NAME:'花火测试',SMS_ALIYUN_TEMPLATE_CODE:'SMS_123456'});
@@ -24,7 +24,7 @@ try{
  const password=randomBytes(24).toString('hex');
  const output=docker(['exec','-i',admin,'node','dist/entrypoints/admin-bootstrap.js'],{input:JSON.stringify({username:'e2eadmin',password}),stdio:['pipe','pipe','pipe']});
  const account=JSON.parse(output);if(!account.adminId)throw new Error('BOOTSTRAP_FAILED');
- const client=envFile('client',{TEST_API_URL:`http://${api}:3000`,TEST_API_ADMISSION_MODE:'isolated-auth-subrequest',TEST_DATABASE_MIGRATION_URL:dbUrl('MIGRATION'),TEST_APP_TOKEN_SECRET:appSecret,TEST_ADMIN_URL:`http://${admin}:3000`,TEST_ADMIN_PASSWORD:password});
+ const client=envFile('client',{TEST_API_URL:`http://${api}:3000`,TEST_API_ADMISSION_MODE:'isolated-auth-subrequest',TEST_REDIS_CACHE_URL:common.REDIS_CACHE_URL,TEST_REDIS_KEY_PREFIX:common.REDIS_KEY_PREFIX,TEST_APP_TOKEN_SECRET:appSecret,TEST_ADMIN_URL:`http://${admin}:3000`,TEST_ADMIN_PASSWORD:password});
  docker(['run','--rm','--network',`${project}_backend`,'--env-file',client,'-v',`${resolve('.')}:/app`,'huahuo-server-tooling:p01','node','tests/e2e/p02-http.mjs'],{stdio:'inherit'});
  docker(['exec','-i',admin,'node','dist/entrypoints/admin-revoke-sessions.js'],{input:JSON.stringify({username:'e2eadmin',reason:'P02 HTTP CLI validation'}),stdio:['pipe','pipe','pipe']});
  writeFileSync('docs/p02-http.local.json',JSON.stringify({recordedAt:new Date().toISOString(),exitCode:0,checks:['two-user HTTP','profile persistence','refresh reuse','admin cookie/CSRF/logout','bootstrap and revoke CLI'],sms:'test-client OTP fixtures; no provider delivery exercised',testDatabase:'isolated temporary database; removed after test'},null,2)+'\n');
