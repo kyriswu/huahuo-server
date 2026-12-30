@@ -59,12 +59,16 @@ const send=async(app:FastifyInstance,url:string,payload?:object,headers:Record<s
  return app.inject({method:method as 'POST',url,payload,headers,remoteAddress:ip});
 };
 const auth=(s:Pick<Session, 'accessToken'>)=>({authorization:'Bearer '+s.accessToken});
+function otpKeys(phone:string) {
+ const base=apiConfig.queuePrefix+':auth:otp:'+mac(secret,identityCrypto.normalizePhone(phone));
+ return {active:base+':active',cooldown:base+':cooldown',receipt:(key:string)=>base+':receipt:'+mac(secret,key)};
+}
+const skipCooldown=(phone:string)=>dependencies.bearerCache!.del(otpKeys(phone).cooldown);
 const nextPhone=()=>'1380000'+String(next++).padStart(4,'0');
 async function ticket(phone=nextPhone()){const r=await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'});expect(r.statusCode).toBe(200);const data=r.json().data;expect(data).toMatchObject({providerMode:'live'});expect(data).not.toHaveProperty('testCode');return {phone,...data,code:transport.codeFor(data.smsRequestId)};}
 function loginBody(t:{phone:string;smsRequestId:string;code:string},device='fixture-device') {return {phone:t.phone,smsRequestId:t.smsRequestId,smsCode:t.code,clientType:'app' as const,clientId:device,agreementAccepted:true,agreementVersion:'2026-08-20',privacyVersion:'2026-08-20',clientVersion:'p02-fixture',timeZone:'Asia/Shanghai'};}
 async function deviceLoginBody(phone:string, clientId:string) {
- // Advance only this phone's SMS cooldown in the isolated database.
- await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE subject_hash=$1 AND created_at>now()-interval '60 seconds'",[mac(secret,'+86'+phone)]);
+ await skipCooldown(phone);
  return loginBody(await ticket(phone),clientId);
 }
 type LoginBody = Omit<ReturnType<typeof loginBody>, 'clientType'> & { clientType: 'app' | 'web' };
@@ -242,7 +246,7 @@ describe('P02 real PG identity and scope',()=>{
   const wrong={...loginBody(t),smsCode:t.code==='000000'?'111111':'000000'};
   for(let n=0;n<5;n++)expect((await send(api,'/api/v1/auth/login',wrong)).statusCode).toBe(401);
   expect((await send(api,'/api/v1/auth/login',loginBody(t))).statusCode).toBe(429);
-  const expired=await ticket();await root.query("UPDATE otp_requests SET created_at=now()-interval '2 seconds',expires_at=now()-interval '1 second' WHERE id=$1",[expired.smsRequestId]);
+  const expired=await ticket();await dependencies.bearerCache!.pexpire(otpKeys(expired.phone).active,0);
   expect((await send(api,'/api/v1/auth/login',loginBody(expired))).statusCode).toBe(401);
   const valid=await ticket();expect((await send(api,'/api/v1/auth/login',{...loginBody(valid),phone:'13900009999'})).statusCode).toBe(401);
   expect((await send(api,'/api/v1/auth/login',loginBody(valid))).statusCode).toBe(200);
@@ -262,7 +266,7 @@ describe('P02 real PG identity and scope',()=>{
   const blocked=await send(api,'/api/v1/auth/login',second);
   expect(blocked.json().error.code).toBe('SMS_CODE_ATTEMPTS_EXCEEDED');
   expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(290);
-  await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[second.smsRequestId]);
+  await skipCooldown(phone);
   const count=transport.messages.size;
   const denied=await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'});
   expect(denied.statusCode).toBe(429);
@@ -498,6 +502,55 @@ describe('P02 real PG identity and scope',()=>{
   const again=await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'},h);expect(again.statusCode).toBe(200);
   expect((await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'})).statusCode).toBe(429);
  });
+ it('releases the SMS cooldown on successful login and keeps both sending quotas after logout',async()=>{
+  const phone=nextPhone(),ip=remote(),headers={'x-idempotency-key':randomUUID()};
+  const request=(h:Record<string,string>={})=>send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'},h,'POST',ip);
+  const first=await request(headers);
+  expect(first.statusCode).toBe(200);
+  const {smsRequestId}=first.json().data;
+  const body=loginBody({phone,smsRequestId,code:transport.codeFor(smsRequestId)});
+  const wrong={...body,smsCode:body.smsCode==='000000'?'111111':'000000'};
+  expect((await send(api,'/api/v1/auth/login',wrong)).statusCode).toBe(401);
+  expect((await request()).statusCode).toBe(429);
+
+  const session=await login(body);
+  const count=transport.messages.size;
+  expect((await request(headers)).json().data).toMatchObject({smsRequestId,cooldownSeconds:0});
+  expect(transport.messages.size).toBe(count);
+  expect((await send(api,'/api/v1/auth/logout',undefined,auth(session))).statusCode).toBe(200);
+  const second=await request({'x-idempotency-key':randomUUID()});
+  expect(second.statusCode).toBe(200);
+  expect(second.json().data.smsRequestId).not.toBe(smsRequestId);
+  expect(second.json().data.cooldownSeconds).toBeGreaterThan(0);
+  expect((await request()).statusCode).toBe(429);
+  expect(transport.messages.size).toBe(count+1);
+  const keys=['sms-day:'+mac(secret,'+86'+phone),'sms-ip:'+mac(secret,ip)].map(key=>limitsPrefix+key);
+  expect((await dependencies.bearerCache!.mget(...keys)).map(Number)).toEqual([2,2]);
+ });
+ it('consumes only once and keeps the cooldown if the account transaction rolls back',async()=>{
+  const phone=nextPhone(),session=await login(loginBody(await ticket(phone)));
+  const body=loginBody(await ticket(phone));
+  await root.query("UPDATE users SET status='suspended' WHERE id=$1",[session.user.userId]);
+  const denied=await send(api,'/api/v1/auth/login',body);
+  expect(denied.statusCode).toBe(403);
+  expect(denied.json().error.code).toBe('AUTH_ACCOUNT_DISABLED');
+  expect((await send(api,'/api/v1/auth/login',body)).json().error.code).toBe('SMS_CODE_EXPIRED');
+  expect((await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'})).statusCode).toBe(429);
+ });
+ it('rejects stale same-key retries without sending or extending the receipt TTL',async()=>{
+  const phone=nextPhone(),key=randomUUID(),redis=dependencies.bearerCache!,keys=otpKeys(phone);
+  const request=()=>send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'},{'x-idempotency-key':key});
+  const first=await request();
+  expect(first.statusCode).toBe(200);
+  const count=transport.messages.size,receipt=keys.receipt(key),until=await redis.pexpiretime(receipt);
+  await redis.del(keys.cooldown,keys.active);
+  await redis.hset(receipt,'expires','1');
+  const replay=await request();
+  expect(replay.statusCode).toBe(409);
+  expect(replay.json().error.code).toBe('IDEMPOTENCY_KEY_EXPIRED');
+  expect(transport.messages.size).toBe(count);
+  expect(await redis.pexpiretime(receipt)).toBe(until);
+ });
  it('reports the remaining cooldown without charging phone or IP quota, including concurrent retries',async()=>{
   const phone=nextPhone(),ip=remote(),headers={'x-idempotency-key':randomUUID()};
   const request=(h:Record<string,string>={})=>send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'},h,'POST',ip);
@@ -505,7 +558,7 @@ describe('P02 real PG identity and scope',()=>{
   expect(first.statusCode).toBe(200);
   const {smsRequestId}=first.json().data;
   const count=transport.messages.size;
-  await root.query("UPDATE otp_requests SET created_at=now()-interval '40.2 seconds' WHERE id=$1",[smsRequestId]);
+  await dependencies.bearerCache!.pexpire(otpKeys(phone).cooldown,19800);
   const [one,two,replay]=await Promise.all([request(),request({'x-idempotency-key':randomUUID()}),request(headers)]);
   for(const denied of [one,two]){
    expect(denied.statusCode).toBe(429);
@@ -519,7 +572,7 @@ describe('P02 real PG identity and scope',()=>{
   const keys=['sms-day:'+mac(secret,'+86'+phone),'sms-ip:'+mac(secret,ip)].map(key=>limitsPrefix+key);
   const hits=async()=> (await dependencies.bearerCache!.mget(...keys)).map(Number);
   expect(await hits()).toEqual([1,1]);
-  await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[smsRequestId]);
+  await skipCooldown(phone);
   expect((await request(headers)).json().data).toMatchObject({smsRequestId,cooldownSeconds:0});
   expect(transport.messages.size).toBe(count);
   const retries=await Promise.all([request(),request()]);
@@ -534,9 +587,10 @@ describe('P02 real PG identity and scope',()=>{
   const prior=await ticket(),ip=remote();
   const failure=new IdentityService(poolFor(apiConfig),apiConfig,{limitCache:dependencies.cache,sms:{send:async()=>{throw new AuthMessageError(outcome);}}});
   try{
-   await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[prior.smsRequestId]);
+   await skipCooldown(prior.phone);
    await expect(failure.sendCode({phone:prior.phone,purpose:'sign_in'},ip)).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
    expect((await send(api,'/api/v1/auth/login',loginBody(prior))).statusCode).toBe(200);
+   expect((await send(api,'/api/v1/auth/sms-code',{phone:prior.phone,purpose:'sign_in'})).statusCode).toBe(429);
   }finally{await failure.pool.end();}
  });
  it('cannot reactivate a superseded pending request when the older send completes last',async()=>{
@@ -556,18 +610,22 @@ describe('P02 real PG identity and scope',()=>{
  });
  it('provider failures do not create usable OTP and missing configuration never claims success',async()=>{
   const bad=new IdentityService(poolFor(apiConfig),apiConfig,{limitCache:dependencies.cache,sms:{send:async()=>{throw new Error('private-provider-key');}}});
-  try{await expect(bad.sendCode({phone:'13999990001',purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
-   const row=await root.query('SELECT delivery_status FROM otp_requests WHERE subject_hash=$1',[mac(secret,'+8613999990001')]);expect(row.rows[0].delivery_status).toBe('failed');
+  const phone='13999990001',key=randomUUID();
+  try{await expect(bad.sendCode({phone,purpose:'sign_in'},remote(),key)).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
+   expect(await dependencies.bearerCache!.hget(otpKeys(phone).receipt(key),'state')).toBe('failed');
+   expect(await dependencies.bearerCache!.exists(otpKeys(phone).active)).toBe(0);
   }finally{await bad.pool.end();}
   const unconfigured=new IdentityService(root,{...apiConfig,smsAliyun:undefined},{limitCache:dependencies.cache});
   await expect(unconfigured.sendCode({phone:'13999990199',purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
  });
- it('rejects pre-upgrade simulated receipts and codes without resending',async()=>{
+ it('rejects simulated receipts and codes without resending',async()=>{
   const phone='13999990005',key=randomUUID(),headers={'x-idempotency-key':key};
   const sent=await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'},headers);
   expect(sent.statusCode).toBe(200);
   const ticket=sent.json().data,code=transport.codeFor(ticket.smsRequestId),count=transport.messages.size;
-  await root.query("UPDATE otp_requests SET provider_mode='mock' WHERE id=$1",[ticket.smsRequestId]);
+  const keys=otpKeys(phone);
+  await dependencies.bearerCache!.hset(keys.receipt(key),'mode','mock');
+  await dependencies.bearerCache!.hset(keys.active,'mode','mock');
   const replay=await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'},headers);
   expect(replay.statusCode).toBe(409);expect(replay.json().error.code).toBe('SMS_DELIVERY_NOT_CONFIRMED');
   const login=await send(api,'/api/v1/auth/login',loginBody({phone,smsRequestId:ticket.smsRequestId,code}));
@@ -591,7 +649,7 @@ describe('P02 real PG identity and scope',()=>{
    expect(JSON.parse(sdkSend.mock.calls[0]![0].templateParam!).code).toBe('888888');
    await expect(service.sendCode({phone:normalized,purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_RATE_LIMITED'});
    expect(sdkSend).toHaveBeenCalledTimes(1);
-   await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[first.smsRequestId]);
+   await skipCooldown(phone);
    const resent=await service.sendCode({phone:normalized,purpose:'sign_in'},remote());
    expect(resent.smsRequestId).not.toBe(first.smsRequestId);
    expect(JSON.parse(sdkSend.mock.calls[1]![0].templateParam!).code).toBe('888888');
@@ -647,8 +705,8 @@ describe('P02 real PG identity and scope',()=>{
    const code=(messagePayload.text as string).match(/^验证码：(\d{6})$/mu)?.[1];
    if (!code) throw new Error('Missing OTP in the Auth fixture payload');
    expect(code).toBe('888888');
-   const {rows:[otp]}=await root.query("SELECT delivery_status,provider_mode,code_hash FROM otp_requests WHERE id=$1",[ticket.smsRequestId]);
-   expect(otp).toEqual({delivery_status:'sent',provider_mode:'mock',code_hash:mac(secret,`${ticket.smsRequestId}:${code}`)});
+   const otp=await dependencies.bearerCache!.hgetall(otpKeys(phone).active);
+   expect(otp).toMatchObject({id:ticket.smsRequestId,mode:'mock',hash:mac(secret,`${ticket.smsRequestId}:${code}`)});
 
    const replay=await send(testApi,sendPath,payload,sendHeaders);
    expect(replay.statusCode).toBe(200);
@@ -678,7 +736,7 @@ describe('P02 real PG identity and scope',()=>{
    const secondLogin=loginBody({phone:secondPhone,smsRequestId:second.json().data.smsRequestId,code});
    expect((await send(testApi,loginPath,{...secondLogin,phone})).statusCode).toBe(401);
    expect((await send(testApi,loginPath,{...secondLogin,smsCode:'001235'})).statusCode).toBe(401);
-   await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[secondLogin.smsRequestId]);
+   await skipCooldown(secondPhone);
    const resent=await send(testApi,sendPath,{...payload,phone:secondPhone.slice(3)});
    expect(resent.statusCode).toBe(200);
    expect(resent.json().data.smsRequestId).not.toBe(secondLogin.smsRequestId);
@@ -690,7 +748,7 @@ describe('P02 real PG identity and scope',()=>{
    expect(accepted.json().data.user.userId).not.toBe(signedIn.json().data.user.userId);
   }finally{await testApi.close();}
  });
- it('live OTP acceptance is durable and same-key replay never resends (mock SDK, real PG)',async()=>{
+ it('keeps only a short-lived live OTP hash and never resends on replay (mock SDK, real Redis)',async()=>{
   const config=apiConfig;
   const sdkSend=vi.fn<AliyunSmsSdk['sendSmsWithOptions']>().mockResolvedValue(new SendSmsResponse({
    statusCode:200,body:new SendSmsResponseBody({code:'OK',bizId:'123^456',requestId:randomUUID()})}));
@@ -706,15 +764,20 @@ describe('P02 real PG identity and scope',()=>{
    expect(sdkSend).toHaveBeenCalledTimes(1);
    const code=(JSON.parse(sdkSend.mock.calls[0]![0].templateParam!) as {code:string}).code;
    expect(code).toMatch(/^\d{6}$/);
-   const row=await root.query('SELECT delivery_status,code_hash,response_cipher FROM otp_requests WHERE id=$1',[ticket.smsRequestId]);
-   expect(row.rows[0].delivery_status).toBe('sent');
-   expect(row.rows[0].code_hash).toBe(mac(secret,ticket.smsRequestId+':'+code));
-   expect(row.rows[0].response_cipher).not.toContain(code);
+   const redis=dependencies.bearerCache!,keys=otpKeys(phone);
+   const active=await redis.hgetall(keys.active);
+   expect(active).toEqual({id:ticket.smsRequestId,mode:'live',hash:mac(secret,ticket.smsRequestId+':'+code),expires:expect.any(String)});
+   expect(await redis.ttl(keys.active)).toBeGreaterThan(290);
+   expect(await redis.ttl(keys.active)).toBeLessThanOrEqual(300);
+   expect(await redis.hgetall(keys.receipt(key))).toEqual({id:ticket.smsRequestId,state:'sent',mode:'live',expires:active.expires});
+   expect(await redis.ttl(keys.receipt(key))).toBeGreaterThan(86390);
    const session=await service.login(loginBody({phone,smsRequestId:ticket.smsRequestId,code}),ip,randomUUID());
    expect(session.user.userId).toMatch(/^[a-f0-9-]{36}$/);
+   expect(await redis.hget(keys.active,'hash')).toBeNull();
+   expect(await redis.exists(keys.cooldown)).toBe(0);
   }finally{await service.pool.end();}
  });
- it('an unconfirmed Auth receipt stays pending and cannot be replayed or used to log in (real PG)',async()=>{
+ it('an unconfirmed Auth receipt stays pending and cannot be replayed or used to log in (real Redis)',async()=>{
   const config=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
    HUAHUO_MESSAGE_URL:`https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages`});
   const request=vi.fn<typeof fetch>().mockResolvedValue(Response.json({error:{code:'DELIVERY_UNCONFIRMED'}},{status:409}));
@@ -723,17 +786,17 @@ describe('P02 real PG identity and scope',()=>{
   const phone='13999990007',key=randomUUID(),ip=remote();
   try{
    await expect(service.sendCode({phone,purpose:'sign_in'},ip,key)).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
-   const {rows:[row]}=await root.query('SELECT id,delivery_status,provider_mode FROM otp_requests WHERE subject_hash=$1',[mac(secret,'+86'+phone)]);
-   expect(row).toMatchObject({delivery_status:'pending',provider_mode:'mock'});
+   const row=await dependencies.bearerCache!.hgetall(otpKeys(phone).receipt(key));
+   expect(row).toMatchObject({state:'pending',mode:'mock'});
    await expect(service.sendCode({phone,purpose:'sign_in'},ip,key)).rejects.toMatchObject({code:'SMS_DELIVERY_NOT_CONFIRMED'});
    await expect(service.sendCode({phone,purpose:'sign_in'},ip)).rejects.toMatchObject({code:'SMS_RATE_LIMITED'});
    const body=JSON.parse(String(request.mock.calls[0]![1]!.body));
    const code=body.text.match(/^验证码：(\d{6})$/mu)?.[1];expect(code).toBeDefined();
-   await expect(service.login(loginBody({phone,smsRequestId:row.id,code}),ip,randomUUID())).rejects.toMatchObject({code:'SMS_CODE_EXPIRED'});
+   await expect(service.login(loginBody({phone,smsRequestId:row.id!,code}),ip,randomUUID())).rejects.toMatchObject({code:'SMS_CODE_EXPIRED'});
    expect(request).toHaveBeenCalledOnce();
   }finally{await service.pool.end();}
  });
- it('an ambiguous SDK timeout stays pending and cannot be replayed or used to log in (real PG)',async()=>{
+ it('an ambiguous SDK timeout stays pending and cannot be replayed or used to log in (real Redis)',async()=>{
   const config=apiConfig;
   const sdkSend=vi.fn<AliyunSmsSdk['sendSmsWithOptions']>().mockRejectedValue(Object.assign(new Error('private signed request'),{code:'ETIMEDOUT'}));
   const sms=new AliyunSmsProvider(config.smsAliyun!,new AliyunSmsService(config.smsAliyun!,{
@@ -742,12 +805,12 @@ describe('P02 real PG identity and scope',()=>{
   const phone='13999990004',key=randomUUID(),ip=remote();
   try{
    await expect(service.sendCode({phone,purpose:'sign_in'},ip,key)).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
-   const row=await root.query('SELECT id,delivery_status FROM otp_requests WHERE subject_hash=$1',[mac(secret,'+86'+phone)]);
-   expect(row.rows[0].delivery_status).toBe('pending');
+   const row=await dependencies.bearerCache!.hgetall(otpKeys(phone).receipt(key));
+   expect(row.state).toBe('pending');
    await expect(service.sendCode({phone,purpose:'sign_in'},ip,key)).rejects.toMatchObject({code:'SMS_DELIVERY_NOT_CONFIRMED'});
    await expect(service.sendCode({phone,purpose:'sign_in'},ip)).rejects.toMatchObject({code:'SMS_RATE_LIMITED'});
    const code=(JSON.parse(sdkSend.mock.calls[0]![0].templateParam!) as {code:string}).code;
-   await expect(service.login(loginBody({phone,smsRequestId:row.rows[0].id,code}),ip,randomUUID())).rejects.toMatchObject({code:'SMS_CODE_EXPIRED'});
+   await expect(service.login(loginBody({phone,smsRequestId:row.id!,code}),ip,randomUUID())).rejects.toMatchObject({code:'SMS_CODE_EXPIRED'});
    expect(sdkSend).toHaveBeenCalledTimes(1);
   }finally{await service.pool.end();}
  });

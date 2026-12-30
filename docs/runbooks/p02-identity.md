@@ -18,13 +18,15 @@ API 和 Admin 复用 `REDIS_CACHE_URL`，按 `REDIS_KEY_PREFIX` 隔离，键中�
 
 连续失败从最近一次失败计时，验证通过清除对应失败次数。达到上限后，即使密码或验证码正确也须等锁定到期。飞书登录、刷新和会话校验不经过这组密码与验证码计数。Redis 限流执行失败时返回可重试的 `503 DEPENDENCY_NOT_READY`，不放行新发送或登录。Redis 数据丢失会提前重开窗口。没有新增环境变量。
 
-**发布顺序**　[第一批](https://github.com/kyriswu/huahuo-server/pull/578) 将 API 和 Admin 切换到 Redis，旧额度不回填。确认旧实例退出后，[0100](../../migrations/0100_clear_retired_login_counters.sql) 在锁内复核键格式和数据量，清理旧临时计数并删除 `otp_requests.attempts`。0101、0102 分别在排他锁内确认表为空后删除。票据、冷却和 Redis 窗口保持不变。迁移后应用回退只能选择已使用 Redis 的版本。
+**验证码存储切换**　0100 至 0102 移除旧计数和限流表。本批 API 只使用 Redis 票据，暂时保留 PostgreSQL 旧表供切换和恢复。旧码不回填，遇到失效需重新申请。旧实例全部退出、所有旧票据过期后再单独清理旧表。已有用户和会话继续由 PostgreSQL 管理。
+
+**本地验证**　[身份集成测试](../../tests/integration/identity.test.ts) 在隔离的 PostgreSQL 和 Redis 上覆盖并发消费、幂等重试、渠道乱序、登录后立即重发及事务回滚，短信使用传输替身。Flutter 的 `cd_http_auth_repository.dart` 仍传入 `smsRequestId` 和验证码，`cd_login_page.dart` 沿用返回的冷却秒数和重试键。
 
 ## 手机验证码
 
 正式环境使用阿里云短信，开发和测试环境使用 Auth 通知渠道。测试环境沿用固定码，正式环境仅对[指定号码](sms.md#指定号码的登录验证码)使用固定码。`POST /api/v1/auth/sms-code` body `{phone:"13800000001",purpose:"sign_in"}` 返回 smsRequestId/cooldownSeconds/providerMode（正式环境 live，开发和测试 mock），不返回验证码。手机号仅支持 CN 11 位移动号或 +86 E.164，其他区域明确拒绝。
 
-登录请求必须包含 phone、smsRequestId、smsCode、clientType（`app` 或 `web`）、clientId、agreementAccepted=true、agreementVersion、privacyVersion、clientVersion，可选 timeZone。clientId 是客户端生成并保留的安装或浏览器实例标识；它不决定用户身份，用户身份由验证后的 JWT `sub` 决定。短信请求和登录请求只接受上述字段契约，不保留旧参数别名。当前开发协议与隐私版本均为 2026-08-20。不要将验证码或 token 写入共享日志。正式环境拒绝模拟票据和登录重放。隔离自动测试通过测试目录中的传输替身捕获验证码；HTTP E2E 只在自身随机临时数据库中准备 OTP，不增加应用的模拟模式或回显接口。
+登录请求必须包含 phone、smsRequestId、smsCode、clientType（`app` 或 `web`）、clientId、agreementAccepted=true、agreementVersion、privacyVersion、clientVersion，可选 timeZone。clientId 是客户端生成并保留的安装或浏览器实例标识；它不决定用户身份，用户身份由验证后的 JWT `sub` 决定。短信请求和登录请求只接受上述字段契约，不保留旧参数别名。当前开发协议与隐私版本均为 2026-08-20。不要将验证码或 token 写入共享日志。正式环境拒绝模拟票据和登录重放。隔离自动测试通过测试目录中的传输替身捕获验证码；HTTP E2E 只在隔离 Redis 的随机测试命名空间中准备 OTP，不增加应用的模拟模式或回显接口。
 
 ```json
 {
@@ -43,7 +45,7 @@ API 和 Admin 复用 `REDIS_CACHE_URL`，按 `REDIS_KEY_PREFIX` 隔离，键中�
 
 `users` 是用户资料与状态的唯一主表，保存 display_name、time_zone、avatar_resource_id；仅 `status='active'` 的用户可以访问用户业务接口。手机号身份、摘要和掩码保存在 `user_identities`，响应中的 phoneMasked 从身份记录读取。会话保存在 `user_sessions`，记录 client_type 和 client_id；协议接受记录保存在 `user_agreement_acceptances`。这些表使用普通关联 ID 和业务校验，不建立物理外键。
 
-Access 为 Ed25519 签名的 JWT Bearer，默认 15 分钟，包含 `sub`、`iss`、`aud=["huahuo-server","huahuo-agent"]`、`iat`、`exp`、`jti`，并带有当前公钥的 `kid`；Server 校验自己的 audience `huahuo-server`，Agent 应校验 `huahuo-agent`。Token 绑定数据库会话；refresh 为至少 256 bit 的随机值，默认 30 天绝对期限，哈希存储、单次轮转，复用旧值撤销对应客户端 session。token/OTP 表只存摘要；为了安全重试，登录幂等响应使用 AES-GCM 加密且仅保留 5 分钟重放有效期。
+Access 为 Ed25519 签名的 JWT Bearer，默认 15 分钟，包含 `sub`、`iss`、`aud=["huahuo-server","huahuo-agent"]`、`iat`、`exp`、`jti`，并带有当前公钥的 `kid`；Server 校验自己的 audience `huahuo-server`，Agent 应校验 `huahuo-agent`。Token 绑定数据库会话；refresh 为至少 256 bit 的随机值，默认 30 天绝对期限，哈希存储、单次轮转，复用旧值撤销对应客户端 session。令牌在会话表中只存摘要。Redis 票据只存验证码的 HMAC 摘要。登录幂等响应使用 AES-GCM 加密，重放有效期为 5 分钟。
 
 Server 在 `GET /.well-known/jwks.json` 仅发布当前 Ed25519 公钥。`APP_JWT_PRIVATE_KEY` 只在 Server 配置，`APP_JWT_PUBLIC_KEY` 可分发给受信验证方；只接受当前 `APP_JWT_KEY_ID`，更换密钥后旧 Access Token 立即失效，客户端需重新登录。
 

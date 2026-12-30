@@ -25,7 +25,7 @@ let created=false;try{
  docker(['exec',apiName,'node','-e',"for(let i=0;i<40;i++){try{const r=await fetch('http://127.0.0.1:3000/health/ready');if(r.status===200)process.exit(0)}catch{}await new Promise(r=>setTimeout(r,250))}process.exit(1)"],{stdio:'inherit'});
  docker(['cp',resolve('tests/e2e'),`${apiName}:/app/e2e-fixture`]);
  const client=envFile('client',{TEST_API_URL:'http://127.0.0.1:3000',TEST_API_ADMISSION_MODE:'isolated-auth-subrequest',
-  TEST_DATABASE_MIGRATION_URL:dbUrl('MIGRATION'),TEST_APP_TOKEN_SECRET:appSecret});
+  TEST_REDIS_CACHE_URL:base.REDIS_CACHE_URL,TEST_REDIS_KEY_PREFIX:base.REDIS_KEY_PREFIX,TEST_APP_TOKEN_SECRET:appSecret});
  docker(['exec','--env-file',client,apiName,'node','e2e-fixture/p03-http.mjs'],{stdio:'inherit'});
  writeFileSync('docs/p03-http.local.json',JSON.stringify({recordedAt:new Date().toISOString(),exitCode:0,testDatabase:'isolated temporary database; removed after test',queues:['indexing'],sms:'test-client OTP fixtures; no provider delivery exercised'},null,2)+'\n');
 }finally{for(const name of containers){docker(['stop','--time','10',name],{stdio:['ignore','pipe','pipe']});docker(['rm',name],{stdio:['ignore','pipe','pipe']});}if(created)psql(`DROP DATABASE ${db} WITH (FORCE);`);for(const f of files)try{unlinkSync(f);}catch{void 0}}

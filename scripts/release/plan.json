@@ -1,28 +1,17 @@
 {
   "version": 1,
-  "id": "20261230-login-limits",
-  "baseRevision": "e74369e1068049c8800b9412775927a1fac9d77f",
+  "id": "20261230-redis-otp-api",
+  "baseRevision": "841ad6926c8dc222c535aeff0b49f9c20c388f7b",
   "services": [
-    "worker",
-    "scheduler",
     "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0100_clear_retired_login_counters.sql",
-      "0101_retire_auth_rate_limits.sql",
-      "0102_retire_admin_login_limits.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261230-login-limits/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261230-login-limits/preflight-db.sql",
-    "preflightThrough": "0100_clear_retired_login_counters.sql",
-    "compatibilityEvidence": {
-      "retiredCallers": "测试发布 52705384335 已将 API 和 Admin 切换至 e74369e10680。两者旧实例均已退出。Worker、Scheduler、H5、Web、CLI 和异步任务不读写这些计数。恢复版本使用同一套 Redis 计数逻辑。"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "测试库只读核对共 296 条旧计数。预检和事务内均检查键格式及总量上限 10000，锁表清除临时额度并删除票据旧计数列。两张旧表各自锁定并检查为空后删除。保留票据、冷却与 Redis 当前窗口。"
+      "mode": "none",
+      "reason": "先切换 API 的验证码读写，保留原表与现有 Redis 限流窗口。本批不迁移历史票据。"
     }
   },
   "configuration": {
@@ -42,10 +31,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "旧计数读写已退出，移除遗留结构。数据库迁移按四角色验收，不影响 H5 和 Web。",
-    "steps": "按编号执行迁移，核验旧表和计数列不存在、票据索引有效及零物理外键，滚动四个数据库角色并检查健康。",
-    "recovery": "若检查失败先核对计数来源、账本、表结构及镜像。保留已提交迁移，恢复应用限用 Redis 版本，从首个未完成编号重试。"
+    "mode": "staged",
+    "impact": "API 切换到 Redis 票据，Admin 更新共享限流脚本。切换中的旧验证码可能需要重新申请。无数据库结构变化，Worker、Scheduler、H5 和 Web 保留原镜像。",
+    "steps": "检查 Redis，更新 API 和 Admin，核对旧实例退出及公开入口。等待旧票据过期后另行验空删表。",
+    "recovery": "本批保留原表。若发布失败，核对实际镜像和 Redis 可用性，恢复至本批或前一兼容版本后重新申请验证码。"
   },
   "smoke": "health"
 }

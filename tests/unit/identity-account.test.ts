@@ -13,7 +13,7 @@ function fixture(existing=false){
  const state:{userId:string;identityId:string;existing:boolean;status:string;deleted:boolean;sessionExpiresAt:Date}={userId:randomUUID(),identityId:randomUUID(),existing,status:'active',deleted:false,sessionExpiresAt:new Date(Date.now()+30*86400*1000)};
  const calls:Array<{sql:string;values:unknown[]}>=[];
  const refreshes=new Map<string,{session_id:string;consumed_at:Date|null;valid:boolean}>();
- let otpHash='',session:SessionFixture|undefined;
+ let session:SessionFixture|undefined;
  const result=(rows:unknown[]=[])=>({rows,rowCount:rows.length});
  const client=Object.assign(new EventEmitter(),{
   async query(input:string|{text:string;values:unknown[]},values:unknown[]=[]){
@@ -21,11 +21,6 @@ function fixture(existing=false){
    if(typeof input!=='string')values=input.values;
    calls.push({sql,values});
    if(/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory)/.test(sql))return result();
-   if(sql.startsWith('SELECT')&&sql.includes('AS remaining FROM otp_requests'))return result();
-   if(sql.startsWith('INSERT INTO otp_requests')){otpHash=String(values[2]);return result();}
-   if(sql.startsWith('SELECT code_hash'))return result([{code_hash:otpHash,valid:true,consumed_at:null,delivery_status:'sent',provider_mode:'mock'}]);
-   if(sql.startsWith("UPDATE otp_requests SET delivery_status='sent'"))return result([{valid:true,remaining:60}]);
-   if(sql.startsWith('UPDATE otp_requests'))return result();
    if(sql.startsWith('SELECT id,user_id FROM user_identities'))return result(state.existing?[{id:state.identityId,user_id:state.userId}]:[]);
    if(sql.startsWith('INSERT INTO users')){state.userId=String(values[0]);return result();}
    if(sql.startsWith('INSERT INTO user_identities')){state.existing=true;state.identityId=String(values[0]);return result();}
@@ -52,9 +47,14 @@ function fixture(existing=false){
   },release(){},
  });
  const pool={query:client.query,async connect(){return client;}} as unknown as pg.Pool;
- const service=new IdentityService(pool,cfg,{sms:transport.sms,limitCache:{eval:async()=>0}});
+ const service=new IdentityService(pool,cfg,{sms:transport.sms,limitCache:{
+  // Account tests stub Redis. Atomic OTP behavior is covered by the isolated Redis suite.
+  eval:async(_script,_n,firstKey)=>String(firstKey).endsWith(':active')?'consumed':0,
+ }});
  async function signIn(clientType:LoginInput['clientType']='app'){
+  const before=calls.length;
   const phone='13800000001',ticket=await service.sendCode({phone,purpose:'sign_in'},'127.0.0.1');
+  expect(calls).toHaveLength(before);
   expect(ticket).not.toHaveProperty('testCode');
   return service.login({phone,smsRequestId:ticket.smsRequestId,smsCode:transport.codeFor(ticket.smsRequestId),clientType,clientId:'unit-client',agreementAccepted:true,agreementVersion:cfg.agreementVersion,privacyVersion:cfg.privacyVersion,clientVersion:'unit'},'127.0.0.1','trace');
  }
@@ -72,8 +72,6 @@ describe('canonical users and phone identities',()=>{
   const session=f.calls.find(call=>call.sql.startsWith('INSERT INTO user_sessions'))!;expect(session.values.slice(1,4)).toEqual([f.state.userId,'unit-client','web']);
   expect(f.calls.find(call=>call.sql.startsWith('INSERT INTO user_agreement_acceptances'))?.values.at(-1)).toBe('web');
   expect(f.calls.every(call=>!call.values.includes('+8613800000001')&&!call.values.includes('13800000001'))).toBe(true);
-  const otp=f.calls.find(call=>call.sql.startsWith('INSERT INTO otp_requests'))!;
-  expect(otp.sql).toContain("'phone'");expect(otp.sql).toContain("'sign_in'");expect(otp.sql).toContain('delivery_status');
  });
  it('reuses an existing phone identity and its stable user ID',async()=>{
   const f=fixture(true),id=f.state.userId,signed=await f.signIn();

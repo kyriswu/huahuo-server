@@ -1,15 +1,21 @@
 import { randomInt, randomUUID, createHmac } from 'node:crypto';
-import pg from 'pg';
+import { Redis } from 'ioredis';
 
-// Only the HTTP test client imports this fixture. The application has no simulated SMS path.
+// Only seed the isolated HTTP test namespace. Never send a real message.
 export async function isolatedOtp(phone) {
-  const url=process.env.TEST_DATABASE_MIGRATION_URL,secret=process.env.TEST_APP_TOKEN_SECRET;
-  if(!url||!/^huahuo_test_(http|p03)_[a-f0-9]+$/.test(new URL(url).pathname.slice(1))||!secret||!/^1[3-9]\d{9}$/.test(phone))throw new Error('ISOLATED_OTP_FIXTURE_REQUIRED');
-  const pool=new pg.Pool({connectionString:url,max:1});
+  const prefix=process.env.TEST_REDIS_KEY_PREFIX,secret=process.env.TEST_APP_TOKEN_SECRET;
+  const url=process.env.TEST_REDIS_CACHE_URL;
+  if(!url||!/^redis:\/\/(redis:6379|127\.0\.0\.1:\d+)\/14$/.test(url))throw new Error('ISOLATED_OTP_FIXTURE_REQUIRED');
+  if(!prefix||!/^p0[23]-[a-f0-9]{12}$/.test(prefix)||!secret||!/^1[3-9]\d{9}$/.test(phone))throw new Error('ISOLATED_OTP_FIXTURE_REQUIRED');
   const smsRequestId=randomUUID(),code=String(randomInt(1_000_000)).padStart(6,'0');
   const mac=value=>createHmac('sha256',secret).update(value).digest('hex');
+  const key=prefix+':auth:otp:'+mac('+86'+phone)+':active';
+  const redis=new Redis(url,{maxRetriesPerRequest:1});
   try{
-    await pool.query("INSERT INTO otp_requests(id,provider,subject_hash,purpose,code_hash,delivery_status,provider_mode,request_hash,expires_at) VALUES($1,'phone',$2,'sign_in',$3,'sent','mock',$4,now()+interval '5 minutes')",[smsRequestId,mac('+86'+phone),mac(smsRequestId+':'+code),mac(smsRequestId)]);
+    const results=await redis.multi()
+      .hset(key,{id:smsRequestId,mode:'mock',hash:mac(smsRequestId+':'+code),expires:Date.now()+300000})
+      .expire(key,300).exec();
+    if(!results||results.some(([error])=>error))throw new Error('ISOLATED_OTP_FIXTURE_FAILED');
     return {smsRequestId,code};
-  }finally{await pool.end();}
+  }finally{redis.disconnect();}
 }
