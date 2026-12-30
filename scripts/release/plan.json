@@ -1,17 +1,17 @@
 {
   "version": 1,
-  "id": "20261230-redis-otp-api",
-  "baseRevision": "841ad6926c8dc222c535aeff0b49f9c20c388f7b",
+  "id": "20261230-xhs-collected-links",
+  "baseRevision": "7fd3ae54c56fa8cad657cdbcc4fa006b0b147896",
   "services": [
-    "api-server",
-    "admin"
+    "worker",
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261230-xhs-collected-links/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "先切换 API 的验证码读写，保留原表与现有 Redis 限流窗口。本批不迁移历史票据。"
+      "reason": "沿用已核验原文的加密记录及现有权限。采集签名仅加密暂存于 Redis，历史数据在用户实际访问时处理。"
     }
   },
   "configuration": {
@@ -31,10 +31,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "API 切换到 Redis 票据，Admin 更新共享限流脚本。切换中的旧验证码可能需要重新申请。无数据库结构变化，Worker、Scheduler、H5 和 Web 保留原镜像。",
-    "steps": "检查 Redis，更新 API 和 Admin，核对旧实例退出及公开入口。等待旧票据过期后另行验空删表。",
-    "recovery": "本批保留原表。若发布失败，核对实际镜像和 Redis 可用性，恢复至本批或前一兼容版本后重新申请验证码。"
+    "mode": "automatic",
+    "impact": "Worker 暂存小红书采集签名并处理只读候选请求，API 在原文访问时校验后持久化。调度、管理端、H5、Web 和客户端契约均不变。",
+    "steps": "先更新 Worker，继续识别原取链任务，再滚动 API。核验原文表权限、唯一索引、签名交接和旧地址按需取链。",
+    "recovery": "异常时先核实角色镜像、取链任务和探测阶段。保留已验证地址，先恢复 API 再恢复 Worker，暂存项自动过期，无需回填。"
   },
   "smoke": "health"
 }

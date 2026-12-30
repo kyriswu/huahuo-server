@@ -73,6 +73,27 @@ function noteStreams(note:Row) {
   return alternatives(groups.map(values=>({urls:values.map(mediaUrl).filter((s):s is string=>!!s)})));
 }
 
+export function noteToken(note:Row, row:Row, id:string) {
+  if ((note.id ?? note.note_id ?? row.id ?? row.note_id)!==id ||
+      [row.id,row.note_id,note.note_id].some(value=>value!=null && value!==id)) return;
+  if (note.xsec_token && row.xsec_token && note.xsec_token!==row.xsec_token) return;
+  const token=string(note.xsec_token ?? row.xsec_token);
+  if (token && token.length<=2048 && !/[\p{Cc}\p{Surrogate}\s]/u.test(token)) return token;
+}
+
+export function noteCard(row:Row,tokens?:Map<string,string>):Card|undefined {
+  const note = object(row.note ?? row.note_card);
+  const id = string(note.id ?? note.note_id ?? row.id ?? row.note_id);
+  if ((row.model_type!=null && row.model_type!=='note') || !/^[a-f0-9]{24}$/iu.test(id) ||
+      (note.type!=='normal' && note.type!=='video') ||
+      [row.id,row.note_id,note.id,note.note_id].some(value=>value!=null && value!==id)) return;
+  requirePublic(row,object(note.video),object(note.video_info_v2));
+  const candidate = noteCandidate(note,false);
+  const token=noteToken(note,row,id);
+  if (token && !tokens?.has(id)) tokens?.set(id,token);
+  return {platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id,...(candidate && {candidate})};
+}
+
 /** Only complete detail responses may supply a note body. Search descriptions are previews. */
 export function noteCandidate(note:Row, detail:boolean):WorldCandidate | undefined {
   requirePublic(note,object(note.video),object(note.video_info_v2));
@@ -106,7 +127,7 @@ export function noteCandidate(note:Row, detail:boolean):WorldCandidate | undefin
   return {material,media:isVideo?[{id:'0',urls}]:[]};
 }
 
-export function noteDetail(value:unknown, id:string) {
+export function noteDetail(value:unknown, id:string, tokens?:Map<string,string>) {
   // App responses can group notes in note_list. Never take the first recommended note.
   const rows = Array.isArray(value) ? value : [value];
   for (const container of rows.map(object)) {
@@ -119,6 +140,8 @@ export function noteDetail(value:unknown, id:string) {
       requireWork([item.id,item.note_id,note.id,note.note_id].every(v=>v==null || v===id));
       const result = noteCandidate(note,true);
       requireWork(result);
+      const token=noteToken(note,item,id);
+      if (token) tokens?.set(id,token);
       return result;
     }
   }

@@ -1,9 +1,9 @@
 import type { AppConfig } from '../../config/config.js';
 import { createJustOneRequest, createTikHubRequest } from '../../integrations/collection/http.js';
-import { decimalId, requirePublic } from '../../integrations/collection/normalize.js';
+import { decimalId, noteToken, requirePublic } from '../../integrations/collection/normalize.js';
 import { justOneSearch, tikHubCollection, justOnePaths, tikHubPaths, type RecordAccess } from '../../integrations/data-providers/catalog.js';
 import { list, object, string } from '../../integrations/link-resolution/normalize.js';
-import { canLookup } from './candidate.js';
+import { canLookup, signedNoteAddress } from './candidate.js';
 import { accessPolicies } from '../data-providers/access.js';
 import { isAllowedLink } from './probe.js';
 import type { Lookup } from './types.js';
@@ -29,11 +29,8 @@ function noteDetail(data:unknown,id:string) {
 }
 
 function noteAddress(note:Row,entry:Row,id:string) {
-  if (note.xsec_token && entry.xsec_token && note.xsec_token!==entry.xsec_token) return;
-  const token=string(note.xsec_token ?? entry.xsec_token);
-  if (!token || token.length>2048 || /[\p{Cc}\s]/u.test(token)) return;
-  const query=new URLSearchParams({xsec_token:token,xsec_source:'pc_search'});
-  return 'https://www.xiaohongshu.com/discovery/item/'+id+'?'+query;
+  const token=noteToken(note,entry,id);
+  return token && signedNoteAddress(id,token);
 }
 
 function noteLink(data: Row, id: string) {

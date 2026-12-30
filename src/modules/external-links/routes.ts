@@ -28,7 +28,7 @@ export function registerExternalLinks(app:FastifyInstance,pool:pg.Pool,
   app.addHook('onClose',pages.close);
   const links=new ExternalLinks({
     store:new LinkRepository(pool,config.appTokenSecret!),
-    prefix:config.queuePrefix,cache,probe:pages.probe,lookup:worker.lookup,
+    prefix:config.queuePrefix,cache,probe:pages.probe,lookup:worker.lookup,collected:worker.collected,
   });
   app.get<{Querystring:{sourceUrl:string}}>('/api/v1/links/open',{
     exposeHeadRoute:false,

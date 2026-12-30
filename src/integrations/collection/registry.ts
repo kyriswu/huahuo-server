@@ -11,11 +11,16 @@ export interface CollectionRegistry {
   cacheSecret:string;
 }
 
+export function collectionCacheSecret({justOneApiToken:jo,tikHubApiToken:tik}:AppConfig) {
+  return jo || tik ? digest(JSON.stringify(['world-play-v2',jo,tik])) : undefined;
+}
+
 export function createCollectionRegistry(config:AppConfig, fetchImpl?:typeof fetch, record?:RecordCall):CollectionRegistry {
   const {justOneApiToken:jo,tikHubApiToken:tik} = config;
   const adapters:CollectionRegistry['adapters'] = {};
   if (jo) adapters.justone = createJustOneAdapter(jo,fetchImpl,record);
   if (tik) adapters.tikhub = createTikHubAdapter(tik,fetchImpl,record);
-  if (!jo && !tik) throw new Error('WORLD_REMOTE_NOT_CONFIGURED');
-  return {adapters,cacheSecret:digest(JSON.stringify(['world-play-v2',jo,tik]))};
+  const cacheSecret=collectionCacheSecret(config);
+  if (!cacheSecret) throw new Error('WORLD_REMOTE_NOT_CONFIGURED');
+  return {adapters,cacheSecret};
 }
