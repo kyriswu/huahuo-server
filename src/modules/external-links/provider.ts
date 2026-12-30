@@ -1,9 +1,9 @@
 import type { AppConfig } from '../../config/config.js';
 import { createJustOneRequest, createTikHubRequest } from '../../integrations/collection/http.js';
-import { decimalId, requirePublic } from '../../integrations/collection/normalize.js';
+import { decimalId, noteId, noteToken, requirePublic } from '../../integrations/collection/normalize.js';
 import { justOneSearch, tikHubCollection, justOnePaths, tikHubPaths, type RecordAccess } from '../../integrations/data-providers/catalog.js';
 import { list, object, string } from '../../integrations/link-resolution/normalize.js';
-import { canLookup } from './candidate.js';
+import { canLookup, signedNoteAddress } from './candidate.js';
 import { accessPolicies } from '../data-providers/access.js';
 import { isAllowedLink } from './probe.js';
 import type { Lookup } from './types.js';
@@ -17,8 +17,7 @@ function noteDetail(data:unknown,id:string) {
     const items=list(group.note_list ?? group.items ?? [group]);
     for (const entry of items.map(object)) {
       const note=object(entry.note ?? entry.note_card ?? entry);
-      if ((note.id ?? note.note_id)!==id ||
-          [entry.id,entry.note_id,note.note_id].some(value=>value!=null && value!==id)) continue;
+      if (noteId(note,entry)!==id) continue;
       requirePublic(group,entry,note,object(note.video),object(note.video_info_v2));
       const signed=noteAddress(note,entry,id);
       if (signed) return {signed};
@@ -29,19 +28,15 @@ function noteDetail(data:unknown,id:string) {
 }
 
 function noteAddress(note:Row,entry:Row,id:string) {
-  if (note.xsec_token && entry.xsec_token && note.xsec_token!==entry.xsec_token) return;
-  const token=string(note.xsec_token ?? entry.xsec_token);
-  if (!token || token.length>2048 || /[\p{Cc}\s]/u.test(token)) return;
-  const query=new URLSearchParams({xsec_token:token,xsec_source:'pc_search'});
-  return 'https://www.xiaohongshu.com/discovery/item/'+id+'?'+query;
+  const token=noteToken(note,entry,id);
+  return token && signedNoteAddress(id,token);
 }
 
 function noteLink(data: Row, id: string) {
   if (object(data.result).success === false) return;
   for (const row of list(data.items).map(object)) {
     const note = object(row.note ?? row.note_card);
-    if ((row.model_type != null && row.model_type !== 'note') || (note.id ?? note.note_id) !== id ||
-        [row.id,row.note_id,note.note_id].some(value => value != null && value !== id)) continue;
+    if ((row.model_type != null && row.model_type !== 'note') || noteId(note,row)!==id) continue;
     requirePublic(row,note,object(note.video),object(note.video_info_v2));
     const signed=noteAddress(note,row,id);
     if (signed) return signed;

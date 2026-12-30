@@ -1,7 +1,7 @@
 import { justOnePaths, justOneSearch, type RecordCall } from '../data-providers/catalog.js';
 import { list, object, string } from '../link-resolution/normalize.js';
 import { cards, checkResponse, createJustOneRequest, safely, validCursor } from './http.js';
-import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCandidate, requirePublic, requireWork } from './normalize.js';
+import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCandidate, noteCard, noteToken, requirePublic, requireWork } from './normalize.js';
 import { canonicalWorkUrl, WorldProviderError, type CollectionAdapter, type Row, type WorldCandidate } from './types.js';
 
 function douyinPage(data: Row) {
@@ -15,16 +15,9 @@ function douyinPage(data: Row) {
   return {...page, hasMore:true, cursor};
 }
 
-function notePage(data: Row) {
+function notePage(data: Row,tokens?:Map<string,string>) {
   checkResponse(object(data.result).success !== false);
-  const page = cards(data.items, row => {
-    const note = object(row.note), id = string(note.id);
-    if (row.model_type !== 'note' || !/^[a-f0-9]{24}$/iu.test(id) || (note.note_id != null && note.note_id !== id) ||
-        (note.type !== 'normal' && note.type !== 'video')) return;
-    requirePublic(row, object(note.video), object(note.video_info_v2));
-    const candidate = noteCandidate(note, false);
-    return {platformItemId:id, sourceUrl:'https://www.xiaohongshu.com/explore/'+id, ...(candidate && {candidate})};
-  });
+  const page = cards(data.items, row => row.model_type==='note' ? noteCard(row,tokens) : undefined);
   const more = data.has_more;
   return {...page, hasMore:page.rawCount > 0 && more !== 0 && more !== '0' && more !== false};
 }
@@ -103,7 +96,7 @@ export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fe
           return douyinPage(object(await request(justOneSearch.douyin, search, context)));
         }
         if (platform === 'xiaohongshu') {
-          return notePage(object(await request(justOneSearch.xiaohongshu, {...params, sort:'time_descending'}, context)));
+          return notePage(object(await request(justOneSearch.xiaohongshu, {...params, sort:'time_descending'}, context)),context.noteTokens);
         }
         checkResponse(platform === 'bilibili');
         return bilibiliPage(object(await request(justOneSearch.bilibili, {...params, order:'pubdate'}, context)), page);
@@ -117,12 +110,16 @@ export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fe
           const note = selectedNote(await request('/api/'+justOnePaths.xiaohongshu, {noteId:id}, context), id, false);
           const result = noteCandidate(note, true);
           requireWork(result);
+          const token=noteToken(note,note,id);
           if (note.type === 'video' && !result.media[0]?.urls.length) {
             const video = selectedNote(await request('/api/'+justOnePaths.noteVideo, {noteId:id}, context), id, true);
             const detail = noteCandidate(video, true);
             requireWork(detail);
+            const signed=token ?? noteToken(video,video,id);
+            if (signed) context.noteTokens?.set(id,signed);
             return {...result, media:detail.media};
           }
+          if (token) context.noteTokens?.set(id,token);
           return result;
         }
         if (item.platform === 'douyin') {

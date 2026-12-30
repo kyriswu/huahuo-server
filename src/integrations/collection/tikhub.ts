@@ -1,7 +1,7 @@
 import { tikHubPaths, tikHubCollection as paths, type RecordCall } from '../data-providers/catalog.js';
-import { object, string } from '../link-resolution/normalize.js';
+import { object } from '../link-resolution/normalize.js';
 import { cards, checkResponse, createTikHubRequest, safely, validCursor } from './http.js';
-import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCandidate, noteDetail,
+import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCard, noteDetail,
   requirePublic, requireWork } from './normalize.js';
 import { canonicalWorkUrl, type Card, type CollectionAdapter, type Row } from './types.js';
 
@@ -10,17 +10,6 @@ function biliCard(row:Row):Card|undefined {
   if (!id || row.goto!=='av' || !row.av || (av.aid!=null && decimalId(av.aid)!==id)) return;
   requirePublic(row,av,object(av.rights));
   return {platformItemId:id,sourceUrl:'https://www.bilibili.com/video/av'+id};
-}
-
-function noteCard(row:Row):Card|undefined {
-  const note = object(row.note ?? row.note_card);
-  const id = string(note.id ?? note.note_id);
-  if ((row.model_type!=null && row.model_type!=='note') || !/^[a-f0-9]{24}$/iu.test(id) ||
-      (note.type!=='normal' && note.type!=='video') ||
-      [row.id,row.note_id,note.id,note.note_id].some(value=>value!=null && value!==id)) return;
-  requirePublic(row,object(note.video),object(note.video_info_v2));
-  const candidate = noteCandidate(note,false);
-  return {platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id,...(candidate && {candidate})};
 }
 
 // Persist only the documented continuation fields. Never pass a response
@@ -74,7 +63,7 @@ export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch, r
           const session = page>1 ? noteSession(continuation(cursor)) : undefined;
           const data = object(await request(paths.noteSearch,{keyword,page:String(page),sort_type:'time_descending',...session},context));
           checkResponse(object(data.result).success!==false);
-          const result = cards(data.items,noteCard);
+          const result = cards(data.items,row=>noteCard(row,context.noteTokens));
           if (!result.rawCount || finished(data.has_more)) return {...result,hasMore:false};
           const next = JSON.stringify(session ?? noteSession(data));
           checkResponse(validCursor(next));
@@ -99,7 +88,7 @@ export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch, r
       return safely(context.signal,async()=>{
         canonicalWorkUrl(item);
         const id = item.platformItemId;
-        if (item.platform==='xiaohongshu') return noteDetail(await request(paths.noteDetail,{note_id:id},context),id);
+        if (item.platform==='xiaohongshu') return noteDetail(await request(paths.noteDetail,{note_id:id},context),id,context.noteTokens);
         if (item.platform==='douyin') {
           requireWork(decimalId(id));
           const data = object(await request(tikHubPaths.douyin,{aweme_id:id,need_anchor_info:'false'},context));

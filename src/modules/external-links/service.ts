@@ -12,6 +12,7 @@ interface Services {
   prefix: string;
   probe: LinkProbe;
   lookup: Lookup;
+  collected?: (id:string,signal:AbortSignal)=>Promise<string|undefined>;
 }
 
 type Report = (stage:string,outcome:string,platform?:LinkTarget['platform'],durationMs?:number)=>void;
@@ -90,6 +91,9 @@ export class ExternalLinks {
     const {store,cache,prefix}=this.deps;
     const previous=await store.read(target);
     const known=previous ? savedTarget(target,previous) : target;
+    const collected=known.platform==='xiaohongshu' && known.scope==='public' && known.itemId
+      ? this.deps.collected : undefined;
+    let allowLookup=!previous;
     const log=(stage:string,outcome:string,start?:number)=>
       report(stage,outcome,target.platform,start===undefined?undefined:Math.round(performance.now()-start));
     const probe=async(url:string)=>{
@@ -122,9 +126,10 @@ export class ExternalLinks {
         await this.remember(cached);
         return previous.url;
       }
-      if (verdict.status!=='expired') return;
+      allowLookup=verdict.status==='expired';
+      if (!allowLookup && !collected) return;
     }
-    // A missing record means first acquisition. No other probe failure can enter here.
+    // An inconclusive check may use a different, already collected URL, never a paid refresh.
     if (!cache) { log('cache','unavailable'); return; }
     signal.throwIfAborted();
     // The lock and failure cooldown belong to a particular saved address. A
@@ -154,9 +159,25 @@ export class ExternalLinks {
         return candidate;
       };
       let url=localCandidate(known);
-      if (!url || url===previous?.url || (previous && url===known.sourceUrl)) url=await lookup();
+      let verified:Awaited<ReturnType<LinkProbe>> | undefined;
+      if (collected && known.itemId && !url) {
+        const start=performance.now();
+        const staged=await collected(known.itemId,signal);
+        log('collected',staged?'candidate':'miss',start);
+        if (staged && staged!==previous?.url && isAllowedLink('xiaohongshu',staged)) {
+          const check=await probe(staged);
+          if (check.status==='available' && check.itemId===known.itemId) {
+            url=staged;
+            verified=check;
+          }
+        }
+      }
+      if (!url || url===previous?.url || (previous && url===known.sourceUrl)) {
+        if (!allowLookup) return;
+        url=await lookup();
+      }
       if (!url || url===previous?.url || !isAllowedLink(target.platform,url)) return;
-      const result=await probe(url);
+      const result=verified ?? await probe(url);
       if (result.status!=='available' || !result.itemId || (known.itemId && known.itemId!==result.itemId)) return;
       url=result.verifiedUrl ?? url;
       if (!isAllowedLink(target.platform,url)) return;

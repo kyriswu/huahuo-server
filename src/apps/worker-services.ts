@@ -3,6 +3,7 @@ import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { worldHandler } from '../modules/external-world/runtime.js';
 import { handleLookup, linkLookupJob } from '../modules/external-links/lookup.js';
 import { createLinkProvider } from '../modules/external-links/provider.js';
+import { collectionCacheSecret } from '../integrations/collection/registry.js';
 import { RuntimeSettings } from '../modules/runtime-settings/service.js';
 import { worldAudioCleaner } from '../modules/external-world/asr.js';
 import { UnrecoverableError, type Job } from 'bullmq';
@@ -101,8 +102,9 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget,record:providerStatus.recordCollection}) : undefined;
   const settings=new RuntimeSettings(pool,config);
   const lookup=createLinkProvider(config,fetch,providerStatus.recordAccess);
+  const collectionSecret=collectionCacheSecret(config);
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
-    ['extraction:'+linkLookupJob]: {run:job=>settings.run(()=>handleLookup(job,config.queuePrefix,cache,lookup))},
+    ['extraction:'+linkLookupJob]: {run:job=>settings.run(()=>handleLookup(job,config.queuePrefix,cache,lookup,collectionSecret))},
     'maintenance:world.process': { run: async job => { if (world) await withApplicationMetrics(metrics,()=>world(job.data)); } },
     ...Object.fromEntries(worldQueues.map(queue=>[queue+':world.process',{
       run:async (job:Job)=>{ if (world) await withApplicationMetrics(metrics,()=>world(job.data,queue)); },

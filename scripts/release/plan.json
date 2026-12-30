@@ -1,27 +1,17 @@
 {
   "version": 1,
-  "id": "20261230-redis-otp",
-  "baseRevision": "7fd3ae54c56fa8cad657cdbcc4fa006b0b147896",
+  "id": "20261230-xhs-collected-links",
+  "baseRevision": "5459873588522217e96e42145c80bc4fd072285a",
   "services": [
     "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": [
-      "0103_clear_retired_otp_requests.sql",
-      "0104_retire_otp_requests.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261230-redis-otp/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261230-redis-otp/preflight-db.sql",
-    "preflightThrough": "0103_clear_retired_otp_requests.sql",
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261230-xhs-collected-links/verify-db.sql",
     "dataChange": {
-      "mode": "inline",
-      "reason": "旧 API 已退出，既有票据只保留到过期。迁移前和锁内复核全部过期且最多 10000 行后清理，超出上限则停止，另行评估。重新锁表验空后移除。"
-    },
-    "compatibilityEvidence": {
-      "retiredCallers": "测试发布 52713156795 的受保护流程确认 7fd3ae54c56f 已部署且旧 API、Admin 实例退出，API 只使用 Redis 票据。Worker、Scheduler、CLI、HTTP 夹具与前端均无旧表读写。删表后仅使用本批或首批 Redis 版本恢复。"
+      "mode": "none",
+      "reason": "沿用已核验原文的加密记录及现有权限。采集签名仅加密暂存于 Redis，历史数据在用户实际访问时处理。"
     }
   },
   "configuration": {
@@ -42,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "旧验证码表已停止使用，新增数据库迁移覆盖四个后端角色。Redis 票据、限流窗口、已有登录会话、H5 和 Web 保持不变。",
-    "steps": "只读检查旧票据过期和行数，在锁内复查并清理，另行锁表验空后删除。验证旧表和业务物理外键均不存在，依次更新 Worker、Scheduler、API、Admin，复核公网入口。",
-    "recovery": "预检未通过则不写库。部分提交后核对账本和旧表状态，确认已无旧调用方再按原版本重试。保留已提交迁移，应用仅恢复至已切换 Redis 的首批或更新兼容版本。"
+    "impact": "Worker 暂存小红书采集签名并处理只读候选请求，API 在原文访问时校验后持久化。调度、管理端、H5、Web 和客户端契约均不变。",
+    "steps": "先更新 Worker，继续识别原取链任务，再滚动 API。核验原文表权限、唯一索引、签名交接和旧地址按需取链。",
+    "recovery": "异常时先核实角色镜像、取链任务和探测阶段。保留已验证地址，先恢复 API 再恢复 Worker，暂存项自动过期，无需回填。"
   },
   "smoke": "health"
 }

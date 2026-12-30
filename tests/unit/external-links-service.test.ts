@@ -12,13 +12,13 @@ const old:SavedLink={itemId,url:'https://xhslink.com/o/old',ciphertext:'v1',writ
 const available={status:'available' as const,itemId};
 const expired={status:'expired' as const};
 
-function setup(previous?:SavedLink) {
+function setup(previous?:SavedLink, collected?:(id:string,signal:AbortSignal)=>Promise<string|undefined>) {
   const session=vi.fn<()=>Promise<boolean>>().mockResolvedValue(true);
   const store={read:vi.fn().mockResolvedValue(previous),save:vi.fn().mockResolvedValue(true)};
   const probe=vi.fn<LinkProbe>().mockResolvedValue(available);
   const lookup=vi.fn<Lookup>().mockResolvedValue(next);
   const cache={get:vi.fn().mockResolvedValue('finished'),set:vi.fn().mockResolvedValueOnce('OK').mockResolvedValue(null)};
-  const svc=new ExternalLinks({store,cache,prefix:'test',probe,lookup});
+  const svc=new ExternalLinks({store,cache,prefix:'test',probe,lookup,...(collected && {collected})});
   return {session,store,probe,lookup,cache,svc,open:(input=target)=>svc.open(input,AbortSignal.timeout(2000),session)};
 }
 
@@ -62,6 +62,40 @@ describe('opening the original work',()=>{
     expect(await job.open({...target,sourceUrl:old.url})).toBeUndefined();
     expect(job.lookup).not.toHaveBeenCalled();
     expect(job.store.save).not.toHaveBeenCalled();
+  });
+
+  it('checks the collected note before reserving a paid lookup and never uses it for signed inputs',async()=>{
+    const collected=vi.fn().mockResolvedValue(next);
+    const job=setup(undefined,collected);
+    expect(await job.open()).toBe(next);
+    expect(collected).toHaveBeenCalledExactlyOnceWith(itemId,expect.any(AbortSignal));
+    expect(job.probe).toHaveBeenCalledTimes(1);
+    expect(job.lookup).not.toHaveBeenCalled();
+    expect(job.store.save).toHaveBeenCalledWith(target,itemId,next,undefined,undefined);
+    const direct=setup(undefined,collected);
+    expect(await direct.open({...target,scope:'url:signed',sourceUrl:next})).toBe(next);
+    expect(collected).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards an unmatched candidate and keeps first acquisition available for historical records',async()=>{
+    const job=setup(undefined,async()=>next+'-bad');
+    job.probe.mockResolvedValueOnce({status:'available',itemId:'b'.repeat(24)});
+    expect(await job.open()).toBe(next);
+    expect(job.lookup).toHaveBeenCalledTimes(1);
+    expect(job.store.save).toHaveBeenCalledExactlyOnceWith(target,itemId,next,undefined,undefined);
+  });
+
+  it('only replaces a previously verified URL with a different, verified candidate on ambiguous failure',async()=>{
+    const job=setup(old,async()=>next);
+    job.probe.mockResolvedValueOnce({status:'unavailable'});
+    expect(await job.open()).toBe(next);
+    expect(job.lookup).not.toHaveBeenCalled();
+    expect(job.store.save).toHaveBeenCalledWith(target,itemId,next,old,undefined);
+    const failed=setup(old,async()=>next);
+    failed.probe.mockResolvedValue({status:'unavailable'});
+    expect(await failed.open()).toBeUndefined();
+    expect(failed.lookup).not.toHaveBeenCalled();
+    expect(failed.store.save).not.toHaveBeenCalled();
   });
 
   it('obtains the first share from a bare source and verifies before inserting',async()=>{
