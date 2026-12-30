@@ -73,8 +73,7 @@ async function counts() {
     (SELECT count(*) FROM admin_audit_events)::int AS admin_audits,
     (SELECT count(*) FROM credit_ledger_entries)::int AS credit_entries,
     (SELECT count(*) FROM credit_reservations)::int AS credit_reservations,
-    (SELECT count(*) FROM storage_reservations)::int AS storage_reservations,
-    (SELECT count(*) FROM otp_requests)::int AS otp_requests`)).rows[0];
+    (SELECT count(*) FROM storage_reservations)::int AS storage_reservations`)).rows[0];
 }
 async function account(userId: string, sessionId: string, workspaceId: string) {
   return (await root.query(`SELECT

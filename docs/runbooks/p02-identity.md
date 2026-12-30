@@ -18,9 +18,9 @@ API 和 Admin 复用 `REDIS_CACHE_URL`，按 `REDIS_KEY_PREFIX` 隔离，键中�
 
 连续失败从最近一次失败计时，验证通过清除对应失败次数。达到上限后，即使密码或验证码正确也须等锁定到期。飞书登录、刷新和会话校验不经过这组密码与验证码计数。Redis 限流执行失败时返回可重试的 `503 DEPENDENCY_NOT_READY`，不放行新发送或登录。Redis 数据丢失会提前重开窗口。没有新增环境变量。
 
-**验证码存储切换**　0100 至 0102 移除旧计数和限流表。本批 API 只使用 Redis 票据，暂时保留 PostgreSQL 旧表供切换和恢复。旧码不回填，遇到失效需重新申请。旧实例全部退出、所有旧票据过期后再单独清理旧表。已有用户和会话继续由 PostgreSQL 管理。
+**验证码存储切换**　0100 至 0102 移除旧计数和限流表。验证码读写先切换到 Redis，确认旧 API 实例退出后再清理 PostgreSQL。0103 预检和锁内复查所有票据已过期且不超过 10000 行，0104 重新锁表验空后删除。遇到未过期记录或超出上限时停止。删表后只恢复到支持 Redis 票据的版本。旧码不回填，Redis 票据丢失时需重新申请。用户和会话继续由 PostgreSQL 管理。
 
-**本地验证**　[身份集成测试](../../tests/integration/identity.test.ts) 在隔离的 PostgreSQL 和 Redis 上覆盖并发消费、幂等重试、渠道乱序、登录后立即重发及事务回滚，短信使用传输替身。Flutter 的 `cd_http_auth_repository.dart` 仍传入 `smsRequestId` 和验证码，`cd_login_page.dart` 沿用返回的冷却秒数和重试键。
+**本地验证**　[身份集成测试](../../tests/integration/identity.test.ts) 在隔离的 PostgreSQL 和 Redis 上覆盖并发消费、幂等重试、渠道乱序、登录后立即重发及事务回滚，短信使用传输替身。[迁移测试](../../tests/integration/migration-upgrade.test.ts) 验证未过期票据、超量数据和清理后再次写入都会阻止删表。Flutter 的 `cd_http_auth_repository.dart` 仍传入 `smsRequestId` 和验证码，`cd_login_page.dart` 沿用返回的冷却秒数和重试键。
 
 ## 手机验证码
 

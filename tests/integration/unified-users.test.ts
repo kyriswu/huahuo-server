@@ -31,7 +31,7 @@ describe('unified users and authentication schema', () => {
       WHERE n.nspname='public' AND c.relname=ANY($1::text[])`, [
       ['users','user_identities','user_sessions','refresh_tokens','otp_requests','user_agreement_acceptances','user_api_keys','app_users','agreement_acceptances','rag_parent_segments'],
     ]);
-    expect(tables.rows.map(row => row.name).sort()).toEqual(['users','user_identities','user_sessions','refresh_tokens','otp_requests','user_agreement_acceptances','user_api_keys'].sort());
+    expect(tables.rows.map(row => row.name).sort()).toEqual(['users','user_identities','user_sessions','refresh_tokens','user_agreement_acceptances','user_api_keys'].sort());
     expect(tables.rows.every(row => row.kind === 'r')).toBe(true);
     const columns = (await root.query<{ table_name: string; column_name: string }>(`SELECT table_name,column_name
       FROM information_schema.columns WHERE table_schema='public'`)).rows;
@@ -39,14 +39,12 @@ describe('unified users and authentication schema', () => {
       users: ['id','status','deleted_at','updated_at'],
       user_identities: ['id','user_id','provider','subject_hash','subject_masked'],
       user_sessions: ['user_id','client_type','client_id','access_jti','access_hash'],
-      otp_requests: ['subject_hash','purpose','delivery_status'],
       user_agreement_acceptances: ['user_id','session_id','accepted_via'],
       user_api_keys: ['id','user_id'],
     })) expect(columns.filter(row => row.table_name===tableName).map(row => row.column_name), tableName).toEqual(expect.arrayContaining(required));
     const aliases = await root.query(`SELECT table_name,column_name FROM information_schema.columns
       WHERE table_schema='public' AND ((table_name='users' AND column_name IN ('phone_hash','phone_masked'))
       OR (table_name='user_sessions' AND column_name='device_id')
-      OR (table_name='otp_requests' AND column_name IN ('phone_hash','delivery'))
       OR (table_name='refresh_tokens' AND column_name='device_info'))`);
     expect(aliases.rows).toEqual([]);
   });
