@@ -101,7 +101,7 @@
 | `note_tags` | 有真实运行读写或消费路径 | [src/modules/tasks/engine.ts:78](../../src/modules/tasks/engine.ts#L78)、[src/modules/tasks/engine.ts:84](../../src/modules/tasks/engine.ts#L84) |
 | `notes` | 有真实运行读写或消费路径 | [src/modules/tasks/engine.ts:55](../../src/modules/tasks/engine.ts#L55)、[src/modules/tasks/engine.ts:70](../../src/modules/tasks/engine.ts#L70) |
 | `onboarding_drafts` | 有真实运行读写或消费路径 | [src/modules/workspaces/service.ts:97](../../src/modules/workspaces/service.ts#L97)、[src/modules/workspaces/service.ts:98](../../src/modules/workspaces/service.ts#L98) |
-| `otp_requests` | 有真实运行读写或消费路径 | [src/modules/identity/service.ts:34](../../src/modules/identity/service.ts#L34)、[src/modules/identity/service.ts:44](../../src/modules/identity/service.ts#L44) |
+| `otp_requests` | 审计时用于验证码票据，现由 Redis 管理 | [0104 移除](../../migrations/0104_retire_otp_requests.sql) |
 | `provider_usage_measurements` | 读接口在；真实写链路未接 | [src/modules/billing/service.ts:140](../../src/modules/billing/service.ts#L140)、[src/modules/billing/service.ts:145](../../src/modules/billing/service.ts#L145) |
 | `rag_child_chunks` | 有真实运行读写或消费路径 | [src/modules/rag/query-service.ts:175](../../src/modules/rag/query-service.ts#L175)、[src/modules/rag/jobs.ts:162](../../src/modules/rag/jobs.ts#L162) |
 | `rag_document_assets` | 有真实运行读写或消费路径 | [src/apps/api-server.ts:36](../../src/apps/api-server.ts#L36)、[src/modules/rag/jobs.ts:326](../../src/modules/rag/jobs.ts#L326) |
