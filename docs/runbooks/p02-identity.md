@@ -6,6 +6,20 @@
 
 `pnpm test:e2e:p02` 在专用本地测试栈中启动两个临时 HTTP 容器和随机数据库，验证两用户与 Admin 会话。结束时清理本次测试资源。`pnpm test:container-isolation` 验证四角色独立性和依赖恢复。两条命令均在测试栈的 API 使用云 PG 时拒绝执行。
 
+## 登录限流
+
+API 和 Admin 复用 `REDIS_CACHE_URL`，按 `REDIS_KEY_PREFIX` 隔离，键中只放 IP、归一化手机号或用户名的 HMAC 摘要。[限流实现](../../src/modules/identity/auth-limits.ts) 用 Lua 一次检查所有维度并扣减额度。固定窗口从首次放行开始，达到上限后拒绝的请求不延长窗口。
+
+| 入口 | 固定窗口 | 连续失败 |
+| --- | --- | --- |
+| 申请验证码 | 每 IP 20 次/小时，每手机号 10 次/24 小时 | 手机号被锁时暂停新发，保留[冷却和幂等规则](sms.md#登录验证码) |
+| 验证码登录 | 每 IP 60 次/10 分钟，包含登录重放 | 只计有效票据的错码。手机号连续 5 次后锁定 5 分钟，重发不重置 |
+| 管理员密码登录 | 每 IP 30 次/15 分钟 | 用户名去空格、转小写后连续失败 5 次锁定 15 分钟，包含未知和禁用账号 |
+
+连续失败从最近一次失败计时，验证通过清除对应失败次数。达到上限后，即使密码或验证码正确也须等锁定到期。飞书登录、刷新和会话校验不经过这组密码与验证码计数。Redis 限流执行失败时返回可重试的 `503 DEPENDENCY_NOT_READY`，不放行新发送或登录。Redis 数据丢失会提前重开窗口。没有新增环境变量。
+
+**发布顺序**　先切换 API 和 Admin 到 Redis，旧额度不回填。确认旧实例退出后，再移除临时计数表及票据上的旧计数列。
+
 ## 手机验证码
 
 正式环境使用阿里云短信，开发和测试环境使用 Auth 通知渠道。测试环境沿用固定码，正式环境仅对[指定号码](sms.md#指定号码的登录验证码)使用固定码。`POST /api/v1/auth/sms-code` body `{phone:"13800000001",purpose:"sign_in"}` 返回 smsRequestId/cooldownSeconds/providerMode（正式环境 live，开发和测试 mock），不返回验证码。手机号仅支持 CN 11 位移动号或 +86 E.164，其他区域明确拒绝。
@@ -65,4 +79,4 @@ docker compose --env-file .env exec -T admin node dist/entrypoints/admin-revoke-
 
 `POST /admin/api/v1/login` 需要 JSON username/password 及精确 Origin=http://127.0.0.1:3001（生产使用配置 HTTPS origin）。返回 HttpOnly、SameSite=Strict、Path=/admin cookie 和 csrfToken；生产 cookie 追加 Secure，不设置 Domain。GET `/admin/api/v1/me` 取当前身份/CSRF；所有受保护写入要 Origin + X-CSRF-Token。
 
-operator 只能撤销自己的当前 session，superadmin 可 POST `/admin/api/v1/sessions/{adminId}/revoke`，需要 reason 并追加审计。登录按 IP/用户名持久限流，未知用户同样受限。浏览器请求 `/admin` 的 HTML 时显示管理页，页面使用 `/admin/api/v1/me` 恢复会话。`/admin` 的 JSON 请求继续返回认证后的身份。
+operator 只能撤销自己的当前 session，superadmin 可 POST `/admin/api/v1/sessions/{adminId}/revoke`，需要 reason 并追加审计。密码登录按 IP 和用户名分别限流，未知用户同样受限。浏览器请求 `/admin` 的 HTML 时显示管理页，页面使用 `/admin/api/v1/me` 恢复会话。`/admin` 的 JSON 请求继续返回认证后的身份。

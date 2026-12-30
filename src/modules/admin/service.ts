@@ -2,7 +2,8 @@ import type pg from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
 import { currentBusinessRole, FeishuLoginError, type FeishuIdentity, type FeishuLoginConfig, type BusinessRole } from '../../integrations/feishu-login.js';
 import { constantEqual, hashPassword, mac, token, verifyPassword } from '../identity/crypto.js';
-import { DomainError, lock, rateLimit, transaction } from '../identity/store.js';
+import type { AuthLimits } from '../identity/auth-limits.js';
+import { DomainError, lock, transaction } from '../identity/store.js';
 import type { AdminUserList, AdminUserQuery } from './user-schemas.js';
 export interface AdminScope { readonly adminId:string;readonly sessionId:string;readonly role:BusinessRole;readonly username:string;readonly feishuSubject?:string;readonly canReadClientLogs?:boolean; }
 export async function assertAdminSession(tx:pg.PoolClient,scope:AdminScope){
@@ -15,14 +16,16 @@ export async function assertSuperadmin(tx:pg.PoolClient,scope:AdminScope){
 }
 export class AdminService {
  private dummy:Promise<string>;
- constructor(private pool:pg.Pool,private secret:string){this.dummy=hashPassword(token('dummy_'));}
+ constructor(private pool:pg.Pool,private secret:string,private readonly limits?:AuthLimits){this.dummy=hashPassword(token('dummy_'));}
  csrf(cookie:string){return mac(this.secret,'csrf:'+cookie);}
  async login(username:string,password:string,ip:string,traceId:string){
   const normalized=username.trim().toLowerCase();
-  // Separate transaction: bad passwords and unknown users consume the same budgets.
-  await transaction(this.pool,async tx=>{await rateLimit(tx,'ip:'+mac(this.secret,ip),30,900,true);await rateLimit(tx,'user:'+mac(this.secret,normalized),5,900,true);});
+  if(!this.limits)throw new DomainError(503,'DEPENDENCY_NOT_READY');
+  const userHash=mac(this.secret,normalized);
+  await this.limits.admin(mac(this.secret,ip),userHash);
   const found=await this.pool.query<{id:string;password_hash:string;disabled:boolean;can_read_client_logs:boolean;role:'operator'|'superadmin';username:string}>('SELECT * FROM admin_users WHERE username=$1',[normalized]);
   const user=found.rows[0];const valid=await verifyPassword(password,user?.password_hash??await this.dummy);
+  await this.limits.adminResult(userHash,Boolean(user&&valid&&!user.disabled));
   if(!user||!valid||user.disabled){await this.audit(null,'admin.login_failed',null,null,traceId);throw new DomainError(401,'ADMIN_UNAUTHORIZED');}
   return transaction(this.pool, async tx => {
    const active = await tx.query('SELECT id FROM admin_users WHERE id=$1 AND NOT disabled FOR SHARE', [user.id]);

@@ -1,3 +1,7 @@
+## 登录限流（2026-12-30）
+
+只读核对本机 App `535fcb2`，认证目录无本地改动。`lib/features/auth/data/cd_http_auth_repository.dart:53,84,347` 提交短信与登录请求，读取 `Retry-After`。`lib/features/auth/presentation/cd_login_page.dart:198–203,265–271,675` 在发送受限时按响应头倒计时，在错码超限时清除票据并提示重新获取。当前提示未显示登录锁定时长，重新申请时由发送接口返回剩余时间。未改动或运行 App。
+
 ## 原文访问仅传 sourceUrl（2026-12-29）
 
 发布前核对远端 Flutter `main` 的 `lib/core/network/cd_api_client.dart`（文件版本 `8696db6a`）。它仍提交 `sourceType`、`sourceId` 和可选 `topicId`，切换后原文按钮会收到 400。测试环境已确认结束旧参数联调，先切后端，App 随后改为提交原始网址。本次不支持旧测试包的原文按钮。其他页面依赖的 7 个接口保持原样。此顺序仅适用于本次测试，不能用于判断生产兼容性。

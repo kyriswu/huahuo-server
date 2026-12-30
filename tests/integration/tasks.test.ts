@@ -17,7 +17,6 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { hash } from '../../src/modules/tasks/model.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { buildAdminServer } from '../../src/apps/admin.js';
-import { AdminService } from '../../src/modules/admin/service.js';
 import type { Scope } from '../../src/modules/identity/store.js';
 import { fixtureAccessToken, insertFixtureUser, insertFixtureSession, testJwtEnv } from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
@@ -282,13 +281,13 @@ it('real API contract: task wrapper, auth, schema, result readiness and Admin CS
   expect((await api.inject({url:`/api/v1/tasks/${id}/result`,headers:fixtureScopeHeaders(token)})).statusCode).toBe(409);
   expect((await api.inject({url:`/admin/api/v1/tasks/${id}`,headers})).statusCode).toBe(404);
   expect((await admin.inject({url:`/admin/api/v1/tasks/${id}`,headers})).statusCode).toBe(401);
-  const adminPool=poolFor(cfg('admin')),adminService=new AdminService(adminPool,env.ADMIN_SESSION_SECRET);
   try{const {hashPassword}=await import('../../src/modules/identity/crypto.js');const adminId=randomUUID();await root.query("INSERT INTO admin_users(id,username,password_hash,role) VALUES($1,'taskoperator',$2,'operator')",[adminId,await hashPassword('a-long-test-password')]);
-   const login=await adminService.login('taskoperator','a-long-test-password','127.9.9.9','trace-task');
-   const cookie='hh_admin_session='+login.cookie;expect((await admin.inject({url:`/admin/api/v1/tasks/${id}`,headers:{cookie}})).statusCode).toBe(200);
+   const login=await admin.inject({method:'POST',url:'/admin/api/v1/login',headers:{origin:env.ADMIN_PUBLIC_BASE_URL},remoteAddress:'127.9.9.9',payload:{username:'taskoperator',password:'a-long-test-password'}});
+   expect(login.statusCode).toBe(200);
+   const cookie=String(login.headers['set-cookie']).split(';')[0]!;expect((await admin.inject({url:`/admin/api/v1/tasks/${id}`,headers:{cookie}})).statusCode).toBe(200);
    const url=`/admin/api/v1/tasks/${id}/retry`;
    expect((await admin.inject({method:'POST',url,headers:{cookie},payload:{reason:'test'}})).statusCode).toBe(403);
-   expect((await admin.inject({method:'POST',url,headers:{cookie,origin:'http://localhost:3001','x-csrf-token':login.csrfToken,'x-idempotency-key':randomUUID()},payload:{reason:'test'}})).statusCode).toBe(403);
-  }finally{await root.query("DELETE FROM admin_sessions WHERE admin_id IN (SELECT id FROM admin_users WHERE username='taskoperator')");await root.query("DELETE FROM admin_users WHERE username='taskoperator'");await adminPool.end();}
+   expect((await admin.inject({method:'POST',url,headers:{cookie,origin:'http://localhost:3001','x-csrf-token':login.json().data.csrfToken,'x-idempotency-key':randomUUID()},payload:{reason:'test'}})).statusCode).toBe(403);
+  }finally{await root.query("DELETE FROM admin_sessions WHERE admin_id IN (SELECT id FROM admin_users WHERE username='taskoperator')");await root.query("DELETE FROM admin_users WHERE username='taskoperator'");}
  }finally{await api.close();await admin.close();}
 });

@@ -112,10 +112,3 @@ export async function assertScope(tx: Pick<pg.Client, 'query'>, scope: Scope, th
   const r = await tx.query(activeSessionSql, [scope.sessionId,scope.userId]);
   if (!r.rowCount) throw new DomainError(401,'AUTH_SESSION_EXPIRED');
 }
-export async function rateLimit(tx: pg.PoolClient, key: string, max: number, seconds: number, admin = false) {
-  const table = admin ? 'admin_login_limits' : 'auth_rate_limits';
-  const r = await tx.query<{hits:number}>(`INSERT INTO ${table}(key) VALUES($1)
-   ON CONFLICT(key) DO UPDATE SET hits=CASE WHEN ${table}.window_started_at<now()-$2*interval '1 second' THEN 1 ELSE ${table}.hits+1 END,
-   window_started_at=CASE WHEN ${table}.window_started_at<now()-$2*interval '1 second' THEN now() ELSE ${table}.window_started_at END RETURNING hits`, [key,seconds]);
-  if (r.rows[0]!.hits > max) throw new DomainError(429, admin ? 'ADMIN_RATE_LIMITED' : 'SMS_RATE_LIMITED', true);
-}

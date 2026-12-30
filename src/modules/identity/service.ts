@@ -9,7 +9,8 @@ import { SmsProviderError } from '../../integrations/aliyun-sms.js';
 import { AuthMessageError } from '../../integrations/auth-messages.js';
 import { constantEqual, mac, maskedPhone, normalizePhone, otpCode, token } from './crypto.js';
 import { loadEd25519Keys, publicJwks, signAccessToken, verifyAccessToken, type JwtSettings } from './jwt.js';
-import { DomainError, transaction, lock, audit, assertScope, type Scope, type AccessScope, rateLimit, afterCommit } from './store.js';
+import { DomainError, transaction, lock, audit, assertScope, type Scope, type AccessScope, afterCommit } from './store.js';
+import { AuthLimits, type LimitCache } from './auth-limits.js';
 import type { BearerCache } from './bearer-cache.js';
 import { createDefaultContentAssets } from '../default-content-assets/provision.js';
 export type ClientType='app'|'web';
@@ -24,14 +25,16 @@ const fixedOtpPhoneDigest = '36e534dd3c1ccd5ded1a0748325badc07f571cf80b096a5dc81
 const remainingCooldownSql = `GREATEST(0, ceil(${smsCooldownSeconds} + extract(epoch FROM created_at - statement_timestamp())))::int`;
 
 export class IdentityService {
+  private readonly limits: AuthLimits;
   private readonly secret: string;
   private readonly jwtSettings: JwtSettings;
   private readonly jwtKeys: ReturnType<typeof loadEd25519Keys>;
   private readonly smsMode: 'live' | 'mock';
   readonly sms: SmsProvider;
-  constructor(readonly pool: pg.Pool, readonly config: AppConfig, options: IdentityOptions = {}, private readonly bearerCache?: BearerCache) {
+  constructor(readonly pool: pg.Pool, readonly config: AppConfig, options: IdentityOptions & { limitCache?: LimitCache } = {}, private readonly bearerCache?: BearerCache) {
     if (!config.appTokenSecret) throw new Error('APP_TOKEN_SECRET_REQUIRED');
     this.secret=config.appTokenSecret;
+    this.limits=new AuthLimits(options.limitCache, config.queuePrefix);
     this.jwtSettings={issuer:config.jwt.issuer,audience:config.jwt.audience,serverAudience:config.jwt.serverAudience,keyId:config.jwt.keyId,accessTtlSeconds:config.jwt.accessTtlSeconds,refreshTtlSeconds:config.jwt.refreshTtlSeconds,privateKeyPem:config.jwt.privateKeyPem,publicKeyPem:config.jwt.publicKeyPem};
     this.jwtKeys=loadEd25519Keys(this.jwtSettings);
     this.sms=options.sms ?? createSmsProvider(config);
@@ -62,8 +65,7 @@ export class IdentityService {
         }
       }
       if(remaining>0)throw new DomainError(429,'SMS_RATE_LIMITED',false,{retryAfterSeconds:remaining});
-      await rateLimit(tx,'sms-ip:'+mac(this.secret,ip),20,3600);
-      await rateLimit(tx,'sms-day:'+subjectHash,10,86400);
+      await this.limits.sms(mac(this.secret,ip),subjectHash);
       await tx.query(`INSERT INTO otp_requests(id,provider,subject_hash,purpose,code_hash,delivery_status,provider_mode,request_key,request_hash,response_cipher,created_at,expires_at)
        VALUES($1,'phone',$2,'sign_in',$3,'pending',$4,$5,$6,$7,statement_timestamp(),statement_timestamp()+interval '5 minutes')`,[id,subjectHash,mac(this.secret,`${id}:${code}`),this.smsMode,key??null,hash,seal(data,this.secret)]);
       return null;
@@ -100,19 +102,17 @@ export class IdentityService {
     if(!input.agreementAccepted || input.agreementVersion!==this.config.agreementVersion || input.privacyVersion!==this.config.privacyVersion)throw new DomainError(400,'AGREEMENT_REQUIRED');
     if(!['app','web'].includes(input.clientType)||!input.clientId?.trim()||input.clientId.length>128)throw new DomainError(400,'CLIENT_INVALID');
     const zone=validateTimeZone(input.timeZone??'UTC');
-    await transaction(this.pool,async tx=>rateLimit(tx,'login:'+mac(this.secret,ip),60,600));
+    await this.limits.login(mac(this.secret,ip));
     return transaction(this.pool,async tx=>{
       await lock(tx,'phone:'+subjectHash);
       const loginScope=(this.smsMode==='mock'?'login:mock:':'login:')+subjectHash;
       const result=await idempotent(tx,this.secret,loginScope,'auth.sign-in',key,mac(this.secret,canonical(input)),async()=>{
-        const r=await tx.query<{code_hash:string;attempts:number;valid:boolean;consumed_at:Date|null;delivery_status:string;provider_mode:string}>("SELECT code_hash,attempts,expires_at>statement_timestamp() valid,consumed_at,delivery_status,provider_mode FROM otp_requests WHERE id=$1 AND provider='phone' AND subject_hash=$2 AND purpose='sign_in' FOR UPDATE",[input.smsRequestId,subjectHash]);
+        const r=await tx.query<{code_hash:string;valid:boolean;consumed_at:Date|null;delivery_status:string;provider_mode:string}>("SELECT code_hash,expires_at>statement_timestamp() valid,consumed_at,delivery_status,provider_mode FROM otp_requests WHERE id=$1 AND provider='phone' AND subject_hash=$2 AND purpose='sign_in' FOR UPDATE",[input.smsRequestId,subjectHash]);
         const otp=r.rows[0];
         if(!otp||!otp.valid||otp.consumed_at||otp.delivery_status!=='sent'||otp.provider_mode!==this.smsMode)throw new DomainError(401,'SMS_CODE_EXPIRED');
-        if(otp.attempts>=5)throw new DomainError(429,'SMS_CODE_ATTEMPTS_EXCEEDED');
-        if(!constantEqual(otp.code_hash,mac(this.secret,`${input.smsRequestId}:${input.smsCode}`))){
-          await tx.query('UPDATE otp_requests SET attempts=attempts+1 WHERE id=$1',[input.smsRequestId]);
-          throw new DomainError(401,'SMS_CODE_INVALID',true);
-        }
+        const valid=constantEqual(otp.code_hash,mac(this.secret,`${input.smsRequestId}:${input.smsCode}`));
+        await this.limits.otpResult(subjectHash,valid);
+        if(!valid)throw new DomainError(401,'SMS_CODE_INVALID');
         await tx.query('UPDATE otp_requests SET consumed_at=now() WHERE id=$1',[input.smsRequestId]);
         const prior=await tx.query<{id:string;user_id:string}>("SELECT id,user_id FROM user_identities WHERE provider='phone' AND subject_hash=$1",[subjectHash]);
         const identity=prior.rows[0],firstLogin=!identity,userId=identity?.user_id??randomUUID();
