@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261230-xhs-collected-links",
-  "baseRevision": "7fd3ae54c56fa8cad657cdbcc4fa006b0b147896",
+  "baseRevision": "5459873588522217e96e42145c80bc4fd072285a",
   "services": [
     "worker",
     "api-server"

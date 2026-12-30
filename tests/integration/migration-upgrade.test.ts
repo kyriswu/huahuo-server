@@ -37,15 +37,37 @@ beforeAll(() => migrate(config), 20000);
 afterAll(() => pool.end());
 
 describe('append-only upgrades with real isolated PostgreSQL', () => {
-  it('retires the two login counter tables and retains indexed SMS cooldown lookups', async () => {
+  it('retires all PostgreSQL login counters and SMS tickets', async () => {
     expect(await exists('auth_rate_limits')).toBe(false);
     expect(await exists('admin_login_limits')).toBe(false);
-    expect(await exists('otp_requests')).toBe(true);
-    expect((await pool.query(`SELECT 1 FROM pg_attribute WHERE attrelid='public.otp_requests'::regclass
-      AND attname='attempts' AND NOT attisdropped`)).rowCount).toBe(0);
-    expect((await pool.query(`SELECT 1 FROM pg_index
-      WHERE indrelid='public.otp_requests'::regclass AND indisvalid
-        AND indexrelid='public.otp_requests_subject_created_idx'::regclass`)).rowCount).toBe(1);
+    expect(await exists('otp_requests')).toBe(false);
+  });
+
+  it('requires expired tickets, bounded cleanup and an empty table before retiring OTP storage', async () => {
+    const client = await pool.connect();
+    const sql = (version: number) => packaged.find(file => file.version === version)!.sql;
+    await client.query('BEGIN');
+    try {
+      await client.query(`CREATE TABLE public.otp_requests (expires_at timestamptz NOT NULL);
+        INSERT INTO public.otp_requests VALUES (now()-interval '1 hour')`);
+      await client.query('SAVEPOINT expired');
+      await client.query("INSERT INTO public.otp_requests VALUES (now()+interval '5 minutes')");
+      await expect(client.query(sql(103))).rejects.toThrow('OTP_REQUESTS_NOT_READY_FOR_RETIREMENT');
+      await client.query('ROLLBACK TO expired');
+      await client.query("INSERT INTO public.otp_requests SELECT now()-interval '1 hour' FROM generate_series(1,10000)");
+      await expect(client.query(sql(103))).rejects.toThrow('OTP_REQUESTS_NOT_READY_FOR_RETIREMENT');
+      await client.query('ROLLBACK TO expired');
+      await client.query(sql(103));
+      await client.query('SAVEPOINT empty');
+      await client.query("INSERT INTO public.otp_requests VALUES (now())");
+      await expect(client.query(sql(104))).rejects.toThrow('DROP_TABLE_NOT_EMPTY');
+      await client.query('ROLLBACK TO empty');
+      await client.query(sql(104));
+      expect((await client.query("SELECT to_regclass('public.otp_requests') AS otp")).rows[0].otp).toBeNull();
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 
   it('clears only recognized retired counters and stops on an unexpected key or late writer', async () => {
@@ -56,7 +78,7 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
       // The isolated test DB has already upgraded. Recreate only the old counters in this transaction.
       await client.query(`CREATE TABLE public.auth_rate_limits (key text PRIMARY KEY);
         CREATE TABLE public.admin_login_limits (key text PRIMARY KEY);
-        ALTER TABLE public.otp_requests ADD COLUMN attempts integer NOT NULL DEFAULT 0;
+        CREATE TABLE public.otp_requests (attempts integer NOT NULL DEFAULT 0);
         INSERT INTO public.auth_rate_limits VALUES ('login:'||repeat('1',64)), ('sms-ip:'||repeat('2',64)), ('sms-day:'||repeat('3',64));
         INSERT INTO public.admin_login_limits VALUES ('ip:'||repeat('a',64)), ('user:'||repeat('b',64));`);
       await client.query('SAVEPOINT known');
