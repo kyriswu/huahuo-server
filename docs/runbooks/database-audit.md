@@ -56,7 +56,7 @@
 - `note_part_revisions`、标签映射、资源引用具有历史或多对多关系；`note_resource_refs`保存展示顺序/anchor，`resource_refs`还承担头像等关系与删除保护，直接删任一张都会丢功能。
 - Task/outbox/事件/审计分别是执行状态、可靠投递、状态回放、操作责任，不能合成万能日志表。
 - 会员、额度lot、预留、分配明细、流水用途独立；模型计量明细与Run汇总也是不同粒度。
-- 用户/管理员限流算法已共享；物理表分离保留权限边界，合并收益有限。
+- 审计时用户与管理员限流算法共享，分别写入两张表。临时计数迁到 Redis 后，[0100](../../migrations/0100_clear_retired_login_counters.sql) 清理已停用的计数并移除票据上的旧计数列，0101 和 0102 检查空表后逐表移除。
 
 ## 字段和重复内容值得清理
 
@@ -78,13 +78,13 @@
 |---|---|---|
 | `account_memberships` | 有真实运行读写或消费路径 | [src/modules/billing/service.ts:54](../../src/modules/billing/service.ts#L54)、[src/modules/billing/service.ts:55](../../src/modules/billing/service.ts#L55) |
 | `admin_audit_events` | 在用；安全留证 | [src/modules/tasks/service.ts:63](../../src/modules/tasks/service.ts#L63)、[src/modules/admin/service.ts:21](../../src/modules/admin/service.ts#L21) |
-| `admin_login_limits` | 有真实运行读写或消费路径 | [src/modules/identity/store.ts:39](../../src/modules/identity/store.ts#L39) |
+| `admin_login_limits` | 审计时用于管理后台登录限流 | [0102 移除](../../migrations/0102_retire_admin_login_limits.sql) |
 | `admin_sessions` | 有真实运行读写或消费路径 | [src/modules/admin/service.ts:20](../../src/modules/admin/service.ts#L20)、[src/modules/admin/service.ts:27](../../src/modules/admin/service.ts#L27) |
 | `admin_users` | 有真实运行读写或消费路径 | [src/modules/admin/service.ts:14](../../src/modules/admin/service.ts#L14)、[src/modules/admin/service.ts:19](../../src/modules/admin/service.ts#L19) |
 | `api_idempotency` | 有真实运行读写或消费路径 | [src/modules/identity/store.ts:28](../../src/modules/identity/store.ts#L28)、[src/modules/identity/store.ts:35](../../src/modules/identity/store.ts#L35) |
 | `asset_folders` | 有真实运行读写或消费路径 | [src/modules/assets/service.ts:21](../../src/modules/assets/service.ts#L21)、[src/modules/assets/service.ts:22](../../src/modules/assets/service.ts#L22) |
 | `asset_tags` | 有真实运行读写或消费路径 | [src/modules/tasks/engine.ts:81](../../src/modules/tasks/engine.ts#L81)、[src/modules/tasks/engine.ts:82](../../src/modules/tasks/engine.ts#L82) |
-| `auth_rate_limits` | 有真实运行读写或消费路径 | [src/modules/identity/store.ts:39](../../src/modules/identity/store.ts#L39) |
+| `auth_rate_limits` | 审计时用于短信和用户登录限流 | [0101 移除](../../migrations/0101_retire_auth_rate_limits.sql) |
 | `billing_policies` | 有真实运行读写或消费路径 | [src/modules/billing/service.ts:47](../../src/modules/billing/service.ts#L47) |
 | `content_events` | 追加写端；消费接口未接 | [src/modules/tasks/engine.ts:89](../../src/modules/tasks/engine.ts#L89)、[src/modules/assets/service.ts:19](../../src/modules/assets/service.ts#L19) |
 | `content_jobs` | 有真实运行读写或消费路径 | [src/modules/tasks/engine.ts:60](../../src/modules/tasks/engine.ts#L60)、[src/modules/tasks/engine.ts:98](../../src/modules/tasks/engine.ts#L98) |

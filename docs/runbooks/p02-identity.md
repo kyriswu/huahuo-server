@@ -18,7 +18,7 @@ API 和 Admin 复用 `REDIS_CACHE_URL`，按 `REDIS_KEY_PREFIX` 隔离，键中�
 
 连续失败从最近一次失败计时，验证通过清除对应失败次数。达到上限后，即使密码或验证码正确也须等锁定到期。飞书登录、刷新和会话校验不经过这组密码与验证码计数。Redis 限流执行失败时返回可重试的 `503 DEPENDENCY_NOT_READY`，不放行新发送或登录。Redis 数据丢失会提前重开窗口。没有新增环境变量。
 
-**发布顺序**　先切换 API 和 Admin 到 Redis，旧额度不回填。确认旧实例退出后，再移除临时计数表及票据上的旧计数列。
+**发布顺序**　[第一批](https://github.com/kyriswu/huahuo-server/pull/578) 将 API 和 Admin 切换到 Redis，旧额度不回填。确认旧实例退出后，[0100](../../migrations/0100_clear_retired_login_counters.sql) 在锁内复核键格式和数据量，清理旧临时计数并删除 `otp_requests.attempts`。0101、0102 分别在排他锁内确认表为空后删除。票据、冷却和 Redis 窗口保持不变。迁移后应用回退只能选择已使用 Redis 的版本。
 
 ## 手机验证码
 
