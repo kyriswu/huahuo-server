@@ -69,6 +69,17 @@ describe('external link provider',() => {
     expect(http.mock.calls.every(([,init])=>init?.redirect==='error')).toBe(true);
   });
 
+  it('matches historical notes with a wrapper-only ID but skips ambiguous or conflicting cards',async()=>{
+    const http=vi.fn<typeof fetch>().mockResolvedValueOnce(detail({id:noteId,note_card:{type:'normal',title}}))
+      .mockResolvedValueOnce(Response.json({code:0,data:{items:[
+        {id:noteId,xsec_token:'no-card'},
+        {id:noteId,note_card:{type:'normal',note_id:'b'.repeat(24)},xsec_token:'wrong'},
+        {id:noteId,note_card:{type:'normal'},xsec_token:'wrapper-token'},
+      ]}}));
+    expect(await createLinkProvider(justOne,http)(article,signal)).toContain('xsec_token=wrapper-token');
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
   it('uses a matching public note token from the detail response without a second request',async()=>{
     const http=vi.fn<typeof fetch>().mockResolvedValueOnce(detail({id:noteId,xsec_token:'signed+value='}));
     const url=await createLinkProvider(justOne,http)(article,signal);

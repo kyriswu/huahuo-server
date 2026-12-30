@@ -1,6 +1,6 @@
 import type { AppConfig } from '../../config/config.js';
 import { createJustOneRequest, createTikHubRequest } from '../../integrations/collection/http.js';
-import { decimalId, noteToken, requirePublic } from '../../integrations/collection/normalize.js';
+import { decimalId, noteId, noteToken, requirePublic } from '../../integrations/collection/normalize.js';
 import { justOneSearch, tikHubCollection, justOnePaths, tikHubPaths, type RecordAccess } from '../../integrations/data-providers/catalog.js';
 import { list, object, string } from '../../integrations/link-resolution/normalize.js';
 import { canLookup, signedNoteAddress } from './candidate.js';
@@ -17,8 +17,7 @@ function noteDetail(data:unknown,id:string) {
     const items=list(group.note_list ?? group.items ?? [group]);
     for (const entry of items.map(object)) {
       const note=object(entry.note ?? entry.note_card ?? entry);
-      if ((note.id ?? note.note_id)!==id ||
-          [entry.id,entry.note_id,note.note_id].some(value=>value!=null && value!==id)) continue;
+      if (noteId(note,entry)!==id) continue;
       requirePublic(group,entry,note,object(note.video),object(note.video_info_v2));
       const signed=noteAddress(note,entry,id);
       if (signed) return {signed};
@@ -37,8 +36,7 @@ function noteLink(data: Row, id: string) {
   if (object(data.result).success === false) return;
   for (const row of list(data.items).map(object)) {
     const note = object(row.note ?? row.note_card);
-    if ((row.model_type != null && row.model_type !== 'note') || (note.id ?? note.note_id) !== id ||
-        [row.id,row.note_id,note.note_id].some(value => value != null && value !== id)) continue;
+    if ((row.model_type != null && row.model_type !== 'note') || noteId(note,row)!==id) continue;
     requirePublic(row,note,object(note.video),object(note.video_info_v2));
     const signed=noteAddress(note,row,id);
     if (signed) return signed;
