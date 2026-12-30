@@ -132,7 +132,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  };
  const bearerCache = dependencies.bearerCache &&
   new BearerCache(dependencies.bearerCache, options.config.queuePrefix, options.config.jwt.keyId, cacheWarning);
- const identity=new IdentityService(pool,options.config,options,bearerCache);
+ const identity=new IdentityService(pool,options.config,{sms:options.sms,limitCache:dependencies.cache},bearerCache);
  const eventPool = poolFor({ ...options.config, poolMax: 1 });
  eventPool.on('error', cacheWarning);
  const events = new PgEvents(eventPool, ['bearer_auth_cache', 'app_events', 'home_module_changes', 'asset_read_changes']);

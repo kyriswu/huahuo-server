@@ -130,7 +130,7 @@ export function registerAdminRoutes(
   }
  });
  app.post('/admin/api/v1/login',{
-  preHandler:async req=>origin(req),schema:{body:Type.Object({username:Text(64),password:Type.String({minLength:1,maxLength:128})},Strict),response:{200:Envelope(Type.Object({admin:adminSchema,csrfToken:Type.String()})),...errors}},
+  preHandler:async req=>origin(req),schema:{body:Type.Object({username:Text(64),password:Type.String({minLength:1,maxLength:128})},Strict),response:{200:Envelope(Type.Object({admin:adminSchema,csrfToken:Type.String()})),...errors,503:ErrorSchema}},
  },async(req,reply)=>{
   if (config.feishuLogin) throw new DomainError(403, 'FEISHU_LOGIN_REQUIRED');
   const input=req.body as {username:string;password:string};const result=await service.login(input.username,input.password,req.ip,req.id);

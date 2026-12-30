@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { Redis } from 'ioredis';
 import { LinkError } from '../lib/link-extraction/index.js';
 import Fastify, { LogController, type FastifyError, type FastifyLoggerOptions } from 'fastify';
 import swagger from '@fastify/swagger';
@@ -46,6 +48,16 @@ export async function buildBase({ config, dependencies, backgroundHealthy, backg
   ...(config.role === 'api-server' ? { return503OnClosing: false } : {}),
   bodyLimit: 1048576,
   ajv: { customOptions: { removeAdditional: false } }, forceCloseConnections: 'idle' }).withTypeProvider<TypeBoxTypeProvider>();
+  // The limiter must not enqueue requests during outages. Let the first connection
+  // finish before serving logins, but keep liveness available if Redis is down.
+  const cache = deps.cache;
+  if ((config.role === 'api-server' || config.role === 'admin') && cache instanceof Redis) {
+    app.addHook('onReady', async () => {
+      if (cache.status === 'connecting' || cache.status === 'connect') {
+        await once(cache, 'ready', {signal: AbortSignal.timeout(1500)}).catch(() => undefined);
+      }
+    });
+  }
   registerMetrics(app, config, metrics);
   telemetry.setLogger(app.log);
   const lifecycle = registerLifecycle(app, backgroundActive);

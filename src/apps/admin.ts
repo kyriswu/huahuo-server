@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { TaskService } from '../modules/tasks/service.js';
 import { createDependencies, poolFor } from '../plugins/dependencies.js';
 import { buildBase, type BuildOptions } from './base.js';
+import { AuthLimits } from '../modules/identity/auth-limits.js';
 import { AdminService } from '../modules/admin/service.js';
 import { registerAdminRoutes } from '../modules/admin/routes.js';
 import { AiTemplateCatalog } from '../modules/ai-templates/catalog.js';
@@ -53,7 +54,7 @@ export async function buildAdminServer(options: BuildOptions) {
   const asrStatus = new ComputeStatusCache(config.queuePrefix, dependencies.cache);
   const documentStatus = new ComputeStatusCache(config.queuePrefix, dependencies.cache, 'document-parser');
   const homeModules = dependencies.cache && new HomeModules(pool, config, dependencies.cache, undefined, app.log);
-  const adminService = new AdminService(pool,secret);
+  const adminService = new AdminService(pool,secret,new AuthLimits(dependencies.cache, config.queuePrefix));
   let threads:InvestigationThreads|undefined;
   let diagnostics: DiagnosticService | undefined;
   try {
