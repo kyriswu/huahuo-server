@@ -38,6 +38,16 @@ function fixture(providerMentionUserIds: string[] = []){
 afterEach(()=>{vi.restoreAllMocks();});
 
 describe('provider health notifications via Auth elon',()=>{
+  it('keeps per-provider reasons for unavailable endpoints grouped in one card',async()=>{
+    const {health,tick,message}=fixture();
+    for (const id of [justone,datax]) {
+      await health.reportResult({id,at:Date.now(),outcome:'UNAVAILABLE',sample:'request'});
+    }
+    await tick();
+    expect(message()).toContain('接口不存在或已失效 · `300`');
+    expect(message()).toContain('capability_paused');
+  });
+
   it('shares the elon address with API test OTPs and limits health notifications to maintenance workers',()=>{
     const config={...env,HUAHUO_MESSAGE_URL:' '+url+' '};
     const api=loadConfig('api-server',config);

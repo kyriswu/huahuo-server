@@ -38,7 +38,7 @@ function temporaryDetailFailure(error:unknown) {
 // This is a decision about the current task. It never changes shared technical health.
 export function canSwitchEndpoint(error:unknown):error is WorldProviderError {
   return error instanceof WorldProviderError && !error.blocked && (temporaryDetailFailure(error) ||
-    ['WORLD_ENDPOINT_DEFERRED','WORLD_PROVIDER_ACCOUNT','WORLD_PROVIDER_RESPONSE_INVALID','WORLD_PAGE_INVALID',
+    ['WORLD_ENDPOINT_DEFERRED','WORLD_PROVIDER_ENDPOINT_UNAVAILABLE','WORLD_PROVIDER_ACCOUNT','WORLD_PROVIDER_RESPONSE_INVALID','WORLD_PAGE_INVALID',
       'WORLD_PROVIDER_REJECTED_301','WORLD_PROVIDER_REJECTED_500','WORLD_PROVIDER_REJECTED_502',
       'WORLD_PROVIDER_REJECTED_503','WORLD_PROVIDER_REJECTED_504'].includes(error.code));
 }

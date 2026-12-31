@@ -81,17 +81,19 @@ function endpointCard(config: Settings, at: number, kind: EndpointKind, changes:
     for (const name of names) affected.add(name);
     const provider = providerNames[op.provider];
     providers.add(provider);
-    return {op, provider, names, change};
+    const reason = change.cause === 'UNAVAILABLE' && op.provider === 'justone'
+      ? '接口不存在或已失效 · `300`' : reasons[change.cause][1];
+    return {op, provider, names, change, reason};
   });
-  const sharedCause = changes.every(item => item.cause === changes[0]!.cause) ? changes[0]!.cause : undefined;
+  const sharedReason = rows.every(item => item.reason === rows[0]!.reason) ? rows[0]!.reason : undefined;
   const checks = new Set(changes.map(item => reasons[item.cause][0]));
-  const items = rows.map(({op, provider, names, change}) => {
+  const items = rows.map(({op, provider, names, change, reason}) => {
     const name = [providers.size > 1 ? provider : '', sources[op.source], op.label].filter(Boolean).join(' · ');
     const lines = [
       '**' + name + '**  ' + names.map(badge).join(' '),
       badge(op.method) + "  <font color='grey'>" + op.path + '</font>',
     ];
-    if (!sharedCause) lines.push(reasons[change.cause].join(' · '));
+    if (!sharedReason) lines.push(reasons[change.cause][0] + ' · ' + reason);
     if (recovered) {
       const duration = Math.max(0, Math.floor((at - change.since) / 60_000));
       lines.push("<font color='grey'>首次发现 " + beijing(change.since) + '，持续 ' + duration + ' 分钟</font>');
@@ -107,7 +109,7 @@ function endpointCard(config: Settings, at: number, kind: EndpointKind, changes:
       ...items,
     ]),
   ];
-  if (sharedCause) elements.push({tag: 'hr'}, markdown((recovered ? '**恢复依据**　' : '**异常原因**　') + reasons[sharedCause][1]));
+  if (sharedReason) elements.push({tag: 'hr'}, markdown((recovered ? '**恢复依据**　' : '**异常原因**　') + sharedReason));
   return card(config, kind, [...providers].join('、'), changes.length + (recovered ? ' 个恢复' : ' 个异常'), elements);
 }
 
