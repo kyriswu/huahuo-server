@@ -1,6 +1,6 @@
 ## 供应商接口健康检查（2026-12-31）
 
-复用 Scheduler、维护 Worker 和已有 Redis 缓存。维护 Worker 可配置 `PROVIDER_HEALTH_MESSAGE_URL`，值取现有 Auth 项目 elon 地址。默认留空关闭通知，API 验证码变量保持独立。已核对本地与云端 Compose 样例和角色隔离，无新增角色或 SQL 迁移。仅使用本机临时依赖验收，未部署。[检查机制](acceptance/data-providers.md#单接口技术健康)
+复用 Scheduler、维护 Worker 和已有 Redis 缓存。维护 Worker 和开发、测试 API 统一读取 `HUAHUO_MESSAGE_URL`，复用现有 Auth 项目 elon 地址。Compose 只需填写一次。Kubernetes 的 Worker 从已有 `huahuo-api-env` 选取此键，缺失时只检查健康状态。无新增角色或 SQL 迁移。仅使用本机临时依赖验收，未部署。[检查机制](acceptance/data-providers.md#单接口技术健康)
 
 ## 采集调用记录（2026-12-31）
 

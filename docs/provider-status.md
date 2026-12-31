@@ -1,6 +1,6 @@
 ## 供应商接口健康检查（2026-12-31）
 
-JustOneAPI 13 个、TikHub 14 个、DataXAPI 6 个业务接口按实际请求上报技术结果。每分钟读取 13 份 JustOneAPI 公开报告、1 份 TikHub 平台报告和 1 份 DataXAPI 能力目录。维护 Worker 每轮检查后可经 Auth 的 elon 渠道发送接口变化。测试使用模拟供应商和 Auth 回执，未验证线上状态、账单或真实投递。[技术判断](acceptance/data-providers.md#单接口技术健康)
+JustOneAPI 13 个、TikHub 14 个、DataXAPI 6 个业务接口按实际请求上报技术结果。每分钟读取 13 份 JustOneAPI 公开报告、1 份 TikHub 平台报告和 1 份 DataXAPI 能力目录。维护 Worker 与开发、测试 API 共用 `HUAHUO_MESSAGE_URL`，每轮检查后经 Auth 的 elon 渠道发送接口变化。测试使用模拟供应商和 Auth 回执，未验证线上状态、账单或真实投递。[技术判断](acceptance/data-providers.md#单接口技术健康)
 
 ## 采集调用记录（2026-12-31）
 

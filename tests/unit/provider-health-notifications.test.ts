@@ -8,7 +8,7 @@ import type {Dependencies} from '../../src/plugins/dependencies.js';
 import {env} from '../helpers.js';
 
 const url='https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/'+'k'.repeat(43)+'/elon/messages';
-const settings={appEnv:'test',queuePrefix:'fixture',providerHealthMessageUrl:url};
+const settings={appEnv:'test',queuePrefix:'fixture',authMessageUrl:url};
 const justone=endpointId({provider:'justone',method:'GET',path:'/api/'+justOnePaths.douyin});
 const tikhub=endpointId({provider:'tikhub',method:'POST',path:tikHubCollection.douyinSearch});
 const datax=endpointId({provider:'dataxapi',method:'GET',path:dataXPaths.noteVideo});
@@ -33,21 +33,31 @@ function fixture(){
 afterEach(()=>{vi.restoreAllMocks();});
 
 describe('provider health notifications via Auth elon',()=>{
-  it('reads the opt-in address only in maintenance workers and never falls back to the OTP setting',()=>{
-    const config={...env,PROVIDER_HEALTH_MESSAGE_URL:url};
-    for (const role of ['admin','api-server','scheduler','migrate'] as const)
-      expect(loadConfig(role,config).providerHealthMessageUrl).toBeUndefined();
-    expect(loadConfig('worker',{...config,WORKER_QUEUES:'extraction'}).providerHealthMessageUrl).toBeUndefined();
-    const disabled=loadConfig('worker',{...env,HUAHUO_MESSAGE_URL:url});
-    expect(createHealthNotifier(disabled,undefined,vi.fn())).toBeUndefined();
+  it('shares the elon address with API test OTPs and limits health notifications to maintenance workers',()=>{
+    const config={...env,HUAHUO_MESSAGE_URL:' '+url+' '};
+    const api=loadConfig('api-server',config);
     const worker=loadConfig('worker',{...config,WORKER_QUEUES:'maintenance'});
-    expect(worker.providerHealthMessageUrl).toBe(url);
+    expect(api.smsAuth?.messageUrl).toBe(url);
+    expect(worker.authMessageUrl).toBe(api.smsAuth?.messageUrl);
     expect(worker.smsAuth).toBeUndefined();
-    expect(loadConfig('worker',{...config,APP_ENV:'production',DATABASE_SSL_MODE:'verify-full'}).providerHealthMessageUrl).toBe(url);
-    expect(()=>loadConfig('worker',{...env,PROVIDER_HEALTH_MESSAGE_URL:url.replace('/elon/','/other/')}))
-      .toThrow('INVALID_CONFIG:PROVIDER_HEALTH_MESSAGE_URL');
+    expect(createHealthNotifier(worker,undefined,vi.fn())).toBeTypeOf('function');
+    for (const role of ['admin','api-server','scheduler','migrate'] as const)
+      expect(loadConfig(role,config).authMessageUrl).toBeUndefined();
+    expect(loadConfig('worker',{...config,WORKER_QUEUES:'extraction'}).authMessageUrl).toBeUndefined();
+    expect(loadConfig('worker',{...config,APP_ENV:'production',DATABASE_SSL_MODE:'verify-full'}).authMessageUrl).toBe(url);
     const diagnostic=JSON.stringify(createErrorSerializer(worker,{})(new Error(url)));
     expect(diagnostic).not.toContain('k'.repeat(43));
+  });
+
+  it('disables notifications without an address and validates the shared setting only where used',()=>{
+    for (const value of [undefined,'','   ']) {
+      const disabled=loadConfig('worker',{...env,HUAHUO_MESSAGE_URL:value});
+      expect(createHealthNotifier(disabled,undefined,vi.fn())).toBeUndefined();
+    }
+    const invalid={...env,HUAHUO_MESSAGE_URL:url.replace('/elon/','/other/')};
+    for (const role of ['worker','api-server'] as const)
+      expect(()=>loadConfig(role,invalid)).toThrow('INVALID_CONFIG:HUAHUO_MESSAGE_URL');
+    expect(loadConfig('worker',{...invalid,WORKER_QUEUES:'extraction'}).authMessageUrl).toBeUndefined();
   });
 
   it('merges current active and passive incidents, one line per physical endpoint, with no request data',async()=>{

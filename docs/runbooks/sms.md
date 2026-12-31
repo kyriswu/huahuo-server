@@ -25,7 +25,7 @@ Compose 只向 API 注入短信参数；Admin/Scheduler/Migrate 不新增短信�
 
 同事可从 `test` 拉取代码，沿用本机依赖，在私密 `.env` 配置团队提供的 Auth 项目发送地址 ，再启动 API。已有本机 Compose 依赖时，可运行 `docker compose --env-file .env up -d --no-deps --build api-server`。之后通过 App 调试包或本机 API 申请验证码，从飞书群取码。
 
-在 `APP_ENV=development` 或 `APP_ENV=test` 的 API 私密环境配置中填写 `HUAHUO_MESSAGE_URL`。Compose 从 `.env` 读取，本机直接运行从所选的 `.env.host` 读取。填写 Auth 的 `huahuo-server` 项目、`elon` 渠道发送地址。机器人签名由 Auth 处理，Server 不再持有机器人地址和签名密钥。开发和测试环境固定使用 mock 票据。发送地址缺失时，申请验证码返回 SMS_PROVIDER_FAILED。只有正式环境使用阿里云短信。
+在 `APP_ENV=development` 或 `APP_ENV=test` 的 API 私密环境配置中填写 `HUAHUO_MESSAGE_URL`。Compose 从 `.env` 读取，本机直接运行从所选的 `.env.host` 读取。填写 Auth 的 `huahuo-server` 项目、`elon` 渠道发送地址。维护 Worker 复用这个配置发送[接口健康通知](../acceptance/data-providers.md#飞书接口异常与恢复通知)。机器人签名由 Auth 处理，Server 不再持有机器人地址和签名密钥。开发和测试环境固定使用 mock 票据。发送地址缺失时，申请验证码返回 SMS_PROVIDER_FAILED。只有正式环境使用阿里云短信。
 
 `APP_ENV=test` 的 API 为所有合法手机号生成固定验证码 `888888`，继续通过 Auth 投递至飞书。无需新增配置。仅限隔离的内部测试环境，知道手机号和固定码的人可以登录对应的测试账号。登录必须持有该手机号已投递、未过期且未使用的票据。开发环境继续使用随机码。
 

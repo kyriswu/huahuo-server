@@ -83,6 +83,12 @@ spec:
                   name: huahuo-api-env
                   key: RAG_EMBEDDING_API_KEY
                   optional: true
+            - name: HUAHUO_MESSAGE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-api-env
+                  key: HUAHUO_MESSAGE_URL
+                  optional: true
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

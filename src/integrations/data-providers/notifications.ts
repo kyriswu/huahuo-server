@@ -25,12 +25,12 @@ const compareAndSet=`
   redis.call('SET',KEYS[1],ARGV[2])
   return 1`;
 
-type Settings=Pick<AppConfig,'appEnv'|'queuePrefix'|'providerHealthMessageUrl'>;
+type Settings=Pick<AppConfig,'appEnv'|'queuePrefix'|'authMessageUrl'>;
 
 export function createHealthNotifier(config:Settings,cache:Dependencies['cache'],
   warn:(code:string)=>void,fetchImpl:typeof fetch=fetch) {
-  if (!config.providerHealthMessageUrl) return;
-  const messages=new AuthMessages(config.providerHealthMessageUrl,fetchImpl);
+  if (!config.authMessageUrl) return;
+  const messages=new AuthMessages(config.authMessageUrl,fetchImpl);
   const key=config.queuePrefix+':provider-health:notifications:'+config.appEnv;
   return async (health:ProviderHealth)=>{
     try {

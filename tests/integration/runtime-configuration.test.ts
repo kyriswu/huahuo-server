@@ -107,7 +107,8 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const url='http://127.0.0.1:4180/hooks/v1/huahuo-server/'+'k'.repeat(43)+'/elon/messages';
   const warn=vi.fn();
   const send=vi.fn<typeof fetch>(async()=>Response.json({deliveryId:'wh_fixture'}));
-  const cfg={...workerConfig,queuePrefix,providerHealthMessageUrl:url};
+  const cfg={...loadConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
+    WORKER_QUEUES:'maintenance',HUAHUO_MESSAGE_URL:url}),queuePrefix};
   const check=()=>Promise.all(Array.from({length:8},()=>createHealthNotifier(cfg,cache,warn,send)!(
     new ProviderStatus(queuePrefix,cache).health)));
   const health=new ProviderStatus(queuePrefix,cache).health;
@@ -118,6 +119,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   await health.publish(id,{level:'UNHEALTHY_ZERO',at:at+1});
   await check();
   expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0]![0]).toBe(url);
   expect(send.mock.calls[0]![1]!.body).toContain('新增异常 1，恢复 0');
   await health.publish(id,{level:'HEALTHY',at:at+2});
   await check();
