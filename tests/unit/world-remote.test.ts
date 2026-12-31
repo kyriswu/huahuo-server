@@ -81,8 +81,9 @@ function fixture(item:WorldItem,...responses:unknown[]) {
     }
   };
   const target={storage:{} as StoragePort,bucket:'fixture'};
-  const provider = createRemoteWorldProvider(config,{fetchImpl,audio,target,cache:cache as unknown as RemoteDependencies['cache']});
-  return {steps,state,cache,lease,provider,begin,query,
+  const startCall=vi.fn<NonNullable<RemoteDependencies['startCall']>>(async()=>async()=>{});
+  const provider = createRemoteWorldProvider(config,{fetchImpl,audio,target,startCall,cache:cache as unknown as RemoteDependencies['cache']});
+  return {steps,state,cache,lease,provider,begin,query,startCall,
     prepare:()=>provider.prepare(item,lease.signal,lease),
     list:async()=>{
       const page=await provider.list(first,lease.signal);
@@ -93,6 +94,17 @@ function fixture(item:WorldItem,...responses:unknown[]) {
 }
 
 describe('external world remote provider with simulated vendors, cache, audio and handoff',()=>{
+  it.each([false,true])('uses TikHub search media before buying a detail refresh (expired URL: %s)',async stale=>{
+    const {provider,lease,steps,state,read}=fixture(dy,tik(search.data),tik(detail.data));
+    const policy={search:'tikhub',detail:'tikhub',fallback:null,media:null};
+    lease.item.providers=policy;
+    const page=await provider.list(first,lease.signal,policy);
+    await page.cacheSelected!([aweme]);
+    state.badDownloads=stale?1:0;
+    await expect(read()).resolves.toBe('waiting_asr');
+    expect(steps).toEqual(['fetch_video_search_v2','/search.mp4',...(stale?['fetch_one_video','/detail.mp4']:[])]);
+  });
+
   it('defers playback writes until selection and writes at most once per selected ID',async()=>{
     const hits=search.data.business_data;
     const {provider,lease,cache}=fixture(dy,{...search,data:{...search.data,business_data:[...hits,...hits]}});
@@ -130,7 +142,7 @@ describe('external world remote provider with simulated vendors, cache, audio an
     lease.item.providers=undefined;
     state.badDownloads=1;
     expect(await read()).toBe('waiting_asr');
-    expect(steps).toEqual(['v2','/alternative.m4s','fetch_video_playurl-111','/111.m4s']);
+    expect(steps).toEqual(['v2','/alternative.m4s','fetch_video_play_info','/111.m4s']);
   });
 
   it('only consults the alternative detail endpoint on transient failures, never on a restricted work',async()=>{
@@ -288,6 +300,23 @@ describe('external world remote provider with simulated vendors, cache, audio an
     expect(cache.set).not.toHaveBeenCalled();
   });
 
+  it.each([false,true])('refreshes a selected video directly only when the cached URL fails (expired: %s)',async stale=>{
+    const id='697c0eee000000000a03c308';
+    const item:WorldItem={platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
+    const note={id,type:'video',title:'网球',video:{url:'https://sns-v11.rednotecdn.com/search.mp4'}};
+    const page = {items:[{model_type:'note',note}],has_more:false};
+    const refresh = [{note_list:[{...note,video:{url:'https://sns-v28.rednotecdn.com/refreshed.mp4'}}]}];
+    const {provider,lease,prepare,read,steps,state}=fixture(item,tik(page),tik(refresh));
+    const policy={search:'tikhub',detail:'tikhub',fallback:null,media:null};
+    lease.item.providers=policy;
+    const result=await provider.list({...first,platform:item.platform},lease.signal,policy);
+    await result.cacheSelected!([id]);
+    await expect(prepare()).resolves.toBe('transcribe');
+    state.badDownloads=stale?1:0;
+    await expect(read()).resolves.toBe('waiting_asr');
+    expect(steps).toEqual(['search_notes','/search.mp4',...(stale?['get_video_note_detail','/refreshed.mp4']:[])]);
+  });
+
   it('hands a mixed-feed video to the audio worker without a second lookup',async()=>{
     const id='697c0eee000000000a03c308';
     const item:WorldItem={platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
@@ -310,11 +339,16 @@ describe('external world remote provider with simulated vendors, cache, audio an
       ...(name==='fresh' && {xsec_token:'fresh-token'}),
       video_info_v2:{media:{stream:{h264:[{master_url:'https://sns-video-al.xhscdn.com/'+name+'.mp4'}]}}},
     }]}]);
-    const {prepare,read,steps,cache,state}=fixture(item,detail('stale'),detail('fresh'));
+    const {prepare,read,steps,cache,state,startCall}=fixture(item,detail('stale'),detail('fresh'));
     await expect(prepare()).resolves.toBe('transcribe');
     state.badDownloads=1;
     await expect(read()).resolves.toBe('waiting_asr');
-    expect(steps).toEqual(['get_note_detail','/stale.mp4','get_note_detail','/fresh.mp4']);
+    expect(steps).toEqual(['get_note_detail','/stale.mp4','get_video_note_detail','/fresh.mp4']);
+    expect(startCall.mock.calls.map(([req])=>[req.reason,req.path])).toEqual([
+      ['regular','/api/v1/xiaohongshu/app_v2/get_note_detail'],
+      ['refresh','/api/v1/xiaohongshu/app_v2/get_video_note_detail'],
+    ]);
+    expect(JSON.stringify(startCall.mock.calls)).not.toContain('fresh-token');
     expect(cache.set).toHaveBeenLastCalledWith(collectedKey('fixture',id),expect.any(String),'EX',2592000);
     expect(state.cacheValue).not.toContain('fresh-token');
   });

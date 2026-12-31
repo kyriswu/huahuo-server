@@ -3,7 +3,7 @@ import { ServiceHttpClient, readTextResponse } from '../http-client.js';
 import { object } from '../link-resolution/normalize.js';
 import { LinkError } from '../../lib/link-extraction/index.js';
 import { requirePublic } from './normalize.js';
-import { WorldProviderError, type Card, type CollectionContext, type Row } from './types.js';
+import { WorldProviderError, type CallResult, type Card, type CollectionContext, type Row } from './types.js';
 
 export function checkResponse(ok:unknown):asserts ok {
   if (!ok) throw new WorldProviderError('WORLD_PROVIDER_RESPONSE_INVALID');
@@ -42,7 +42,7 @@ interface Transport {
 
 function createRequest({origin,authorize,unwrap,vendor}:Transport, fetchImpl:typeof fetch, record?:RecordCall) {
   const client = new ServiceHttpClient({ publicEndpoint: true, fetchImpl,dependency:vendor});
-  return async (path:string, params:Record<string,string|number>, {signal,beforeRequest}:CollectionContext,
+  return async (path:string, params:Record<string,string|number>, {signal,beforeRequest,startCall,origin:callOrigin}:CollectionContext,
     method:'GET'|'POST'='GET'):Promise<unknown> => {
     const url = new URL(path,origin);
     checkResponse(url.origin===origin && !url.username && !url.password && !url.search && !url.hash);
@@ -54,27 +54,41 @@ function createRequest({origin,authorize,unwrap,vendor}:Transport, fetchImpl:typ
     signal.throwIfAborted();
     await beforeRequest?.();
     signal.throwIfAborted();
+    // Only collection workers supply this recorder. Do not pass the URL, headers or body.
+    const finish=await startCall?.({...callOrigin,provider:vendor,path,method});
     const started=performance.now();
+    let httpStatus:number|undefined, vendorCode:number|undefined;
+    let outcome:CallResult['outcome']='failed';
     try {
+      if (signal.aborted) {
+        outcome='cancelled';
+        signal.throwIfAborted();
+      }
       const result=await client.request(url,{method,signal,headers,...(method==='POST'?{body:JSON.stringify(params)}:{})},
         {timeoutMs:30_000,operation},async response=>{
+        httpStatus=response.status;
         if (!response.ok) rejected(response.status,response);
         const text = await readTextResponse(response,4*1024*1024);
         // Native JSON.parse can round 19-digit aweme IDs. Node 26 exposes the original number literal.
         const body = object(JSON.parse(text,(_key:string,value:unknown,context?:{source?:string})=>
           typeof value==='number' && Number.isInteger(value) && !Number.isSafeInteger(value)
             ? context?.source : value));
+        if (typeof body.code==='number' && Number.isInteger(body.code) && Math.abs(body.code)<2147483648) vendorCode=body.code;
         checkResponse(body.filter_detail==null);
         const data = unwrap(body,response);
         checkResponse(data!=null);
         checkEnvelope(object(data));
         return data;
       });
-      record?.(path,'success',performance.now()-started);
+      outcome='success';
       return result;
     } catch (error) {
-      record?.(path,error instanceof LinkError ? 'restricted':'failed',performance.now()-started);
+      if (error instanceof LinkError) outcome='restricted';
       throw error;
+    } finally {
+      const elapsedMs=performance.now()-started;
+      if (outcome!=='cancelled') record?.(path,outcome,elapsedMs);
+      await finish?.({httpStatus,vendorCode,outcome,elapsedMs});
     }
   };
 }

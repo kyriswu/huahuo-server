@@ -58,7 +58,7 @@ export function collectionRoute({adapters}:CollectionRegistry, platform:Platform
     } catch (error) {
       if (!backup?.detail || !temporaryDetailFailure(error)) throw error;
       ctx.signal.throwIfAborted();
-      return {candidate:await backup.detail(item,ctx),from:backup.id};
+      return {candidate:await backup.detail(item,{...ctx,origin:{...ctx.origin,reason:'fallback'}}),from:backup.id};
     }
   }
 
@@ -103,14 +103,14 @@ export function collectionRoute({adapters}:CollectionRegistry, platform:Platform
     // provider once. Do not request the same directory again for every part.
     const refresh = cached && !stream && index===0;
     if (refresh && tried.size<4) {
-      const next = await resolve(item,ctx);
+      const next = await resolve({...item,candidate},{...ctx,origin:{...ctx.origin,reason:'refresh'}});
       sameParts(candidate,next.candidate);
       const result = await attempt(next.candidate.media[index]!.urls,!!canUseBackup);
       if (result!==undefined) return result;
       if (next.from===fallback) throw failure;
     }
     if (canUseBackup && backup?.detail && tried.size<4) {
-      const next = await backup.detail(item,ctx);
+      const next = await backup.detail({...item,candidate},{...ctx,origin:{...ctx.origin,reason:'fallback'}});
       sameParts(candidate,next);
       const result = await attempt(next.media[index]!.urls,false);
       if (result!==undefined) return result;

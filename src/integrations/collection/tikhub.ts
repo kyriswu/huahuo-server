@@ -3,7 +3,7 @@ import { object } from '../link-resolution/normalize.js';
 import { cards, checkResponse, createTikHubRequest, safely, validCursor } from './http.js';
 import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCard, noteDetail,
   requirePublic, requireWork } from './normalize.js';
-import { canonicalWorkUrl, type Card, type CollectionAdapter, type Row } from './types.js';
+import { canonicalWorkUrl, WorldProviderError, type Card, type CollectionAdapter, type Row } from './types.js';
 
 function biliCard(row:Row):Card|undefined {
   const id = decimalId(row.param), av = object(row.av);
@@ -88,18 +88,31 @@ export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch, r
       return safely(context.signal,async()=>{
         canonicalWorkUrl(item);
         const id = item.platformItemId;
-        if (item.platform==='xiaohongshu') return noteDetail(await request(paths.noteDetail,{note_id:id},context),id,context.noteTokens);
+        if (item.platform==='xiaohongshu') {
+          // A previously checked video can refresh its URLs in one typed request.
+          const video = item.candidate?.material.mediaKind==='video';
+          const path = video ? paths.noteVideoDetail : paths.noteDetail;
+          const result = noteDetail(await request(path,{note_id:id},context),id,context.noteTokens);
+          if (video) {
+            requireWork(result.material.mediaKind==='video');
+            if (!result.media[0]?.urls.length) throw new WorldProviderError('WORLD_PLAYBACK_UNAVAILABLE');
+          }
+          return result;
+        }
         if (item.platform==='douyin') {
           requireWork(decimalId(id));
-          const data = object(await request(tikHubPaths.douyin,{aweme_id:id,need_anchor_info:'false'},context));
+          // The Web endpoint used for share links can omit status.is_private.
+          // App V3 supplies the visibility flags required for audio collection.
+          const data = object(await request(paths.douyinDetail,{aweme_id:id},context));
+          requireWork(data.filter_list==null || (Array.isArray(data.filter_list) && !data.filter_list.length));
           const result = douyinVideo(object(data.aweme_detail),id);
           requireWork(result);
           return result;
         }
         requireWork(item.platform==='bilibili');
         const data = await request(paths.biliDetail,id.startsWith('BV') ? {bv_id:id} : {av_id:id},context);
-        const {material,bvid,cids} = biliManifest(object(data),id);
-        return {material,mediaKey:bvid,media:cids.map(id=>({id,urls:[]}))};
+        const {material,bvid,cids,declaredParts} = biliManifest(object(data),id);
+        return {material,mediaKey:bvid,declaredParts,media:cids.map(id=>({id,urls:[]}))};
       });
     },
     resolveMedia(item,candidate,part,context) {
@@ -109,8 +122,15 @@ export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch, r
         requireWork(item.platform==='bilibili' && bvid && /^BV[a-zA-Z0-9]+$/u.test(bvid) &&
           (!item.platformItemId.startsWith('BV') || item.platformItemId===bvid) &&
           decimalId(cid) && candidate.media.some(segment=>segment.id===cid));
+        const expected = {bvid,cid,aid:decimalId(item.platformItemId) || undefined};
+        if (candidate.declaredParts===1 && candidate.media.length===1) {
+          // The URL endpoint can return the first part without declaring its CID.
+          // Use it only for a verified single-part manifest and bind each stream to that CID.
+          const data = object(await request(paths.biliSinglePlay,{url:'https://www.bilibili.com/video/'+bvid},context));
+          return biliPlayback(data,{...expected,requireCidFilename:true});
+        }
         const data = object(await request(tikHubPaths.bilibiliPlay,{bv_id:bvid,cid},context));
-        return biliPlayback(data,{bvid,cid,aid:decimalId(item.platformItemId) || undefined});
+        return biliPlayback(data,expected);
       });
     },
   };

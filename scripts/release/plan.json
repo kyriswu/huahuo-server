@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261230-xhs-collected-links",
-  "baseRevision": "5459873588522217e96e42145c80bc4fd072285a",
-  "services": [
-    "worker",
-    "api-server"
-  ],
+  "id": "20261231-collection-calls",
+  "baseRevision": "cfd5a4c56a569e671dc6c7334a036236f8f06e38",
+  "services": ["worker", "scheduler", "api-server", "admin"],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261230-xhs-collected-links/verify-db.sql",
+    "migrations": ["0105_provider_calls.sql", "0106_provider_call_price_basis.sql"],
+    "preflightSql": "scripts/release/changes/20261231-collection-calls/preflight-db.sql",
+    "preflightThrough": "0105_provider_calls.sql",
+    "verifySql": "scripts/release/changes/20261231-collection-calls/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "沿用已核验原文的加密记录及现有权限。采集签名仅加密暂存于 Redis，历史数据在用户实际访问时处理。"
+      "reason": "仅建采集调用和单价表、索引及权限，并在新表追加可空价格依据。旧应用不读写新表，无数据搬迁或回填。仅新版维护 Worker 清理该表中超过六个月的调用记录。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 暂存小红书采集签名并处理只读候选请求，API 在原文访问时校验后持久化。调度、管理端、H5、Web 和客户端契约均不变。",
-    "steps": "先更新 Worker，继续识别原取链任务，再滚动 API。核验原文表权限、唯一索引、签名交接和旧地址按需取链。",
-    "recovery": "异常时先核实角色镜像、取链任务和探测阶段。保留已验证地址，先恢复 API 再恢复 Worker，暂存项自动过期，无需回填。"
+    "impact": "采集 Worker 调整抖音、小红书与 B 站取材，记录请求、价格和依据。Admin 增加查询、导出与改价。数据库迁移覆盖四角色，旧任务、原文签名、客户端接口和调度策略兼容，保留 H5 与 Web。",
+    "steps": "确认 0104 账本、目标名称空闲和已有权限。按序应用 0105、0106，索引与加列仅锁本期新表。验证字段、索引和权限后按 Worker、Scheduler、API、Admin 顺序滚动并复核就绪与入口。采集凭据和付费调用不用于冒烟。",
+    "recovery": "预检失败不写库。迁移或滚动中断时先核对实际账本和角色镜像，保留已提交迁移，按同一清单续跑未完成部分。必要时恢复到兼容的上次应用镜像，旧 Worker 期间无新增费用记录，不回放付费请求。"
   },
   "smoke": "health"
 }

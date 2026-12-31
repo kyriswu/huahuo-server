@@ -54,14 +54,15 @@ describe('TikHub collection adapter using synthetic vendor responses',()=>{
 
   it('reads Douyin detail only when the exact video and status are verified',async()=>{
     const {adapter,context,url} = fixture(
-      {aweme_detail:aweme},{aweme_detail:{...aweme,aweme_id:'1'}},
+      {aweme_detail:aweme,filter_list:[]},{aweme_detail:{...aweme,aweme_id:'1'}},
       {aweme_detail:{...aweme,status:{is_private:true}}},{aweme_detail:{...aweme,status:{}}},
+      {aweme_detail:{...aweme,status:{is_delete:false}}},{aweme_detail:aweme,filter_list:[{reason:8}]},
     );
     const video = await adapter.detail!(dyItem,context);
     expect(video.material.title).toBe('发球训练');
-    expect(url().pathname).toBe('/api/v1/douyin/web/fetch_one_video');
-    expect(url().searchParams.get('aweme_id')).toBe(id);
-    for (let i=0;i<3;i++) await expect(adapter.detail!(dyItem,context)).rejects.toMatchObject({blocked:true});
+    expect(url().pathname).toBe('/api/v1/douyin/app/v3/fetch_one_video');
+    expect(Object.fromEntries(url().searchParams)).toEqual({aweme_id:id});
+    for (let i=0;i<5;i++) await expect(adapter.detail!(dyItem,context)).rejects.toMatchObject({blocked:true});
   });
 
   it('keeps the initial Xiaohongshu session across pages and never stores text previews',async()=>{
@@ -96,6 +97,57 @@ describe('TikHub collection adapter using synthetic vendor responses',()=>{
     }
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(context.beforeRequest).not.toHaveBeenCalled();
+  });
+
+  it('refreshes only the selected public video and rejects a changed type or missing stream',async()=>{
+    const item = {platform:xhs.platform,platformItemId:noteId,sourceUrl:'https://www.xiaohongshu.com/explore/'+noteId};
+    const video = {...note,type:'video',video:{url:'https://sns-v11.rednotecdn.com/video.mp4'}};
+    const {adapter,context,url,fetchImpl} = fixture(video,note,{...video,id:'b'.repeat(24)},
+      {...video,video:{}},{...video,is_private:true});
+    const candidate = await adapter.detail!(item,context);
+    const refresh = ()=>adapter.detail!({...item,candidate},context);
+    expect(url().pathname).toBe('/api/v1/xiaohongshu/app_v2/get_note_detail');
+    await expect(refresh()).rejects.toMatchObject({blocked:true});
+    await expect(refresh()).rejects.toMatchObject({blocked:true});
+    await expect(refresh()).rejects.toMatchObject({code:'WORLD_PLAYBACK_UNAVAILABLE'});
+    await expect(refresh()).rejects.toMatchObject({blocked:true});
+    expect(url(1).pathname).toBe('/api/v1/xiaohongshu/app_v2/get_video_note_detail');
+    expect(Object.fromEntries(url(1).searchParams)).toEqual({note_id:noteId});
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+  });
+
+  it('binds URL-based single-part playback to the CID filename before limiting alternatives',async()=>{
+    const archive = {arc:{aid:123,bvid:'BVTest',state:0,rights:{pay:0},videos:1,pages:[{page:1,cid:111}]}};
+    const item = {platform:'bilibili',platformItemId:'123',sourceUrl:'https://www.bilibili.com/video/av123'} as const;
+    const origin = 'https://upos-sz-mirrorcos.bilivideo.com/';
+    const track = origin+'audio/111/111-1-30216.m4s';
+    const wrong = ['2111.m4s?cid=111','111/999.m4s','999-111.m4s','1110.m4s'].map(path=>({baseUrl:origin+path}));
+    const {adapter,context,url,fetchImpl} = fixture(archive,
+      {dash:{audio:[...wrong,{baseUrl:track}]}},{dash:{audio:wrong}},{cid:222,dash:{audio:[{baseUrl:track}]}});
+    const work = await adapter.detail!(item,context);
+    const play = ()=>adapter.resolveMedia!(item,work,work.media[0]!,context);
+    await expect(play()).resolves.toEqual([track]);
+    expect(url(1).pathname).toBe('/api/v1/bilibili/web/fetch_video_play_info');
+    expect(Object.fromEntries(url(1).searchParams)).toEqual({url:'https://www.bilibili.com/video/BVTest'});
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    await expect(play()).rejects.toMatchObject({code:'WORLD_PLAYBACK_UNAVAILABLE',blocked:false});
+    await expect(play()).rejects.toMatchObject({code:'WORLD_WORK_INVALID',blocked:true});
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps CID-based playback for an unknown part count and rejects conflicting manifest CIDs',async()=>{
+    const arc = {aid:123,bvid:'BVTest',state:0,rights:{pay:0},pages:[{page:1,cid:111}]};
+    const item = {platform:'bilibili',platformItemId:'123',sourceUrl:'https://www.bilibili.com/video/av123'} as const;
+    const track = 'https://upos-sz-mirrorcos.bilivideo.com/111.m4s';
+    const {adapter,context,url,fetchImpl} = fixture({arc},{cid:111,dash:{audio:[{baseUrl:track}]}},
+      {arc:{...arc,videos:1,cid:222}},{arc,cid:222});
+    const work = await adapter.detail!(item,context);
+    await expect(adapter.resolveMedia!(item,work,work.media[0]!,context)).resolves.toEqual([track]);
+    expect(url(1).pathname).toBe('/api/v1/bilibili/web/fetch_video_playurl');
+    expect(Object.fromEntries(url(1).searchParams)).toEqual({bv_id:'BVTest',cid:'111'});
+    await expect(adapter.detail!(item,context)).rejects.toMatchObject({blocked:true});
+    await expect(adapter.detail!(item,context)).rejects.toMatchObject({blocked:true});
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
   it('blocks a Bilibili CID outside the selected manifest even with syntactically valid IDs',async()=>{

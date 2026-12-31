@@ -24,6 +24,7 @@ export interface WorldMaterial {
 export type Row = Record<string, unknown>;
 export type Card = Omit<WorldItem, 'platform'>;
 export interface SearchInput {
+  retry?:boolean;
   platform:Platform; tagId:string; keyword:string; page:number; offset:number; limit:number; cursor?:string;
 }
 export interface SearchResult {
@@ -36,10 +37,28 @@ export interface WorldCandidate {
   material:WorldMaterial;
   media:MediaPart[];
   mediaKey?:string;
+  // A single returned page does not establish the total number of parts.
+  declaredParts?:number;
 }
+export interface CallOrigin {
+  topicId?:string;
+  articleId?:string;
+  page?:number;
+  reason?:'regular'|'retry'|'refresh'|'fallback';
+}
+export interface CallResult {
+  httpStatus?:number;
+  vendorCode?:number;
+  elapsedMs:number;
+  outcome:'success'|'failed'|'restricted'|'cancelled';
+}
+export type StartCall = (request:CallOrigin & {provider:CollectionVendor;path:string;method:'GET'|'POST'}) =>
+  Promise<(result:CallResult)=>Promise<void>>;
 export interface CollectionContext {
   signal:AbortSignal;
   beforeRequest?:()=>Promise<void>;
+  startCall?:StartCall;
+  origin?:CallOrigin;
   // Per request only. Never attach a token to a returned card, material or playback candidate.
   noteTokens?:Map<string,string>;
 }

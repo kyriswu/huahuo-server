@@ -182,21 +182,30 @@ export function biliManifest(data:Row, id:string) {
   requireWork(pages.length>0 && pages.length<=64);
   const view = {...archive,pages,videos:archive.videos ?? pages.length};
   const parsed = mapBilibili({videoData:view},bvid);
+  const cids = parsed.nodes.map(n=>n.id);
+  if (cids.length===1) {
+    for (const row of [data,archive]) checkBiliRow(row,{bvid,aid,cid:cids[0]});
+  }
   const material:WorldMaterial = {
     title:parsed.title, description:string(archive.desc),author:string(object(archive.owner).name),
     coverUrl:cover(archive.pic),topics:[],mediaKind:'video',publishedMs:published(archive.pubdate),
     accessMode:'public',parts:[],
   };
-  return {material,bvid,cids:parsed.nodes.map(n=>n.id)};
+  return {material,bvid,cids,declaredParts:archive.videos==null ? undefined : cids.length};
 }
 
-export function biliPlayback(data:Row, expected:BiliWork & {cid:string}) {
+export function biliPlayback(data:Row, expected:BiliWork & {cid:string; requireCidFilename?:boolean}) {
   const dash = object(data.dash);
   checkBiliRow(data,expected);
   checkBiliRow(dash,expected);
   for (const track of list(dash.audio)) checkBiliRow(object(track),expected);
   for (const segment of list(data.durl)) checkBiliRow(object(segment),expected);
-  const urls = alternatives(partSources(data,expected.bvid,expected.cid).sources);
+  const {sources} = partSources(data,expected.bvid,expected.cid);
+  // The URL-based endpoint does not take a part ID. Bind the filename before
+  // limiting alternatives, ignoring numbers in directories, quality IDs and query strings.
+  const urls = alternatives(expected.requireCidFilename ? sources.map(group=>({
+    urls:group.urls.filter(href=>/\/(\d+)[._-][^/]*$/u.exec(new URL(href).pathname)?.[1]===expected.cid),
+  })) : sources);
   if (!urls.length) throw new WorldProviderError('WORLD_PLAYBACK_UNAVAILABLE');
   return urls;
 }

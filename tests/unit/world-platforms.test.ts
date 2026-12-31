@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCollectionRegistry } from '../../src/integrations/collection/registry.js';
-import type { SearchInput, WorldItem } from '../../src/integrations/collection/types.js';
+import type { SearchInput, WorldCandidate, WorldItem } from '../../src/integrations/collection/types.js';
 import type { AppConfig } from '../../src/config/config.js';
 import { canonicalWorkUrl, WorldProviderError } from '../../src/modules/external-world/provider.js';
 
@@ -42,11 +42,8 @@ function fixture(...responses:unknown[]) {
     resolve(item:WorldItem,signal:AbortSignal,beforeRequest?:()=>Promise<void>) {
       return (item.platform==='douyin'?justone:tikhub)!.detail!(item,{signal,beforeRequest});
     },
-    play(mediaKey:string,id:string,signal:AbortSignal,beforeRequest?:()=>Promise<void>) {
-      const part = {id,urls:[]};
-      return tikhub!.resolveMedia!(bili,{mediaKey,media:[part],material:{
-        title:'网球',description:'',author:'',coverUrl:'',mediaKind:'video',topics:[],publishedMs:0,parts:[],accessMode:'public',
-      }},part,{signal,beforeRequest});
+    play(work:WorldCandidate,id:string,signal:AbortSignal,beforeRequest?:()=>Promise<void>) {
+      return tikhub!.resolveMedia!(bili,work,{id,urls:[]},{signal,beforeRequest});
     },
   };
   return {provider,http,
@@ -145,8 +142,8 @@ describe('external world keyword adapters with synthetic vendor responses',()=>{
     expect(url(2).pathname).toBe('/api/v1/bilibili/app/fetch_one_video');
     expect(result).toMatchObject({mediaKey:bvid,media:[{id:'111',urls:[]},{id:'222',urls:[]}]});
     expect(http).toHaveBeenCalledTimes(3);
-    const audio1 = await provider.play!(bvid,'111',signal);
-    const audio2 = await provider.play!(bvid,'222',signal);
+    const audio1 = await provider.play(result,'111',signal);
+    const audio2 = await provider.play(result,'222',signal);
     expect(url(3).pathname).toBe('/api/v1/bilibili/web/fetch_video_playurl');
     expect(Object.fromEntries(url(3).searchParams)).toEqual({cid:'111',bv_id:bvid});
     expect(url(4).searchParams.get('cid')).toBe('222');
@@ -164,19 +161,20 @@ describe('external world keyword adapters with synthetic vendor responses',()=>{
     });
 
   it('never accepts audio for a different CID or pays for a malformed CID',async()=>{
-    const {provider,http} = fixture(play(999));
-    await expect(provider.play!(bvid,'222',signal)).rejects.toMatchObject({blocked:true});
-    await expect(provider.play!(bvid,'NaN',signal)).rejects.toMatchObject({blocked:true});
-    expect(http).toHaveBeenCalledTimes(1);
+    const {provider,http} = fixture(tik({arc:archive,pages}),play(999));
+    const work = await provider.resolve(bili,signal);
+    await expect(provider.play(work,'222',signal)).rejects.toMatchObject({blocked:true});
+    await expect(provider.play(work,'NaN',signal)).rejects.toMatchObject({blocked:true});
+    expect(http).toHaveBeenCalledTimes(2);
   });
 
   it('stops paid requests immediately if the worker loses permission before loading a part',async()=>{
     const {provider,http} = fixture(tik({arc:archive,pages:pages.map(page=>({page}))}),play(111),play(222));
     const guard = vi.fn<()=>Promise<void>>().mockResolvedValueOnce().mockResolvedValueOnce()
       .mockRejectedValueOnce(new WorldProviderError('WORLD_SOURCE_PAUSED'));
-    await provider.resolve(bili,signal,guard);
-    await provider.play!(bvid,'111',signal,guard);
-    await expect(provider.play!(bvid,'222',signal,guard)).rejects.toThrow('WORLD_SOURCE_PAUSED');
+    const work = await provider.resolve(bili,signal,guard);
+    await provider.play(work,'111',signal,guard);
+    await expect(provider.play(work,'222',signal,guard)).rejects.toThrow('WORLD_SOURCE_PAUSED');
     expect(http).toHaveBeenCalledTimes(2);
   });
 

@@ -28,6 +28,9 @@ import {DocumentCallbacks} from '../../src/modules/ingestion/document-callbacks.
 import {defaultDocumentApi} from '../../src/config/document-extraction.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
 import {ProviderStatus} from '../../src/integrations/data-providers/status.js';
+import {collectionRecorder} from '../../src/modules/data-providers/call-ledger.js';
+import {createTikHubRequest,createJustOneRequest} from '../../src/integrations/collection/http.js';
+import {tikHubCollection,justOneSearch} from '../../src/integrations/data-providers/catalog.js';
 import {createLinkExtractor} from '../../src/integrations/link-resolution/index.js';
 import {createLinkProvider} from '../../src/modules/external-links/provider.js';
 import {externalLinkProviderKey,lookupSources} from '../../src/modules/data-providers/access.js';
@@ -79,6 +82,67 @@ afterAll(async()=>{
 });
 
 describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no paid provider',()=>{
+ it('records individual collection attempts and preserves original prices across audited rate edits',async()=>{
+  const base='/admin/api/v1/link-providers/calls';
+  const url=base+'/rates';
+  const path=justOneSearch.bilibili;
+  const payload={path,unitPrice:'0.123456',revision:0};
+  const set=(custom=headers())=>app.inject({method:'PUT',url,payload,headers:custom});
+  const query=async (args:string)=>{
+   const res=await app.inject({url:base+'?from=2020-01-01&to=2099-12-31&'+args,headers:{cookie:operatorCookie}});
+   expect(res.statusCode,res.body).toBe(200);
+   expect(res.headers['cache-control']).toBe('no-store');
+   expect(res.body).not.toContain('never-persist');
+   return res.json().data;
+  };
+  const warn=vi.fn();
+  const ctx={signal:new AbortController().signal,startCall:collectionRecorder(workerPool,warn),origin:{page:1}};
+  const args={keyword:'never-persist'};
+  const jo=createJustOneRequest('never-persist',async()=>Response.json({code:0,data:[]}));
+  const tik=createTikHubRequest('never-persist',async()=>Response.json({code:200,data:null}));
+  const tikPath=tikHubCollection.douyinSearch;
+  const joFilter='path='+encodeURIComponent(path);
+  try {
+   expect((await app.inject({url})).statusCode).toBe(401);
+   expect((await set({...headers(),cookie:operatorCookie,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
+   expect((await set({...headers(),'x-csrf-token':''})).statusCode).toBe(403);
+   const rates=await app.inject({url,headers:headers()});
+   expect(rates.statusCode).toBe(200);
+   expect(rates.json().data).toHaveLength(24);
+   expect(rates.json().data).toContainEqual(expect.objectContaining({path,unitPrice:'0.10',priceBasis:'reference',revision:0}));
+   const dx='/v1/douyin/videos/search';
+   expect(rates.json().data).toContainEqual(expect.objectContaining({path:dx,unitPrice:'0.020',currency:'USD',comparisonOnly:true}));
+   expect((await app.inject({method:'PUT',url,headers:headers(),payload:{...payload,path:dx}})).statusCode).toBe(400);
+   await jo(path,args,ctx);
+   expect((await set()).statusCode).toBe(200);
+   expect((await set()).statusCode).toBe(409);
+   await jo(path,args,ctx);
+   const changed=await app.inject({method:'PUT',url,headers:headers(),payload:{...payload,revision:1,unitPrice:'0.2'}});
+   expect(changed.statusCode).toBe(200);
+   await jo(path,args,ctx);
+   const report=await query(joFilter);
+   expect(report.totals).toMatchObject({calls:3,billable:3,unpriced:0,unknown:0});
+   expect(Number(report.totals.estimatedCny)).toBe(0.423456);
+   expect(report.groups[0]).toMatchObject({unitPrice:null,multiplePrices:true,priceBasis:'mixed'});
+   const first=await query(joFilter+'&view=details&limit=1');
+   expect(first.items[0]).toMatchObject({unitPrice:'0.200000',priceBasis:'manual',currency:'CNY',module:'collection',page:1});
+   expect(Date.parse(first.items[0].startedAt)).toBeGreaterThan(0);
+   const rest=await query(joFilter+'&view=details&before='+first.next);
+   expect(rest.items).toMatchObject([{unitPrice:'0.123456',priceBasis:'manual'},{unitPrice:'0.100000',priceBasis:'reference'}]);
+   expect(rest.next).toBeNull();
+   await expect(tik(tikPath,args,ctx,'POST')).rejects.toThrow();
+   const failed=await query('path='+encodeURIComponent(tikPath)+'&outcome=failed&charge=estimated');
+   expect(failed.totals).toMatchObject({calls:1,billable:1});
+   expect(Number(failed.totals.estimatedCny)).toBe(0.07);
+   expect(failed.groups[0].priceBasis).toBe('published');
+   expect(warn).not.toHaveBeenCalled();
+   const audit=await root.query("SELECT reason FROM admin_audit_events WHERE action='provider.rate.update' AND admin_id=$1",[adminIds[0]]);
+   expect(audit.rows).toHaveLength(2);
+  } finally {
+   await root.query('DELETE FROM provider_calls WHERE path=ANY($1::text[])',[[path,tikPath]]);
+   await root.query('DELETE FROM provider_call_rates WHERE path=$1',[path]);
+  }
+ });
  it('applies App review list edits on the next anonymous request for exactly one platform and version', async () => {
   const api = await buildApiServer({config: loadConfig('api-server', {...env, DATABASE_URL:process.env.TEST_DATABASE_API_URL})});
   const url = '/api/v1/public/app-review-status';

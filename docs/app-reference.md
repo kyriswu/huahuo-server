@@ -1,3 +1,7 @@
+## 采集调用记录（2026-12-31）
+
+只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart:313`，文件 SHA-256 为 `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481`。费用查询、价格设置和三平台比价仅在管理后台使用，资产读取契约未改。未改动或运行 App。
+
 ## 登录限流（2026-12-30）
 
 只读核对本机 App `535fcb2`，认证目录无本地改动。`lib/features/auth/data/cd_http_auth_repository.dart:53,84,347` 提交短信与登录请求，读取 `Retry-After`。`lib/features/auth/presentation/cd_login_page.dart:198–203,265–271,675` 在发送受限时按响应头倒计时，在错码超限时清除票据并提示重新获取。当前提示未显示登录锁定时长，重新申请时由发送接口返回剩余时间。未改动或运行 App。

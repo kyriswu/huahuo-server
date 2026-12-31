@@ -8,6 +8,7 @@ import { AdminApiError, adminRequest } from '../session';
 import { Pill } from '../ui';
 import { Icon } from '../icons';
 import { CollectionPlan } from './plan';
+import { CallRecords } from './call-records';
 import './collection.css';
 
 export const providerTabs = [
@@ -15,6 +16,7 @@ export const providerTabs = [
   {key:'link-providers/plan',label:'采集计划'},
   {key:'link-providers/vendors',label:'供应商管理'},
   {key:'link-providers/monitoring',label:'调用监控'},
+  {key:'link-providers/calls',label:'调用记录'},
 ];
 
 interface Source { id:string; label:string; selected:string; available:string[] }
@@ -61,6 +63,7 @@ export function DataProvidersPage({editable,csrfToken,onSessionExpired,tab,planD
   tab:string; planDirty:boolean; onDirtyChange:(dirty:boolean)=>void;
 }) {
   const showPlan=tab==='link-providers/plan';
+  const showCalls=tab==='link-providers/calls';
   const [collection,setCollection]=useState<CollectionChange>();
   const [notice,setNotice]=useState('');
   const [data,setData]=useState<Snapshot>();
@@ -84,10 +87,11 @@ export function DataProvidersPage({editable,csrfToken,onSessionExpired,tab,planD
     } finally { if(!controller.signal.aborted)setLoading(false); }
   },[onSessionExpired]);
   useEffect(()=>{
+    if(showCalls)return;
     void refresh();
     const timer=setInterval(()=>{if(!document.hidden)void refresh();},60_000);
     return ()=>{clearInterval(timer);pending.current?.abort();};
-  },[refresh]);
+  },[refresh,showCalls]);
 
   // A periodic refresh may replace the snapshot while the confirmation is open.
   const current=change && (change.purpose==='access' ? data?.accessSources : data?.sources)
@@ -170,17 +174,18 @@ export function DataProvidersPage({editable,csrfToken,onSessionExpired,tab,planD
     <header className="page-heading">
       <div><h1 className="page-title">三方平台配置</h1>
         <p className="page-description">统一设置采集计划和各业务的供应商。</p></div>
-      {!showPlan && <Button loading={loading} disabled={saving} onClick={()=>void refresh()} icon={<Icon name="refresh" size={16}/>}>刷新</Button>}
+      {!showPlan && !showCalls && <Button loading={loading} disabled={saving} onClick={()=>void refresh()} icon={<Icon name="refresh" size={16}/>}>刷新</Button>}
     </header>
-    <Tabs activeKey={tab} onChange={key=>{window.location.hash=key;}} tabBarGutter={22}
+    <Tabs style={{minWidth:0}} activeKey={tab} onChange={key=>{window.location.hash=key;}} tabBarGutter={22}
       items={providerTabs.map(item=>item.key==='link-providers/plan' && planDirty ?
         {...item,label:<span>采集计划 <span className="collection-unsaved" aria-label="未保存">●</span></span>}:item)}/>
     {/* Only load the topic dictionary on demand. Keep an edited plan mounted across tabs. */}
     {(showPlan || planDirty) && <div hidden={!showPlan}>
       <CollectionPlan editable={editable} csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={onDirtyChange}/>
     </div>}
-    {!showPlan && error && <Alert type="error" title={error} showIcon/>}
-    {!showPlan && !data && loading && <Skeleton active/>}
+    {showCalls && <CallRecords editable={editable} csrfToken={csrfToken} onSessionExpired={onSessionExpired}/>}
+    {!showPlan && !showCalls && error && <Alert type="error" title={error} showIcon/>}
+    {!showPlan && !showCalls && !data && loading && <Skeleton active/>}
     {data && <>
       {tab==='link-providers' && <>
       {notice && !error && <Alert type="success" title={notice} showIcon closable onClose={()=>setNotice('')}/>}

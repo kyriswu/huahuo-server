@@ -14,6 +14,7 @@ import { configuredProviders } from '../integrations/data-providers/credentials.
 import { createLinkExtractor } from '../integrations/link-resolution/index.js';
 import { milvusOperationGate } from '../integrations/search-index/milvus.js';
 import { ProviderStatus } from '../integrations/data-providers/status.js';
+import { callCleaner, collectionRecorder } from '../modules/data-providers/call-ledger.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { BillingService } from '../modules/billing/service.js';
 import { PositioningJobs } from '../modules/basic-positioning/jobs.js';
@@ -99,7 +100,9 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const worldTarget = config.worldRemote && config.storageAliyunOss
     ? {storage,bucket:config.storageAliyunOss.bucket,lockPool:worldLockPool} : undefined;
   const cleanAudio = maintenance && worldTarget ? worldAudioCleaner(pool,worldTarget) : undefined;
-  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget,record:providerStatus.recordCollection}) : undefined;
+  const cleanCalls = callCleaner(pool);
+  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget,record:providerStatus.recordCollection,
+    startCall:collectionRecorder(pool,code=>logger?.warn({code},'Collection call receipt unavailable'))}) : undefined;
   const settings=new RuntimeSettings(pool,config);
   const lookup=createLinkProvider(config,fetch,providerStatus.recordAccess);
   const collectionSecret=collectionCacheSecret(config);
@@ -152,9 +155,10 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
       if (!signal.aborted && audio.status === 'rejected') logger?.warn({code:'FUNASR_ALLOCATION_CLEANUP_DEFERRED'},'FunASR allocation cleanup deferred');
       if (!signal.aborted && document.status === 'rejected') logger?.warn({code:'DOCUMENT_ACK_RECONCILIATION_DEFERRED'},'Document ACK reconciliation deferred');
     } : undefined,
-    cleanup: maintenance && (voiceprints || cleaner || config.manticore) ? {
+    cleanup: maintenance ? {
       stop: () => cleaner?.stop(),
       async run() {
+        await cleanCalls().catch(()=>logger?.warn({code:'PROVIDER_CALL_CLEANUP_DEFERRED'},'Collection call cleanup deferred'));
         if(config.manticore)await cleanUnreferencedFileDocuments(pool,config).catch(()=>
           logger?.warn({code:'FILE_DOCUMENT_CLEANUP_DEFERRED'},'File document cleanup deferred'));
         await voiceprints?.cleanup().catch(() => logger?.warn({code:'VOICEPRINT_CLEANUP_DEFERRED'},'Voiceprint cleanup deferred'));
