@@ -1,3 +1,4 @@
+import { createProviderClients, ProviderClient } from '../../src/integrations/data-providers/request.js';
 import {readFile} from 'node:fs/promises';
 import {createCollectionRegistry} from '../../src/integrations/collection/registry.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
@@ -27,10 +28,11 @@ import {sampleExtraction} from '../support/document-extraction.js';
 import {DocumentCallbacks} from '../../src/modules/ingestion/document-callbacks.js';
 import {defaultDocumentApi} from '../../src/config/document-extraction.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
+import {createHealthNotifier} from '../../src/integrations/data-providers/notifications.js';
 import {ProviderStatus} from '../../src/integrations/data-providers/status.js';
 import {collectionRecorder} from '../../src/modules/data-providers/call-ledger.js';
-import {createTikHubRequest,createJustOneRequest} from '../../src/integrations/collection/http.js';
-import {tikHubCollection,justOneSearch} from '../../src/integrations/data-providers/catalog.js';
+import {collectionRequest} from '../../src/integrations/collection/http.js';
+import {endpointId,tikHubCollection,justOneSearch} from '../../src/integrations/data-providers/catalog.js';
 import {createLinkExtractor} from '../../src/integrations/link-resolution/index.js';
 import {createLinkProvider} from '../../src/modules/external-links/provider.js';
 import {externalLinkProviderKey,lookupSources} from '../../src/modules/data-providers/access.js';
@@ -82,6 +84,48 @@ afterAll(async()=>{
 });
 
 describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no paid provider',()=>{
+ it('shares passive health across workers without restricting concurrent requests',async()=>{
+  const prefix=workerConfig.queuePrefix+':health:'+randomUUID();
+  const workers=Array.from({length:8},()=>new ProviderStatus(prefix,cache).health);
+  const health=workers[0]!;
+  const id=endpointId({provider:'justone',path:justOneSearch.douyin,method:'GET'});
+  const at=Date.now();
+  const report=(sample:string,index:number)=>workers[index]!.reportResult({id,at,sample,outcome:'FAILURE'});
+  await Promise.all(workers.map((_,i)=>report('duplicate',i)));
+  expect(await health.getStatus(id)).toBe('UNKNOWN');
+  await Promise.all([report('second',1),report('third',2)]);
+  expect(await workers[3]!.getStatus(id)).toBe('ABNORMAL');
+  const http=vi.fn<typeof fetch>(async()=>Response.json({code:0,data:[]}));
+  const clients=workers.map(observer=>new ProviderClient('justone','fixture',http,observer));
+  await Promise.all(clients.map(client=>client.request(justOneSearch.douyin,{keyword:'test'},
+    {signal:new AbortController().signal,timeoutMs:1000})));
+  expect(http).toHaveBeenCalledTimes(workers.length);
+  await vi.waitFor(async()=>expect(await workers[1]!.getStatus(id)).toBe('NORMAL'));
+ });
+ it('reserves one elon message per incident and recovery across eight maintenance workers',async()=>{
+  const queuePrefix=workerConfig.queuePrefix+':notify:'+randomUUID();
+  const url='http://127.0.0.1:4180/hooks/v1/huahuo-server/'+'k'.repeat(43)+'/elon/messages';
+  const warn=vi.fn();
+  const send=vi.fn<typeof fetch>(async()=>Response.json({deliveryId:'wh_fixture'}));
+  const cfg={...workerConfig,queuePrefix,providerHealthMessageUrl:url};
+  const check=()=>Promise.all(Array.from({length:8},()=>createHealthNotifier(cfg,cache,warn,send)!(
+    new ProviderStatus(queuePrefix,cache).health)));
+  const health=new ProviderStatus(queuePrefix,cache).health;
+  const id=endpointId({provider:'justone',path:justOneSearch.douyin,method:'GET'});
+  const at=Date.now();
+  await health.publish(id,{level:'UNHEALTHY_ZERO',at});
+  await check();
+  await health.publish(id,{level:'UNHEALTHY_ZERO',at:at+1});
+  await check();
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0]![1]!.body).toContain('新增异常 1，恢复 0');
+  await health.publish(id,{level:'HEALTHY',at:at+2});
+  await check();
+  await check();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]![1]!.body).toContain('新增异常 0，恢复 1');
+  expect(warn).not.toHaveBeenCalled();
+ });
  it('records individual collection attempts and preserves original prices across audited rate edits',async()=>{
   const base='/admin/api/v1/link-providers/calls';
   const url=base+'/rates';
@@ -98,8 +142,8 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const warn=vi.fn();
   const ctx={signal:new AbortController().signal,startCall:collectionRecorder(workerPool,warn),origin:{page:1}};
   const args={keyword:'never-persist'};
-  const jo=createJustOneRequest('never-persist',async()=>Response.json({code:0,data:[]}));
-  const tik=createTikHubRequest('never-persist',async()=>Response.json({code:200,data:null}));
+  const jo=collectionRequest(new ProviderClient('justone','never-persist',async()=>Response.json({code:0,data:[]})));
+  const tik=collectionRequest(new ProviderClient('tikhub','never-persist',async()=>Response.json({code:200,data:null})));
   const tikPath=tikHubCollection.douyinSearch;
   const joFilter='path='+encodeURIComponent(path);
   try {
@@ -200,7 +244,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    await gate;
    return Response.json({code:0,data:{aweme_detail:{aweme_id:'123',aweme_type:68,desc:'原请求',images:[{url_list:['https://img.example/a.jpg']}]}}});
   });
-  const extractor=createLinkExtractor(cfg,status.record,fetchImpl);
+  const extractor=createLinkExtractor(cfg,status.record,fetchImpl,createProviderClients(cfg,fetchImpl,status.health));
   const settings=new RuntimeSettings(workerPool,cfg);
   const execute=()=>extractor.resolve('https://www.douyin.com/video/123',AbortSignal.timeout(5000));
   const inflight=settings.run(execute);
@@ -222,8 +266,14 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const info=await app.inject({url:route,headers:op});
   expect(info.statusCode,info.body).toBe(200);
   expect(info.body).not.toContain('fixture-');
+  expect(info.json().data.endpoints).toContainEqual(expect.objectContaining({
+   provider:'justone',source:'douyin',health:'NORMAL',level:'ERROR',
+  }));
   expect(info.json().data.platformHealth.tikhub).toEqual({level:'DEGRADED',checked:expect.any(Number)});
-  expect(probe).toHaveBeenCalledTimes(14);
+  expect(probe).toHaveBeenCalledTimes(15);
+  expect(info.json().data.operations).toContainEqual(expect.objectContaining({
+   provider:'justone',path:justOneSearch.douyin,level:'ERROR',health:'UNKNOWN',
+  }));
   expect(info.json().data.sources).toContainEqual(expect.objectContaining({id:'wechat_channels',selected:'justone'}));
   expect(info.json().data.endpoints.filter((e:{provider:string;level:string|null})=>e.provider==='tikhub'&&e.level===null)).toHaveLength(6);
   expect(info.json().data.sources).toContainEqual(expect.objectContaining({id:'douyin',selected:'tikhub'}));

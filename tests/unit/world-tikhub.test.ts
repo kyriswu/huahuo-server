@@ -1,3 +1,4 @@
+import { ProviderClient } from '../../src/integrations/data-providers/request.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createTikHubAdapter } from '../../src/integrations/collection/tikhub.js';
 import { WorldProviderError } from '../../src/integrations/collection/types.js';
@@ -20,7 +21,7 @@ function fixture(...responses:unknown[]) {
     const value = responses.shift();
     return Response.json({code:200,data:{code:0,data:value}});
   });
-  const adapter = createTikHubAdapter('fixture',fetchImpl);
+  const adapter = createTikHubAdapter(new ProviderClient('tikhub','fixture',fetchImpl));
   const context = {signal:new AbortController().signal,beforeRequest:vi.fn(async()=>{})};
   const url = (i=0)=>new URL(String(fetchImpl.mock.calls[i]![0]));
   const init = (i=0)=>fetchImpl.mock.calls[i]![1]!;

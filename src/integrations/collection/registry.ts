@@ -1,3 +1,4 @@
+import { createProviderClients } from '../data-providers/request.js';
 import type { RecordCall } from '../data-providers/catalog.js';
 import type { AppConfig } from '../../config/config.js';
 import { digest } from '../../lib/crypto.js';
@@ -15,11 +16,10 @@ export function collectionCacheSecret({justOneApiToken:jo,tikHubApiToken:tik}:Ap
   return jo || tik ? digest(JSON.stringify(['world-play-v2',jo,tik])) : undefined;
 }
 
-export function createCollectionRegistry(config:AppConfig, fetchImpl?:typeof fetch, record?:RecordCall):CollectionRegistry {
-  const {justOneApiToken:jo,tikHubApiToken:tik} = config;
+export function createCollectionRegistry(config:AppConfig, fetchImpl?:typeof fetch, record?:RecordCall, clients=createProviderClients(config,fetchImpl)):CollectionRegistry {
   const adapters:CollectionRegistry['adapters'] = {};
-  if (jo) adapters.justone = createJustOneAdapter(jo,fetchImpl,record);
-  if (tik) adapters.tikhub = createTikHubAdapter(tik,fetchImpl,record);
+  if (clients.justone.configured) adapters.justone = createJustOneAdapter(clients.justone,record);
+  if (clients.tikhub.configured) adapters.tikhub = createTikHubAdapter(clients.tikhub,record);
   const cacheSecret=collectionCacheSecret(config);
   if (!cacheSecret) throw new Error('WORLD_REMOTE_NOT_CONFIGURED');
   return {adapters,cacheSecret};

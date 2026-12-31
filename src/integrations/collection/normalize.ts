@@ -1,25 +1,9 @@
-import { access, list, mapBilibili, mapDouyin, object, partSources, string } from '../link-resolution/normalize.js';
-import { LinkError, mediaUrl, type LinkMediaSource } from '../../lib/link-extraction/index.js';
+import { clear, decimalId, noteId, noteToken, requirePublic } from '../platform-content/public.js';
+import { list, mapBilibili, mapDouyin, object, partSources, string } from '../platform-content/normalize.js';
+import { mediaUrl, type LinkMediaSource } from '../../lib/link-extraction/index.js';
 import { WorldProviderError, type Card, type WorldCandidate, type WorldMaterial } from './types.js';
 
 type Row = Record<string, unknown>;
-const marked = (v:unknown) => v===true || v===1 || v==='1' || v==='true';
-const clear = (v:unknown) => v===false || v===0 || v==='0';
-export const decimalId = (v:unknown) => /^[1-9]\d{0,19}$/u.test(String(v)) &&
-  (typeof v==='string' || Number.isSafeInteger(v)) ? String(v) : '';
-
-export function requirePublic(...rows:Row[]) {
-  for (const row of rows) {
-    access(row);
-    if (['is_paid','is_pay','is_paywall','is_charge_video','is_private','is_prohibited','is_delete',
-      'is_preview','is_partial','is_preview_play','is_ad','self_see','part_see','in_reviewing','video_hide_search',
-      'pay','ugc_pay','ugc_pay_preview','arc_pay','is_pay_season']
-      .some(k=>marked(row[k])) || (row.private_status!=null && !clear(row.private_status))) {
-      throw new LinkError('LINK_ACCESS_UNKNOWN');
-    }
-  }
-}
-
 export function requireWork(ok:unknown):asserts ok {
   if (!ok) throw new WorldProviderError('WORLD_WORK_INVALID',true);
 }
@@ -71,21 +55,6 @@ function noteStreams(note:Row) {
   const groups = variants.map(v=>[v.master_url,...list(v.backup_urls)]);
   groups.push([video.url,...list(video.url_info_list).map(i=>object(i).url)]);
   return alternatives(groups.map(values=>({urls:values.map(mediaUrl).filter((s):s is string=>!!s)})));
-}
-
-// Some search and detail envelopes put the ID only on the wrapper.
-export function noteId(note:Row,row:Row) {
-  const nested=note.id ?? note.note_id;
-  if (nested==null && note.type!=='normal' && note.type!=='video') return;
-  const id=string(nested ?? row.id ?? row.note_id);
-  if (/^[a-f0-9]{24}$/iu.test(id) && [row.id,row.note_id,note.note_id].every(value=>value==null || value===id)) return id;
-}
-
-export function noteToken(note:Row, row:Row, id:string) {
-  if (noteId(note,row)!==id) return;
-  if (note.xsec_token && row.xsec_token && note.xsec_token!==row.xsec_token) return;
-  const token=string(note.xsec_token ?? row.xsec_token);
-  if (token && token.length<=2048 && !/[\p{Cc}\p{Surrogate}\s]/u.test(token)) return token;
 }
 
 export function noteCard(row:Row,tokens?:Map<string,string>):Card|undefined {

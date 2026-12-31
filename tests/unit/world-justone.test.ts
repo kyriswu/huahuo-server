@@ -1,3 +1,4 @@
+import { ProviderClient } from '../../src/integrations/data-providers/request.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createJustOneAdapter } from '../../src/integrations/collection/justone.js';
 import { WorldProviderError } from '../../src/integrations/collection/types.js';
@@ -15,7 +16,7 @@ const xhs = {platform:'xiaohongshu', platformItemId:note.id, sourceUrl:'https://
 
 function fixture(...replies: unknown[]) {
   const http = vi.fn<typeof fetch>(async () => Response.json({code:0, data:replies.shift()}));
-  const adapter = createJustOneAdapter('fixture', http);
+  const adapter = createJustOneAdapter(new ProviderClient('justone','fixture', http));
   const beforeRequest = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const context = {signal:new AbortController().signal, beforeRequest};
   const url = (n = 0) => new URL(String(http.mock.calls[n]![0]));

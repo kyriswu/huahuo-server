@@ -1,3 +1,4 @@
+import { validateAuthMessageUrl } from '../integrations/auth-messages.js';
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
 import { defaultTaskConcurrency, queues, type QueueName, DEFAULT_ASSET_GRAPH_CONCURRENCY,
   MAX_ASSET_GRAPH_CONCURRENCY, DEFAULT_SCHEDULER_INTERVAL_MS, MIN_SCHEDULER_INTERVAL_MS, MAX_SCHEDULER_INTERVAL_MS } from '../modules/tasks/task-policy.js';
@@ -52,6 +53,7 @@ export interface AppConfig {
   gatewayStudio: { enabled: boolean; origin: string; publicPath: string };
   smsAliyun?: AliyunOtpConfig;
   smsAuth?: AuthOtpConfig;
+  providerHealthMessageUrl?: string;
   feishuLogin?: FeishuLoginConfig;
   appEnv: string; agreementVersion: string; privacyVersion: string; adminOrigin: string;
   adminLanOrigin?: string;
@@ -287,6 +289,12 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if(!/^[a-zA-Z0-9_-]{1,64}$/.test(queuePrefix))fail('REDIS_KEY_PREFIX');
   const workerQueues=(env.WORKER_QUEUES??queues.join(',')).split(',') as QueueName[];
   if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!queues.includes(q)))fail('WORKER_QUEUES');
+  const healthUrl=role==='worker' && workerQueues.includes('maintenance') && env.PROVIDER_HEALTH_MESSAGE_URL?.trim();
+  let providerHealthMessageUrl:string|undefined;
+  if (healthUrl) {
+    try { providerHealthMessageUrl=validateAuthMessageUrl(healthUrl); }
+    catch { fail('PROVIDER_HEALTH_MESSAGE_URL'); }
+  }
   if(env.ENABLE_DEMO_TASKS==='true'&&appEnv==='production')fail('ENABLE_DEMO_TASKS');
   if(env.TEST_TASK_DELAY_MS&&appEnv!=='test')fail('TEST_TASK_DELAY_MS');
   const processingNodes = loadProcessingNodesConfig(env);
@@ -353,6 +361,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
       ...(jwtPublicKey ? { publicKeyPem: jwtPublicKey } : {}),
     },
     gatewayStudio,
+    ...(providerHealthMessageUrl && {providerHealthMessageUrl}),
     smsAliyun, smsAuth, appEnv,
     agreementVersion: env.USER_AGREEMENT_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     privacyVersion: env.PRIVACY_POLICY_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),

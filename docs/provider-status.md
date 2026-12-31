@@ -1,3 +1,7 @@
+## 供应商接口健康检查（2026-12-31）
+
+JustOneAPI 13 个、TikHub 14 个、DataXAPI 6 个业务接口按实际请求上报技术结果。每分钟读取 13 份 JustOneAPI 公开报告、1 份 TikHub 平台报告和 1 份 DataXAPI 能力目录。维护 Worker 每轮检查后可经 Auth 的 elon 渠道发送接口变化。测试使用模拟供应商和 Auth 回执，未验证线上状态、账单或真实投递。[技术判断](acceptance/data-providers.md#单接口技术健康)
+
 ## 采集调用记录（2026-12-31）
 
 采集 Worker 分别记录 TikHub、JustOneAPI 的请求和计费状态。已为 TikHub 9 个采集接口保存官方标价。JustOneAPI 6 项采用历史单笔扣费，B 站搜索 1 项暂用历史参考价。DataXAPI 8 项仅作比价。已只读核对历史扣费，自动化测试使用模拟供应商响应，无新付费调用。[计费口径](acceptance/data-providers.md#采集调用记录)

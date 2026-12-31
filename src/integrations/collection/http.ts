@@ -1,22 +1,15 @@
 import type { RecordCall } from '../data-providers/catalog.js';
-import { ServiceHttpClient, readTextResponse } from '../http-client.js';
-import { object } from '../link-resolution/normalize.js';
+import { type ProviderClient, ProviderRequestError } from '../data-providers/request.js';
+import { object } from '../platform-content/normalize.js';
 import { LinkError } from '../../lib/link-extraction/index.js';
-import { requirePublic } from './normalize.js';
+import { publicData, InvalidEnvelope } from '../platform-content/public.js';
 import { WorldProviderError, type CallResult, type Card, type CollectionContext, type Row } from './types.js';
 
 export function checkResponse(ok:unknown):asserts ok {
   if (!ok) throw new WorldProviderError('WORLD_PROVIDER_RESPONSE_INVALID');
 }
 
-export function checkEnvelope(data:Row) {
-  requirePublic(data);
-  checkResponse(!Object.keys(object(data.filter_detail)).length &&
-    data.ok!==false && data.success!==false && (data.code==null || data.code===0 || data.code===200) &&
-    (data.status_code==null || data.status_code===0 || data.status_code==='0'));
-}
-
-export function rejected(status:number, response:Response, businessCode?:unknown):never {
+function rejected(status:number, response:Response, businessCode?:unknown):never {
   if (status===429) {
     const seconds = Number(response.headers.get('Retry-After'));
     const delay = Number.isSafeInteger(seconds) && seconds>0 ? Math.min(seconds,86400)*1000 : 60_000;
@@ -32,63 +25,48 @@ export function rejected(status:number, response:Response, businessCode?:unknown
   throw new WorldProviderError(status===200 ? 'WORLD_PROVIDER_REJECTED'+suffix : 'WORLD_PROVIDER_HTTP_FAILED');
 }
 
-// Each adapter owns its fixed origin, authorization and wire format. No URLs or credentials from admin input.
-interface Transport {
-  vendor:'justone'|'tikhub';
-  origin:string;
-  authorize(url:URL, headers:Headers):void;
-  unwrap(body:Row, response:Response):unknown;
-}
-
-function createRequest({origin,authorize,unwrap,vendor}:Transport, fetchImpl:typeof fetch, record?:RecordCall) {
-  const client = new ServiceHttpClient({ publicEndpoint: true, fetchImpl,dependency:vendor});
-  return async (path:string, params:Record<string,string|number>, {signal,beforeRequest,startCall,origin:callOrigin}:CollectionContext,
+// Collection owns the budget and billing checks before dispatch.
+export function collectionRequest(client:ProviderClient<'justone'|'tikhub'>,record?:RecordCall) {
+  const vendor=client.provider;
+  return async (path:string, params:Record<string,string|number>, ctx:CollectionContext,
     method:'GET'|'POST'='GET'):Promise<unknown> => {
-    const url = new URL(path,origin);
-    checkResponse(url.origin===origin && !url.username && !url.password && !url.search && !url.hash);
-    const headers = new Headers();
-    if (method==='POST') headers.set('Content-Type','application/json');
-    else for (const [key,value] of Object.entries(params)) url.searchParams.set(key,String(value));
-    authorize(url,headers);
-    const operation = 'keyword' in params ? 'search':'extract';
-    signal.throwIfAborted();
-    await beforeRequest?.();
-    signal.throwIfAborted();
-    // Only collection workers supply this recorder. Do not pass the URL, headers or body.
-    const finish=await startCall?.({...callOrigin,provider:vendor,path,method});
-    const started=performance.now();
-    let httpStatus:number|undefined, vendorCode:number|undefined;
-    let outcome:CallResult['outcome']='failed';
+    const {signal,beforeRequest,startCall,origin}=ctx;
+    const receipt:CallResult={outcome:'failed',elapsedMs:0};
+    let finish:Awaited<ReturnType<NonNullable<typeof startCall>>>|undefined;
+    let started:number|undefined;
     try {
-      if (signal.aborted) {
-        outcome='cancelled';
-        signal.throwIfAborted();
-      }
-      const result=await client.request(url,{method,signal,headers,...(method==='POST'?{body:JSON.stringify(params)}:{})},
-        {timeoutMs:30_000,operation},async response=>{
-        httpStatus=response.status;
-        if (!response.ok) rejected(response.status,response);
-        const text = await readTextResponse(response,4*1024*1024);
-        // Native JSON.parse can round 19-digit aweme IDs. Node 26 exposes the original number literal.
-        const body = object(JSON.parse(text,(_key:string,value:unknown,context?:{source?:string})=>
-          typeof value==='number' && Number.isInteger(value) && !Number.isSafeInteger(value)
-            ? context?.source : value));
-        if (typeof body.code==='number' && Number.isInteger(body.code) && Math.abs(body.code)<2147483648) vendorCode=body.code;
-        checkResponse(body.filter_detail==null);
-        const data = unwrap(body,response);
-        checkResponse(data!=null);
-        checkEnvelope(object(data));
-        return data;
+      const {response,body}=await client.request(path,params,{
+        signal,method,timeoutMs:30_000,operation:'keyword' in params?'search':'extract',receipt,
+        async beforeSend() {
+          await beforeRequest?.();
+          signal.throwIfAborted();
+          finish=await startCall?.({...origin,provider:vendor,path,method});
+          started=performance.now();
+          if (signal.aborted) receipt.outcome='cancelled';
+        },
       });
-      outcome='success';
-      return result;
+      if (!response.ok) rejected(response.status,response);
+      checkResponse(body.filter_detail==null);
+      if (vendor==='justone') {
+        if (body.code===302) rejected(429,response);
+        if ([100,101,303,600,601,602].includes(body.code as number)) rejected(401,response);
+      }
+      if (body.code!==(vendor==='justone'?0:200)) rejected(response.status,response,body.code);
+      const data=publicData(vendor,body);
+      receipt.outcome='success';
+      return data;
     } catch (error) {
-      if (error instanceof LinkError) outcome='restricted';
+      if (error instanceof ProviderRequestError) throw new WorldProviderError(
+        error.reason==='UNKNOWN_ENDPOINT'?'WORLD_CALL_ENDPOINT_UNKNOWN':'WORLD_PROVIDER_UNAVAILABLE');
+      if (error instanceof InvalidEnvelope) throw new WorldProviderError('WORLD_PROVIDER_RESPONSE_INVALID');
+      if (error instanceof LinkError) receipt.outcome='restricted';
       throw error;
     } finally {
-      const elapsedMs=performance.now()-started;
-      if (outcome!=='cancelled') record?.(path,outcome,elapsedMs);
-      await finish?.({httpStatus,vendorCode,outcome,elapsedMs});
+      if (started!==undefined) {
+        receipt.elapsedMs=performance.now()-started;
+        if (receipt.outcome!=='cancelled') record?.(path,receipt.outcome,receipt.elapsedMs);
+        await finish?.(receipt);
+      }
     }
   };
 }
@@ -125,33 +103,4 @@ export async function safely<T>(signal:AbortSignal, run:()=>Promise<T>):Promise<
     // Never forward a vendor's error body, signed URLs or credentials to persistent jobs.
     throw new WorldProviderError('WORLD_PROVIDER_UNAVAILABLE');
   }
-}
-
-export function createJustOneRequest(token:string,fetchImpl:typeof fetch,record?:RecordCall) {
-  return createRequest({
-    vendor:'justone',
-    origin:'https://api.justoneapi.com',
-    authorize(url) { url.searchParams.set('token',token); },
-    unwrap(body,response) {
-      if (body.code===302) rejected(429,response);
-      if ([100,101,303,600].includes(body.code as number)) rejected(401,response);
-      if (body.code!==0) rejected(response.status,response,body.code);
-      return body.data;
-    },
-  },fetchImpl,record);
-}
-
-export function createTikHubRequest(token:string,fetchImpl:typeof fetch,record?:RecordCall) {
-  return createRequest({
-    vendor:'tikhub',
-    origin:'https://api.tikhub.io',
-    authorize(_url,headers) { headers.set('Authorization','Bearer '+token); },
-    unwrap(body,response) {
-      if (body.code!==200) rejected(response.status,response,body.code);
-      const wrapper = object(body.data);
-      if (!('data' in wrapper)) return body.data;
-      checkEnvelope(wrapper);
-      return wrapper.data;
-    },
-  },fetchImpl,record);
 }

@@ -1,28 +1,19 @@
 import type { Dependencies } from '../../plugins/dependencies.js';
-import { ServiceHttpClient, readJsonResponse } from '../http-client.js';
-import { operations, type ModuleId, providerIds, type ProviderId, type RecordAccess, type RecordCall, type Source } from './catalog.js';
-import { object, string } from '../link-resolution/normalize.js';
+import { ProviderHealth, officialReport, type Official } from './health.js';
+import { checkOfficial } from './official.js';
+import { operations, endpointId, type ModuleId, providerIds, type ProviderId, type RecordAccess, type RecordCall, type Source } from './catalog.js';
+import { object, string } from '../platform-content/normalize.js';
 
 const outcomes = ['success','failed','restricted'];
-const levels = ['HEALTHY','DEGRADED','UNHEALTHY_PARTIAL','UNHEALTHY_ZERO','UNKNOWN','ERROR'];
-const justOnePaths = new Set(operations.filter(item=>item.provider==='justone').map(item=>item.path));
 const day = (at:number) => new Date(at+8*3600_000).toISOString().slice(0,10);
 const metricId = (module:ModuleId,path:string) => module+':'+path;
 const known = new Set(operations.map(item=>metricId(item.module,item.path)));
-const tikHubHealth = new URL('https://api.tikhub.io/api/v1/health/deep');
 
-function healthReport(raw: unknown) {
-  const report = object(raw);
-  const checked = typeof report.at === 'number' ? report.at : null;
-  const level = checked && Date.now()-checked>180_000 ? 'STALE'
-    : levels.includes(string(report.level)) ? string(report.level) : null;
-  return {level,checked};
-}
-
-// Advisory only. Neither health observations nor Redis outages affect selection.
 export class ProviderStatus {
+  readonly health:ProviderHealth;
   private readonly prefix: string;
   constructor(queuePrefix: string, private readonly cache: Dependencies['cache']) {
+    this.health=new ProviderHealth(queuePrefix,cache);
     this.prefix = queuePrefix + ':link-providers:';
   }
 
@@ -79,32 +70,12 @@ export class ProviderStatus {
 
   async checkOfficial(fetchImpl: typeof fetch = fetch) {
     if (!this.cache) return;
-    const http = new ServiceHttpClient({ publicEndpoint: true, fetchImpl});
-    const check = async (url: URL, key: string, parse: (body: Record<string,unknown>) => string) => {
-      const level = await http.request(url,{}, {timeoutMs:5000},async response => {
-        if (!response.ok) return 'ERROR';
-        return parse(object(await readJsonResponse(response,256*1024)));
-      }).catch(()=>'ERROR');
-      await this.cache?.set(this.prefix+'health:'+key,JSON.stringify({level,at:Date.now()}),'EX',86400).catch(()=>undefined);
-    };
-    const checks = [...justOnePaths].map(path => {
-      const url = new URL('https://api.justoneapi.com/status/api-health/detail');
-      url.searchParams.set('api',path);
-      return check(url,path,body => {
-        const data = object(body.data);
-        if (body.code !== 0 || data.api !== path) return 'ERROR';
-        const value = string(data.level).toUpperCase();
-        return levels.includes(value) ? value : 'UNKNOWN';
-      });
-    });
-    // A single dependency probe cannot establish the availability of individual APIs.
-    checks.push(check(tikHubHealth,'provider:tikhub',body =>
-      body.status === 'ok' ? 'HEALTHY' : body.status === 'degraded' ? 'DEGRADED' : 'ERROR'));
-    await Promise.all(checks);
+    const report=await checkOfficial(this.health,fetchImpl);
+    await this.cache.set(this.prefix+'health:provider:tikhub',JSON.stringify(report),'EX',86400).catch(()=>undefined);
   }
 
   async platformHealth() {
-    return {tikhub:healthReport(await this.read('health:provider:tikhub'))};
+    return {tikhub:officialReport(await this.read('health:provider:tikhub') as Official|undefined)};
   }
 
   async snapshot() {
@@ -114,14 +85,15 @@ export class ProviderStatus {
   async report() {
     const date=day(Date.now());
     const metrics=await this.cache?.hgetall?.(this.prefix+'daily:'+date).catch(()=>null);
-    const official=new Map([...justOnePaths].map(path=>[path,this.read('health:'+path)]));
+    const snapshots=await this.health.snapshots(operations.map(endpointId));
     const rows=await Promise.all(operations.map(async item=>{
       const id=metricId(item.module,item.path);
       const last=object(await this.read('last:'+id));
       const count=(name:string)=>Number(metrics?.[id+':'+name]??0);
       const success=count('success'), failed=count('failed'), restricted=count('restricted');
       const calls=success+failed+restricted;
-      return {...item,...healthReport(await official.get(item.path)),
+      const {health,level,checked}=snapshots.get(endpointId(item))!;
+      return {...item,health,level,checked,
         outcome:outcomes.includes(string(last.outcome)) ? string(last.outcome) : null,
         called:typeof last.at==='number' ? last.at : null,
         today:metrics ? {calls,success,failed,restricted,averageMs:calls?Math.round(count('ms')/calls):null} : null};

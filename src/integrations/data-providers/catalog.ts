@@ -119,3 +119,9 @@ export const operations:Operation[] = [
 export const vendorsFor = (source:Source, capability:Capability) => providerIds.filter(provider =>
   operations.some(item=>item.source===source && item.capability===capability && item.provider===provider));
 export const candidates = (source:Source) => vendorsFor(source,'resolve');
+
+// Health belongs to a physical endpoint, even when several modules use it.
+export function endpointId({provider,method,path}: Pick<Operation,'provider'|'method'|'path'>) {
+  return provider + ':' + method + ':' + path;
+}
+export const registeredEndpoints = new Map(operations.map(op => [endpointId(op),op]));

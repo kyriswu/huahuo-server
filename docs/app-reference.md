@@ -1,3 +1,7 @@
+## 供应商接口健康检查（2026-12-31）
+
+只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart:25,1145,1320`。资产导入仍走原有链接解析任务，原文访问仍传 `sourceUrl`。飞书告警仅由维护 Worker 发送，未运行或改动 App。
+
 ## 采集调用记录（2026-12-31）
 
 只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart:313`，文件 SHA-256 为 `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481`。费用查询、价格设置和三平台比价仅在管理后台使用，资产读取契约未改。未改动或运行 App。

@@ -136,28 +136,30 @@ describe('TikHub protocol using synthetic responses',()=>{
     await expect(extractor.resolve(note,AbortSignal.abort())).rejects.toMatchObject({name:'AbortError'});
     expect(fetchImpl).not.toHaveBeenCalled();
   });
-  it('checks eight JustOneAPI paths and one TikHub platform report without credentials or business probes',async()=>{
+  it('checks unique JustOneAPI paths, one DataXAPI catalog and one TikHub platform report without credentials or business probes',async()=>{
     const values=new Map<string,string>();
     const cache={get:async(key:string)=>values.get(key),set:async(key:string,value:string)=>{values.set(key,value);return 'OK' as const;}} as Dependencies['cache'];
     const status=new ProviderStatus('test',cache);
     const fetchImpl=vi.fn<typeof fetch>(async input=>{
       const url=new URL(String(input));
       if(url.hostname==='api.tikhub.io')return Response.json({status:'ok',checks:{process:'secret'}});
+      if(url.hostname==='api.dataxapi.com')return Response.json({code:'ok',data:{live:{status:{'douyin.videos.get':'available'}}}});
       const api=url.searchParams.get('api');
       return Response.json({code:0,data:{api,level:api?.includes('get-note-detail/v6')?'UNHEALTHY_ZERO':'HEALTHY',private:'secret'}});
     });
     await status.checkOfficial(fetchImpl);
     const result=await status.snapshot();
-    expect(result.filter(item=>item.level==='HEALTHY')).toHaveLength(9);
+    expect(result.filter(item=>item.level==='HEALTHY')).toHaveLength(10);
     expect(result.find(item=>item.path.endsWith('get-note-detail/v6'))?.level).toBe('UNHEALTHY_ZERO');
     expect(result.filter(item=>item.provider==='tikhub'&&item.level===null)).toHaveLength(6);
     expect(await status.platformHealth()).toEqual({tikhub:{level:'HEALTHY',checked:expect.any(Number)}});
     expect([...values.values()].join()).not.toContain('secret');
     expect(JSON.stringify(result)).not.toContain('secret');
-    expect(fetchImpl).toHaveBeenCalledTimes(14);
+    expect(fetchImpl).toHaveBeenCalledTimes(15);
     for(const [input,init] of fetchImpl.mock.calls){
       const url=new URL(String(input));
       if(url.hostname==='api.tikhub.io')expect(url.href).toBe('https://api.tikhub.io/api/v1/health/deep');
+      else if(url.hostname==='api.dataxapi.com')expect(url.href).toBe('https://api.dataxapi.com/v1/catalog/status');
       else {
         expect(url.origin+url.pathname).toBe('https://api.justoneapi.com/status/api-health/detail');
         expect([...url.searchParams.keys()]).toEqual(['api']);

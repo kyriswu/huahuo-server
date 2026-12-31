@@ -31,7 +31,7 @@ type ProviderCell = {purpose:'import';source:Source} | {purpose:'access';source?
 interface Change { purpose:Purpose; source:Source; target:string; revision:number }
 interface Endpoint {
   provider:string; source:string; path:string; label:string;
-  outcome:string|null; called:number|null; level:string|null; checked:number|null;
+  health:'NORMAL'|'ABNORMAL'|'UNKNOWN'; outcome:string|null; called:number|null; level:string|null; checked:number|null;
 }
 interface CollectionChange extends CollectionSelection { revision:number }
 export type Observation = Operation & Endpoint & {

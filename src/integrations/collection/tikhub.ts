@@ -1,8 +1,10 @@
+import type { ProviderClient } from '../data-providers/request.js';
+import { decimalId, requirePublic } from '../platform-content/public.js';
 import { tikHubPaths, tikHubCollection as paths, type RecordCall } from '../data-providers/catalog.js';
-import { object } from '../link-resolution/normalize.js';
-import { cards, checkResponse, createTikHubRequest, safely, validCursor } from './http.js';
-import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCard, noteDetail,
-  requirePublic, requireWork } from './normalize.js';
+import { object } from '../platform-content/normalize.js';
+import { cards, checkResponse, collectionRequest, safely, validCursor } from './http.js';
+import { biliManifest, biliPlayback, douyinCard, douyinVideo, noteCard, noteDetail,
+  requireWork } from './normalize.js';
 import { canonicalWorkUrl, WorldProviderError, type Card, type CollectionAdapter, type Row } from './types.js';
 
 function biliCard(row:Row):Card|undefined {
@@ -36,8 +38,8 @@ function douyinSession(data:Row) {
 
 const finished = (value:unknown) => value===false || value===0 || value==='0';
 
-export function createTikHubAdapter(token:string,fetchImpl:typeof fetch=fetch, record?:RecordCall):CollectionAdapter {
-  const request = createTikHubRequest(token,fetchImpl,record);
+export function createTikHubAdapter(client:ProviderClient<'tikhub'>,record?:RecordCall):CollectionAdapter {
+  const request = collectionRequest(client,record);
   return {
     id:'tikhub',
     search({platform,keyword: term, page, cursor},context) {

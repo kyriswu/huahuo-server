@@ -1,13 +1,14 @@
 # 第三方链接解析与手动切换 · 第一期技术方案
 
-**资产导入和原文访问按内容来源分别指定供应商。** 例如小红书可由 DataXAPI 导入内容，另由 TikHub 获取原文地址。健康状态仅供查看，失败不会自动切换。采集也在[三方平台配置](acceptance/data-providers.md)中独立设置，只有采集可显式选用备用详情。
+**资产导入和原文访问按内容来源分别指定供应商。** 例如小红书可由 DataXAPI 导入内容，另由 TikHub 获取原文地址。健康状态供各调用方参考，公共客户端不会据此跳过接口。资产导入与原文访问沿用各自的供应商选择。采集也在[三方平台配置](acceptance/data-providers.md)中独立设置，只有采集可显式选用备用详情。
 
 ## 1. 模块边界
 
-[Worker](../src/modules/tasks/queue.ts#L76) 通过工厂创建解析器。在 `src/integrations/link-resolution/` 内集中注册和创建适配器，复用 [LinkExtractor、LinkProvider 和 ResolvedLink](../src/lib/link-extraction/index.ts#L83)。业务层传入链接、取消信号和本次任务的转写上下文，获取包含来源、标题、有序图文或媒体节点及纯图片标记的统一结果。
+[Worker](../src/apps/worker-services.ts) 通过工厂创建解析器。在 `src/integrations/link-resolution/` 内集中注册和创建适配器，复用 [LinkExtractor、LinkProvider 和 ResolvedLink](../src/lib/link-extraction/index.ts#L83)。业务层传入链接、取消信号和本次任务的转写上下文，获取包含来源、标题、有序图文或媒体节点及纯图片标记的统一结果。
 
 ```ts
-const extractor = createLinkExtractor(config, providerStatus.record);
+const clients = createProviderClients(config, fetch, providerStatus.health);
+const extractor = createLinkExtractor(config, providerStatus.record, fetch, clients);
 const result = await extractor.resolve(url, signal);
 ```
 
@@ -18,7 +19,7 @@ const result = await extractor.resolve(url, signal);
 
 资产导入时，抖音、小红书、B 站、微信公众号和微信视频号的初始配置均为 `justone`。五个来源均可选择 DataXAPI，视频号之外的四个来源也可选 TikHub。新增供应商后，原配置保持不变。原文访问有[独立的适配器和选项](acceptance/external-links.md#供应商独立配置)。
 
-1. 新供应商在接口目录声明唯一 ID、显示名称、支持的来源和所用接口，实现 `resolve`。在工厂注册适配器、配置 Worker 凭据并补齐契约测试。官方健康检查可在状态模块单独接入。已有供应商、业务流程和后台菜单无需改动。
+1. 新供应商在接口目录声明唯一 ID、显示名称、支持的来源和所用接口，实现 `resolve`。在工厂注册适配器、配置 Worker 凭据并补齐契约测试。在公共客户端补充供应商协议即可接入被动检查，公开状态报告按需接入。详见[单接口技术健康](acceptance/data-providers.md#单接口技术健康)。
 2. Worker 在每次任务执行开始时读取当前配置快照。已开始的解析继续使用原供应商。保存后新开始的执行，包括排队任务、后续重试和恢复执行，使用新配置，无需重启。正在转写的任务不会因保存而重新发起。
 3. 沿用[现有 60 秒详情解析预算与任务重试策略](../src/modules/content-assets/link-import.ts#L107)。超时、限流、余额不足、凭据失效或服务故障时返回对应的现有错误。若管理员未改配置，重试仍用同一家。已选供应商被停用、移除或缺少配置时，明确报告不可用，不能静默改用 JustOneAPI。
 4. 只有完成适配、启用且具备所需凭据的来源才显示对应选项。生产环境不展示测试替身。
@@ -41,7 +42,7 @@ const result = await extractor.resolve(url, signal);
 
 Worker 从 `TIKHUB_API_TOKEN` 读取 Bearer 凭据，仅发送至 `https://api.tikhub.io`。以下路径均以 `/api/v1/` 开头。[适配器](../src/integrations/tikhub.ts)与 JustOneAPI 共享本地首跳、来源 ID 校验和内容转换。首跳不传供应商凭据。请求超时、响应过大或业务码异常不会触发跨供应商调用。
 
-下表按业务用途对应。JustOneAPI 一栏省略 `/api/` 前缀。小红书视频已用真实分享短链验证，其他场景主要依据文档、[项目转换逻辑](../src/integrations/link-resolution/normalize.ts)和模拟响应。
+下表按业务用途对应。JustOneAPI 一栏省略 `/api/` 前缀。小红书视频已用真实分享短链验证，其他场景主要依据文档、[项目转换逻辑](../src/integrations/platform-content/normalize.ts)和模拟响应。
 
 | TikHub 官方接口 | 对应 JustOneAPI 接口 | 选择依据与满足程度 |
 |---|---|---|
@@ -101,9 +102,8 @@ Worker 从 `TIKHUB_API_TOKEN` 读取 Bearer 凭据，仅发送至 `https://api.t
 
 - JustOneAPI 官方状态显示「健康、可用、少量可用、基本不可用、暂无数据」。检查未启用、采集失败或数据过期时明确标注。通过无需业务凭据的 `GET /status/api-health/detail?api=接口路径` 获取官方等级。参见[官方抖音详情文档](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2)。
 - TikHub 每轮只调用一次[官方深度检查](https://docs.tikhub.io/494130454e0) `GET /api/v1/health/deep`。它覆盖平台及 MySQL、Redis 等依赖，[基础存活检查](https://docs.tikhub.io/237673542e0)仅判断服务器是否响应，因此不重复调用。后台单独展示平台状态，`ok` 对应「健康」，`degraded` 对应「服务降级」，超时、非成功响应和格式异常显示「检查失败」。只缓存等级及时间，不保存底层资源信息。
-- 平台健康不能证明各上游业务可用。TikHub 的 6 个导入接口各自展示最近调用结果和时间，未调用显示「暂无调用」。两家供应商的最近调用反映 HTTP 和业务响应结果，保留 24 小时。接口调用成功仍可能因后续访问或数据校验而拒绝导入。
-- 复用 [Scheduler 与维护队列](../src/modules/tasks/publisher.ts)，由 Scheduler 去重投递检查任务，Worker 不携带业务凭据查询公开报告。每 60 秒检查一次，超时 5 秒，距上次检查超过 180 秒标为过期。页面时间为本地采集时间。Redis 仅缓存展示所需的脱敏快照。业务解析无需读取健康状态，检查失败或缓存过期不影响已保存的选择。
-- 页面打开时及前台每 60 秒读取后台快照，支持手动刷新。刷新不会额外调用供应商。禁止定时调用付费业务接口探测，页面与日志不展示 Token、完整用户链接、签名地址或原始响应。
+- DataXAPI 从 `GET /v1/catalog/status` 读取各能力的实时状态。TikHub 的单接口状态依赖真实请求。三家的技术状态与业务结果分开展示。拿不到媒体地址不判接口故障。
+- [维护队列](../src/modules/tasks/publisher.ts)每分钟刷新官方状态。调用方可自行查询共享状态。公共客户端执行指定请求后自动上报技术结果，不依赖健康缓存决定是否发送。详见[判断和恢复条件](acceptance/data-providers.md#单接口技术健康)。
 
 ### 3.3 配置保存与权限
 

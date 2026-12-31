@@ -1,8 +1,8 @@
 import type { AppConfig } from '../../config/config.js';
-import { createJustOneRequest, createTikHubRequest } from '../../integrations/collection/http.js';
-import { decimalId, noteId, noteToken, requirePublic } from '../../integrations/collection/normalize.js';
+import { createProviderClients, ProviderRequestError } from '../../integrations/data-providers/request.js';
+import { decimalId, noteId, noteToken, publicData, requirePublic } from '../../integrations/platform-content/public.js';
 import { justOneSearch, tikHubCollection, justOnePaths, tikHubPaths, type RecordAccess } from '../../integrations/data-providers/catalog.js';
-import { list, object, string } from '../../integrations/link-resolution/normalize.js';
+import { list, object, string } from '../../integrations/platform-content/normalize.js';
 import { canLookup, signedNoteAddress } from './candidate.js';
 import { accessPolicies } from '../data-providers/access.js';
 import { isAllowedLink } from './probe.js';
@@ -53,28 +53,30 @@ function douyinLink(data: Row, id: string) {
 
 // Import credentials alone do not authorize a share lookup. Keep both steps
 // on the same access provider and charge at most one request per step.
-export function createLinkProvider(config: Settings, fetchImpl: typeof fetch = fetch, record?:RecordAccess): Lookup {
-  const justOne=config.justOneApiToken && createJustOneRequest(config.justOneApiToken,fetchImpl);
-  const tikHub=config.tikHubApiToken && createTikHubRequest(config.tikHubApiToken,fetchImpl);
+export function createLinkProvider(config: Settings, fetchImpl: typeof fetch = fetch, record?:RecordAccess, clients=createProviderClients(config,fetchImpl)): Lookup {
   return async (target,signal) => {
     signal.throwIfAborted();
     const {platform,itemId}=target;
     if (!canLookup(target) || !itemId) return;
     const selected=config.externalLinkProviders?.[platform];
     if (!selected || !accessPolicies[platform].providers.includes(selected)) return;
-    const request=selected==='justone' ? justOne : selected==='tikhub' ? tikHub : undefined;
-    if (!request) return;
+    if (selected!=='justone' && selected!=='tikhub') return;
+    const client=clients[selected];
+    if (!client.configured) return;
     const call=async<T>(path:string,params:Record<string,string|number>,parse:(data:unknown)=>T|undefined)=>{
       signal.throwIfAborted();
       const started=performance.now();
       let result:T | undefined;
+      let dispatched=true;
       try {
-        result=parse(await request(path,params,{signal}));
-      } catch {
+        const {response,body}=await client.request(path,params,{signal,timeoutMs:30_000});
+        if (response.ok) result=parse(publicData(selected,body));
+      } catch (error) {
+        if (error instanceof ProviderRequestError) dispatched=false;
         // Never expose supplier payloads, titles or tokens in a job failure.
         signal.throwIfAborted();
       } finally {
-        record?.(platform,selected,path,result?'success':'failed',performance.now()-started);
+        if (dispatched) record?.(platform,selected,path,result?'success':'failed',performance.now()-started);
       }
       return result;
     };

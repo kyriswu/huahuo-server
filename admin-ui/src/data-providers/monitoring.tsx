@@ -5,12 +5,12 @@ import type { Observation, Snapshot } from './index';
 import { Pill } from '../ui';
 
 export const labels: Record<string,string> = {
-  HEALTHY:'健康', DEGRADED:'可用', UNHEALTHY_PARTIAL:'少量可用', UNHEALTHY_ZERO:'基本不可用', UNKNOWN:'暂无数据',
+  NORMAL:'正常', ABNORMAL:'异常', PAUSED:'暂停', HEALTHY:'健康', DEGRADED:'可用', UNHEALTHY_PARTIAL:'少量可用', UNHEALTHY_ZERO:'基本不可用', UNKNOWN:'暂无数据',
   ERROR:'检查失败', STALE:'已过期', success:'成功', failed:'调用失败', restricted:'内容受限或无效',
 };
 function status(value:string|null, empty:string, platform=false) {
   if (!value) return <span className="text-console-muted">{empty}</span>;
-  const tone = ['HEALTHY','success'].includes(value) ? 'success' : ['failed','UNHEALTHY_ZERO','ERROR'].includes(value)
+  const tone = ['HEALTHY','success','NORMAL'].includes(value) ? 'success' : ['failed','UNHEALTHY_ZERO','ERROR','ABNORMAL','PAUSED'].includes(value)
     ? 'danger' : ['UNHEALTHY_PARTIAL','DEGRADED','STALE'].includes(value) ? 'warning' : 'neutral';
   return <Pill tone={tone}>{platform && value==='DEGRADED' ? '服务降级' : labels[value] ?? '暂无数据'}</Pill>;
 }
@@ -36,7 +36,7 @@ export function Vendors({data}:{data:Snapshot}) {
         options={options('全部供应商',data.providers)}/>
       <Input aria-label="搜索接口" className="max-w-xs" value={query} onChange={event=>setQuery(event.target.value)}
         placeholder="搜索来源、用途或接口路径" allowClear/>
-      <p className="text-xs text-console-muted">凭据由 Worker 环境提供。官方状态每分钟刷新。</p>
+      <p className="text-xs text-console-muted">凭据由 Worker 环境提供。技术状态按接口共享，官方状态每分钟刷新。</p>
     </div>
     {!matching.length && <p className="p-4 text-center text-console-muted">没有匹配的接口</p>}
     {Object.entries(data.providers).map(([id,name])=>{
@@ -67,7 +67,9 @@ export function Vendors({data}:{data:Snapshot}) {
               <div className="mt-1 font-mono text-xs break-all text-console-muted">{key}</div>
             </div>
             <div className="text-xs text-console-muted">{group.map(op=><p key={op.module}>{modules[op.module]} · {capabilities[op.capability]}</p>)}</div>
-            {id==='justone' && <div className="text-xs">官方 {status(item.level,'暂无报告')}{time(item.checked)}</div>}
+            <div className="text-xs">技术状态 {item.health==='UNKNOWN'?'未知':status(item.health,'未知')}
+              {item.level && <div className="mt-1">官方 {status(item.level,'暂无报告')}{time(item.checked)}</div>}
+            </div>
           </div>;
         })}
       </section>;

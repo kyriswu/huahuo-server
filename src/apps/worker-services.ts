@@ -13,6 +13,8 @@ import type { AppConfig } from '../config/config.js';
 import { configuredProviders } from '../integrations/data-providers/credentials.js';
 import { createLinkExtractor } from '../integrations/link-resolution/index.js';
 import { milvusOperationGate } from '../integrations/search-index/milvus.js';
+import { createProviderClients } from '../integrations/data-providers/request.js';
+import { createHealthNotifier } from '../integrations/data-providers/notifications.js';
 import { ProviderStatus } from '../integrations/data-providers/status.js';
 import { callCleaner, collectionRecorder } from '../modules/data-providers/call-ledger.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
@@ -78,7 +80,10 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const assets = new ContentAssetService(pool,'',config);
   const fileExtraction = new AssetFileExtractionJobs(pool,config,storage,assets,uploads);
   const providerStatus = new ProviderStatus(config.queuePrefix,cache);
-  const links = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record),
+  const notifyHealth = maintenance ? createHealthNotifier(config,cache,
+    code=>logger?.warn({code},'Provider health notification unavailable')) : undefined;
+  const clients=createProviderClients(config,fetch,providerStatus.health);
+  const links = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record,fetch,clients),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const modelStorage = new StorageService(pool,config,storage,uploads);
   const agent = new AiTemplateAgentClient(config.agentBaseUrl,fetch,new AssetTemplateImages(modelStorage,true));
@@ -101,10 +106,10 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     ? {storage,bucket:config.storageAliyunOss.bucket,lockPool:worldLockPool} : undefined;
   const cleanAudio = maintenance && worldTarget ? worldAudioCleaner(pool,worldTarget) : undefined;
   const cleanCalls = callCleaner(pool);
-  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget,record:providerStatus.recordCollection,
+  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget,record:providerStatus.recordCollection,clients,
     startCall:collectionRecorder(pool,code=>logger?.warn({code},'Collection call receipt unavailable'))}) : undefined;
   const settings=new RuntimeSettings(pool,config);
-  const lookup=createLinkProvider(config,fetch,providerStatus.recordAccess);
+  const lookup=createLinkProvider(config,fetch,providerStatus.recordAccess,clients);
   const collectionSecret=collectionCacheSecret(config);
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
     ['extraction:'+linkLookupJob]: {run:job=>settings.run(()=>handleLookup(job,config.queuePrefix,cache,lookup,collectionSecret))},
@@ -112,7 +117,10 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     ...Object.fromEntries(worldQueues.map(queue=>[queue+':world.process',{
       run:async (job:Job)=>{ if (world) await withApplicationMetrics(metrics,()=>world(job.data,queue)); },
     }])),
-    'maintenance:links.health': { run: () => providerStatus.checkOfficial() },
+    'maintenance:links.health': { run: async () => {
+      await providerStatus.checkOfficial();
+      await notifyHealth?.(providerStatus.health);
+    } },
     'maintenance:chat.cleanup': { run: () => cleanDeletedChats(pool,config.agentBaseUrl) },
     [audioPreparationQueue + ':' + audioPreparationJob]: { delayOnDrain: true, async run(job) {
       if (!audioStorage) throw new UnrecoverableError('AUDIO_STORAGE_NOT_CONFIGURED');

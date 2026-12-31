@@ -1,6 +1,7 @@
+import { ProviderClient } from '../../src/integrations/data-providers/request.js';
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { createJustOneRequest, createTikHubRequest } from '../../src/integrations/collection/http.js';
+import { collectionRequest } from '../../src/integrations/collection/http.js';
 import type { CallResult, StartCall } from '../../src/integrations/collection/types.js';
 import { justOneSearch, tikHubCollection } from '../../src/integrations/data-providers/catalog.js';
 import { callCleaner, chargeRule, collectionEndpoints, collectionRecorder } from '../../src/modules/data-providers/call-ledger.js';
@@ -43,7 +44,7 @@ describe('collection API cost records',()=>{
   });
   it('records only the approved request metadata, even for a paid unusable response',async()=>{
     const {startCall,finish}=receipt();
-    const request=createTikHubRequest('secret',async()=>new Response('invalid secret'));
+    const request=collectionRequest(new ProviderClient('tikhub','secret',async()=>new Response('invalid secret')));
     await expect(request(path,params,{signal,startCall,origin:{page:3,reason:'retry'}},'POST')).rejects.toThrow();
     expect(startCall.mock.calls).toEqual([[{provider:'tikhub',path,method:'POST',page:3,reason:'retry'}]]);
     expect(finish).toHaveBeenCalledTimes(1);
@@ -55,7 +56,7 @@ describe('collection API cost records',()=>{
   it('never dispatches when the budget guard or durable reservation fails',async()=>{
     const fetchImpl=vi.fn<typeof fetch>();
     const {startCall}=receipt();
-    const request=createTikHubRequest('fixture',fetchImpl);
+    const request=collectionRequest(new ProviderClient('tikhub','fixture',fetchImpl));
     await expect(request(path,params,{signal,startCall,beforeRequest:async()=>{throw new Error('budget');}},'POST'))
       .rejects.toThrow('budget');
     expect(startCall).not.toHaveBeenCalled();
@@ -72,7 +73,7 @@ describe('collection API cost records',()=>{
     const warn=vi.fn();
     const startCall=collectionRecorder({query} as unknown as pg.Pool,warn);
     const fetchImpl=vi.fn(async()=>Response.json({code:200,data:[]}));
-    const request=createTikHubRequest('fixture',fetchImpl);
+    const request=collectionRequest(new ProviderClient('tikhub','fixture',fetchImpl));
     await expect(request(path,params,{signal,startCall},'POST')).resolves.toEqual([]);
     expect(warn.mock.calls).toEqual([['PROVIDER_CALL_FINISH_FAILED']]);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -80,9 +81,9 @@ describe('collection API cost records',()=>{
   });
   it('distinguishes missing responses and explicit rejections from cancellations before dispatch',async()=>{
     const {startCall,finish}=receipt();
-    const request=createTikHubRequest('fixture',vi.fn<typeof fetch>()
+    const request=collectionRequest(new ProviderClient('tikhub','fixture',vi.fn<typeof fetch>()
       .mockRejectedValueOnce(new Error('timeout'))
-      .mockResolvedValueOnce(new Response(null,{status:429})));
+      .mockResolvedValueOnce(new Response(null,{status:429}))));
     await expect(request(path,params,{signal,startCall},'POST')).rejects.toThrow();
     await expect(request(path,params,{signal,startCall},'POST')).rejects.toThrow();
     expect(finish.mock.calls.map(([result])=>chargeRule('tikhub',result))).toEqual(['unknown','free']);
@@ -94,13 +95,14 @@ describe('collection API cost records',()=>{
   });
   it('uses the JustOneAPI envelope code and excludes the query token',async()=>{
     const {startCall,finish}=receipt();
-    const request=createJustOneRequest('secret',vi.fn<typeof fetch>()
+    const request=collectionRequest(new ProviderClient('justone','secret',vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({code:0,data:[]}))
       .mockResolvedValueOnce(Response.json({code:302}))
-      .mockResolvedValueOnce(Response.json({})));
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({code:0},{status:503}))));
     await request(justOneSearch.bilibili,params,{signal,startCall});
-    for(let i=0;i<2;i++)await expect(request(justOneSearch.bilibili,params,{signal,startCall})).rejects.toThrow();
-    expect(finish.mock.calls.map(([result])=>chargeRule('justone',result))).toEqual(['billable','free','unknown']);
+    for(let i=0;i<3;i++)await expect(request(justOneSearch.bilibili,params,{signal,startCall})).rejects.toThrow();
+    expect(finish.mock.calls.map(([result])=>chargeRule('justone',result))).toEqual(['billable','free','unknown','unknown']);
     expect(JSON.stringify(startCall.mock.calls)).not.toMatch(/secret|sensitive/);
   });
   it('drains one batch per maintenance tick and retries failures until done for the Beijing day',async()=>{

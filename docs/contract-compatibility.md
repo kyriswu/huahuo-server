@@ -1,3 +1,7 @@
+## 供应商接口健康检查（2026-12-31）
+
+仅管理端 `GET /admin/api/v1/link-providers` 的 `operations[]` 和 `endpoints[]` 增加 `health`。现有官方报告字段和业务结果分别保留。通知原因仅在服务内部使用，Worker 沿用 Auth 的 `{text}` 和 `Idempotency-Key`。客户端公开契约不变。[查询方式](acceptance/data-providers.md#查询和接入)
+
 ## 采集调用记录（2026-12-31）
 
 仅管理端新增 `GET /admin/api/v1/link-providers/calls` 和 `GET/PUT /admin/api/v1/link-providers/calls/rates`。管理会话查询，超级管理员写入需 CSRF 与版本校验。价目含价格依据和仅比价标识，比价项不可修改。客户端公开 API 契约未变。[记录及保留期](acceptance/data-providers.md#采集调用记录)

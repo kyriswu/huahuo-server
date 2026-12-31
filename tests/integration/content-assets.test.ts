@@ -1,3 +1,4 @@
+import { ProviderClient } from '../../src/integrations/data-providers/request.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/recording-outline.js';
 import { AgentOutlineProvider } from '../../src/modules/funasr/outline-provider.js';
@@ -383,7 +384,7 @@ it.each(['images','many','retry','caption','badImage','badHost'] as const)('summ
  const noteId='1234567890abcdef12345678', url='https://www.xiaohongshu.com/explore/'+noteId;
  const metadata=vi.fn<typeof fetch>(async()=>Response.json({code:0,data:[{note_list:[{id:noteId,title:'小红书笔记',type:'normal',desc,
   images_list:images.map(url=>({url}))}]}]}));
- const linkJobs=new LinkExtractionJobs(assetService,new LinkExtractor(new JustOneApiAdapter('fixture',metadata)));
+ const linkJobs=new LinkExtractionJobs(assetService,new LinkExtractor(new JustOneApiAdapter(new ProviderClient('justone','fixture',metadata))));
  const provider=new AgentOutlineProvider(new AiTemplateAgentClient(workerConfig.agentBaseUrl,fetch,new AssetTemplateImages(storage,true,download)));
  const outline=new RecordingOutlineJobs(worker,provider,assetService);
  const runner=createTestTaskEngine(worker, 15000, { outline, links: linkJobs });

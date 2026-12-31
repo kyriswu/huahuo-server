@@ -8,7 +8,7 @@ import type { AppConfig } from '../config/config.js';
 export interface DependencyHealth { postgres: boolean; schema: boolean; redisCache: boolean; redisQueue: boolean; }
 export interface Dependencies {
   pool?: pg.Pool;
-  cache?: Pick<Redis, 'get' | 'set'> & Partial<Pick<Redis, 'del' | 'getdel' | 'eval' | 'multi' | 'hgetall'>>;
+  cache?: Pick<Redis, 'get' | 'set'> & Partial<Pick<Redis, 'del' | 'getdel' | 'mget' | 'eval' | 'multi' | 'hgetall'>>;
   bearerCache?: Redis;
   check(): Promise<DependencyHealth>;
   close(): Promise<void>;

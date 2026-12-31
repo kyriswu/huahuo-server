@@ -19,7 +19,7 @@ const providers=Type.Object({search:vendor,detail:vendor,fallback:optional,media
 const revision=Type.Integer({minimum:1});
 const endpoint={
   provider:Type.String(),source:Type.String(),path:Type.String(),label:Type.String(),
-  level:Nullable(Type.String()),checked:Nullable(Type.Number()),outcome:Nullable(Type.String()),called:Nullable(Type.Number()),
+  health:Type.String(),level:Nullable(Type.String()),checked:Nullable(Type.Number()),outcome:Nullable(Type.String()),called:Nullable(Type.Number()),
 };
 const report=Type.Object({
   revision,workerReady:Type.Boolean(),providers:Type.Record(Type.String(),Type.String()),

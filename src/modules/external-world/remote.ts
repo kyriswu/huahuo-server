@@ -1,3 +1,4 @@
+import type { ProviderClients } from '../../integrations/data-providers/request.js';
 import type { RecordCall } from '../../integrations/data-providers/catalog.js';
 import type { CollectionContext, StartCall } from '../../integrations/collection/types.js';
 import { stageNote } from '../external-links/collected.js';
@@ -17,6 +18,7 @@ export interface RemoteDependencies {
   startCall?:StartCall;
   registry?: CollectionRegistry;
   record?: RecordCall;
+  clients?: ProviderClients;
   cache?: Dependencies['cache'];
   target?: WorldStorage;
   fetchImpl?: typeof fetch;
@@ -62,7 +64,7 @@ interface RemoteProvider extends Omit<WorldProvider,'detail'> {
 
 export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependencies):RemoteProvider {
   const {target,cache,fetchImpl,audio=extractWorldAudio} = deps;
-  const registry = deps.registry ?? createCollectionRegistry(config,fetchImpl,deps.record);
+  const registry = deps.registry ?? createCollectionRegistry(config,fetchImpl,deps.record,deps.clients);
   const playback = playbackCache(config,registry.cacheSecret,cache);
   const stage = (id:string,token:string) => stageNote(cache,config.queuePrefix,registry.cacheSecret,id,token);
   async function lookup(item:WorldItem,signal:AbortSignal,lease?:Lease) {

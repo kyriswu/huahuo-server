@@ -1,3 +1,4 @@
+import { ProviderClient } from '../../src/integrations/data-providers/request.js';
 import { describe, expect, it, vi } from 'vitest';
 import { identifyPlatform, linkFailureMessage, LinkExtractor, renderLink, type LinkProvider } from '../../src/lib/link-extraction/index.js';
 import { JustOneApiAdapter } from '../../src/integrations/justone-api.js';
@@ -6,7 +7,7 @@ const signal = () => AbortSignal.timeout(5000);
 const articleUrl = 'https://mp.weixin.qq.com/s/id?source=share';
 function adapter(...results: unknown[]) {
   const fetchImpl = vi.fn(async () => Response.json({code:0,data:results.shift()}));
-  return {fetchImpl,extractor:new LinkExtractor(new JustOneApiAdapter('fixture',fetchImpl))};
+  return {fetchImpl,extractor:new LinkExtractor(new JustOneApiAdapter(new ProviderClient('justone','fixture',fetchImpl)))};
 }
 
 describe('link extraction', () => {
@@ -38,7 +39,7 @@ describe('link extraction', () => {
     const fetchImpl=vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null,{status:302,headers:{location:target}}))
       .mockResolvedValueOnce(Response.json({code:1}));
-    const extractor=new LinkExtractor(new JustOneApiAdapter('fixture',fetchImpl));
+    const extractor=new LinkExtractor(new JustOneApiAdapter(new ProviderClient('justone','fixture',fetchImpl)));
     await expect(extractor.extract(original,signal())).rejects.toMatchObject({code:'LINK_PROVIDER_UNAVAILABLE'});
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     const [first,init]=fetchImpl.mock.calls[0]!;
@@ -57,7 +58,7 @@ describe('link extraction', () => {
       .mockResolvedValueOnce(new Response(null,{status,headers:status===302?{location:'/intermediate'}:{}}))
       .mockResolvedValueOnce(Response.json({code:0,data:{redirect_url:'https://www.xiaohongshu.com/explore/'+id}}))
       .mockResolvedValueOnce(Response.json({code:0,data:[{note_list:[{id,title:'图文',desc:'正文',type:'normal',images_list:[{url:'https://img.example/a'}]}]}]}));
-    const extractor=new LinkExtractor(new JustOneApiAdapter('fixture',fetchImpl));
+    const extractor=new LinkExtractor(new JustOneApiAdapter(new ProviderClient('justone','fixture',fetchImpl)));
     expect(await extractor.extract(original,signal())).toMatchObject({title:'图文',markdown:'正文\n\n![](<https://img.example/a>)'});
     expect(fetchImpl).toHaveBeenCalledTimes(3);
     const transfer=new URL(String(fetchImpl.mock.calls[1]![0]));
@@ -81,7 +82,7 @@ describe('link extraction', () => {
   it.each(['https://www.douyin.com/video/123','https://www.bilibili.com.example.org/video/BV123'])(
     'stops on an unexpected redirect target %s', async location=>{
       const fetchImpl=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null,{status:301,headers:{location}}));
-      const extractor=new LinkExtractor(new JustOneApiAdapter('fixture',fetchImpl));
+      const extractor=new LinkExtractor(new JustOneApiAdapter(new ProviderClient('justone','fixture',fetchImpl)));
       await expect(extractor.extract('https://b23.tv/example',signal())).rejects.toMatchObject({code:'LINK_ACCESS_UNKNOWN'});
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     });
@@ -89,7 +90,7 @@ describe('link extraction', () => {
   it('does not start a provider lookup after task cancellation',async()=>{
     const controller=new AbortController();
     const fetchImpl=vi.fn<typeof fetch>(async()=>{controller.abort();throw controller.signal.reason;});
-    const extractor=new LinkExtractor(new JustOneApiAdapter('fixture',fetchImpl));
+    const extractor=new LinkExtractor(new JustOneApiAdapter(new ProviderClient('justone','fixture',fetchImpl)));
     await expect(extractor.extract('https://b23.tv/example',controller.signal)).rejects.toMatchObject({name:'AbortError'});
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
@@ -105,7 +106,7 @@ describe('link extraction', () => {
     const mock=vi.fn(async()=>Response.json({code:0,data:{videoData:{title:'演讲',state:0,bvid:'BV123',rights:{pay:0},videos:2,pages:[
       {page:2,cid:22,part:'第二段',weblink:'https://media.example/2.mp4'},{page:1,cid:11,part:'第一段',weblink:'https://media.example/1.mp4'},
     ]}}}));
-    const extractor=new LinkExtractor(new JustOneApiAdapter('test',mock));
+    const extractor=new LinkExtractor(new JustOneApiAdapter(new ProviderClient('justone','test',mock)));
     const resolved=await extractor.resolve('https://www.bilibili.com/video/BV123?p=2',signal());
     expect(resolved.nodes).toMatchObject([{kind:'media',id:'11'},{kind:'media',id:'22'}]);
     expect(renderLink(resolved,new Map([[0,'音频一'],[1,'音频二']])).markdown).toBe('## 第一段\n\n音频一\n\n## 第二段\n\n音频二');
