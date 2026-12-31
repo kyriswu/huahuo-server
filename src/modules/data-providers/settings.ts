@@ -8,7 +8,7 @@ import { platforms } from '../collection-config/plan.js';
 export const providerSettings:SettingDefinition[]=[
  ...platforms.map((platform): SettingDefinition=>({
   key:collectionProviderKey(platform),category:'link-providers',type:'collection-providers',default:defaultProviders(platform),
-  label:sources[platform]+' · 内容采集',description:'搜索、详情、备用详情及独立取流',effect:'下一次领取采集任务',
+  label:sources[platform]+' · 内容采集',description:'搜索、详情、备用详情、独立取流及自动切换供应商',effect:'下一次领取采集任务',
  })),
  ...sourceIds.map((source): SettingDefinition=>({
   key:providerKey(source),category:'link-providers',type:'select',default:'justone',options:candidates(source),

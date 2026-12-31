@@ -1,5 +1,5 @@
 import { collectionProviderPrefix } from '../data-providers/collection.js';
-import { coolingDown, recordFailure } from './backoff.js';
+import { coolingDown, recordFailure, searchCooldowns, searchRoute } from './backoff.js';
 import { randomUUID } from 'node:crypto';
 import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
@@ -9,6 +9,8 @@ import { platforms, type Platform } from '../collection-config/plan.js';
 import { transaction } from '../identity/store.js';
 import { lockDictionary } from '../system-tags/service.js';
 import { canonicalWorkUrl, WorldProviderError, type WorldProvider } from './provider.js';
+import { canSwitchEndpoint } from './routing.js';
+import { deferSearchVendor, searchProgress, selectSearchVendor, useSearchVendor } from './search-failover.js';
 
 interface Topic {
   source_key: string;
@@ -27,7 +29,8 @@ const count = Type.Integer({minimum:0, maximum:20_000}); // 200 pages × 100 raw
 const openScan = Type.Object({
   config_rev:Type.String(), provider_rev:Type.Optional(Type.String()), scan_id:Type.String({minLength:1}),
   claimed_minute:Type.Optional(Type.Integer({minimum:0})), // absent in older scans
-  next_page:count, pages_done:count, requests:Type.Integer({minimum:1,maximum:200}),
+  next_page:count, pages_done:count, requests:Type.Integer({minimum:0,maximum:200}),
+  search:Type.Optional(searchProgress),
   cursor:Type.Optional(Type.String()), seen_ids:Type.Array(Type.String({minLength:1,maxLength:128}),{maxItems:1000}),
   items_seen:count, valid_count:count, new_count:count, invalid_items:count, duplicate_items:count,
   excess_items:Type.Literal(0), stagnant_pages:Type.Integer({minimum:0,maximum:1}),
@@ -50,8 +53,12 @@ export function resumeWorldScan(state: Record<string,unknown>, quota: number): S
     return !(completed_at && interrupted_at) && typeof ended==='string' && Number.isFinite(Date.parse(ended)) &&
       reasons.includes(stop_reason) ? 'new' : 'invalid';
   }
-  if (!Value.Check(openScan,state) || !validCursor(state.cursor) ||
-      state.pages_done+1!==state.next_page || state.pages_done+state.attempts>state.requests ||
+  if (!Value.Check(openScan,state) || !validCursor(state.cursor)) return 'invalid';
+  const progress=state.search;
+  if ((!state.requests && !progress?.deferred.length) || !state.next_page ||
+      state.pages_done+1!==state.next_page+(progress?.pages_before??0) ||
+      (progress?.items_before??0)>state.items_seen || state.pages_done+state.attempts>state.requests ||
+      state.pages_done+(progress?.failed.length??0)>state.requests ||
       state.valid_count>=quota || state.new_count>state.valid_count || state.seen_ids.length!==state.valid_count ||
       new Set(state.seen_ids).size!==state.valid_count ||
       state.items_seen!==state.valid_count+state.invalid_items+state.duplicate_items) return 'invalid';
@@ -61,10 +68,10 @@ export function resumeWorldScan(state: Record<string,unknown>, quota: number): S
 const maxPageSize = 50;
 const revision = (t: Topic) => digest(JSON.stringify([t.platform, t.tagId, t.keyword, t.quota, t.times]));
 
-// Most restricted search pages yield about 5–10 works. Allow two extra
-// requests for overlap and failures, including attempts lost to worker crashes.
-export function worldRequestLimit(quota: number) {
-  return Math.min(200, Math.ceil(quota / 5) + 2);
+// Two extra requests for overlap and crashes. Only actual failures that
+// relinquish a vendor earn a replacement attempt, never a health deferral.
+export function worldRequestLimit(quota: number, replacements=0) {
+  return Math.min(200, Math.ceil(quota / 5) + 2 + Math.min(2,replacements));
 }
 
 function interrupt(scan: Scan, now: Date, reason: 'source_changed'|'budget'|'failed', code: string) {
@@ -185,7 +192,7 @@ function nextScan(state: Record<string,unknown>, due: Date, topic: Topic, provid
   const provider_rev = provider.searchRevision?.(topic.platform,topic.providers) ?? provider.revision;
   const changed = previous && previous.provider_rev!==provider_rev;
   if (changed && previous.pages_done>0) return interrupt(previous,topic.now,'source_changed','WORLD_SOURCE_CHANGED');
-  if (previous && previous.requests>=worldRequestLimit(topic.quota)) {
+  if (previous && previous.requests>=worldRequestLimit(topic.quota,changed?0:previous.search?.failed.length)) {
     return interrupt(previous,topic.now,'budget','WORLD_REQUEST_LIMIT');
   }
   // A first-page retry may change providers. Keep its paid attempts and
@@ -193,14 +200,15 @@ function nextScan(state: Record<string,unknown>, due: Date, topic: Topic, provid
   const claimed_minute = previous?.claimed_minute ?? epochMinute(due);
   const requests = (previous?.requests ?? 0)+1;
   if (previous && !changed) return {...previous,claimed_minute,requests};
-  return {
+  const fresh:Scan = {
     scan_id:randomUUID(), config_rev:revision(topic), provider_rev, claimed_minute, requests,
     attempts:previous?.attempts ?? 0, next_page:1, pages_done:0, items_seen:0, seen_ids:[],
     invalid_items:0, valid_count:0, new_count:0, duplicate_items:0, excess_items:0, stagnant_pages:0,
-  } satisfies Scan;
+  };
+  return fresh;
 }
 
-async function claim(pool: pg.Pool, key: string, provider: Omit<WorldProvider,'detail'>) {
+async function claim(pool: pg.Pool, key: string, provider: Omit<WorldProvider,'detail'>, last:ReadonlySet<string>) {
   return transaction(pool, async tx => {
     const row = (await tx.query<{scan_state: Record<string,unknown>; platform: Platform; next_run_at: Date}>(`
       SELECT scan_state, platform, next_run_at FROM world_sources
@@ -209,26 +217,38 @@ async function claim(pool: pg.Pool, key: string, provider: Omit<WorldProvider,'d
     if (!row) return;
     const [topic] = await topics(tx, provider.platforms, key);
     if (!topic || row.platform !== topic.platform || row.scan_state.config_rev !== revision(topic)) return;
-    const route = provider.remote && provider.searchRevision?.(topic.platform,topic.providers);
-    if (route && await coolingDown(tx,route)) return;
-    const scan = nextScan(row.scan_state,row.next_run_at,topic,provider);
-    if ('interrupted_at' in scan) {
+    const vendors=provider.searchVendors?.(topic.platform,topic.providers,last);
+    const configured = provider.remote && provider.searchRevision?.(topic.platform,topic.providers);
+    if (!vendors && configured && await coolingDown(tx,configured)) return;
+    const prior = nextScan(row.scan_state,row.next_run_at,topic,provider);
+    if ('interrupted_at' in prior) {
       await tx.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL, scan_state=$2, next_run_at=$3
-        WHERE source_key=$1`, [key, JSON.stringify(scan), nextWorldRun(topic.times,topic.now)]);
+        WHERE source_key=$1`, [key, JSON.stringify(prior), nextWorldRun(topic.times,topic.now)]);
       return;
     }
+    const cooling=vendors ? await searchCooldowns(tx,topic.platform,vendors) : new Map<string,number>();
+    const choice=vendors && selectSearchVendor(vendors,prior.search,topic.now.getTime(),cooling);
+    if (choice?.retryAt) {
+      await tx.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL, next_run_at=$2
+        WHERE source_key=$1`,[key,new Date(choice.retryAt)]);
+      return;
+    }
+    const vendor=choice?.vendor;
+    const route=vendor ? searchRoute(topic.platform,vendor) : configured;
+    const scan:Scan=vendor ? useSearchVendor(prior,vendor) : prior;
     const token = randomUUID();
     await tx.query(`UPDATE world_sources SET lease_token=$2, lease_until=clock_timestamp()+interval '60 seconds',
       scan_state=$3 WHERE source_key=$1`, [key, token, JSON.stringify(scan)]);
-    return {topic, token, scan, route};
+    return {topic, token, scan, route, prior, vendors, cooling};
   });
 }
 
 async function listPage(provider: Omit<WorldProvider,'detail'>, topic: Topic, scan: Scan, signal: AbortSignal) {
   const {platform, keyword, tagId} = topic;
   const limit = Math.min(maxPageSize, topic.quota - scan.valid_count);
-  const page = await provider.list({platform, keyword, tagId, limit, page:scan.next_page, offset:scan.items_seen,
-    cursor:scan.cursor,retry:scan.attempts>0}, signal, topic.providers);
+  const page = await provider.list({platform, keyword, tagId, limit, page:scan.next_page,
+    offset:scan.items_seen-(scan.search?.items_before??0),cursor:scan.cursor,retry:scan.attempts>0,
+    ...(provider.remote && provider.searchVendors && {scanId:scan.scan_id})}, signal, topic.providers, scan.search?.vendor);
   signal.throwIfAborted();
   if (!page || !Array.isArray(page.items) || typeof page.hasMore !== 'boolean') {
     throw new WorldProviderError('WORLD_PAGE_INVALID');
@@ -259,7 +279,12 @@ async function listPage(provider: Omit<WorldProvider,'detail'>, topic: Topic, sc
 export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Omit<WorldProvider,'detail'>,
   signal?: AbortSignal): Promise<number> {
   signal?.throwIfAborted();
-  const lease = await claim(pool, key, provider);
+  // Health changes only the initial preference. Never wait on Redis with a PG row locked.
+  let last:ReadonlySet<string>=new Set();
+  try { last=await provider.prepareSearch?.(key) ?? last; }
+  catch { /* Unknown health leaves the configured preference intact. */ }
+  signal?.throwIfAborted();
+  const lease = await claim(pool, key, provider, last);
   if (!lease) return 0;
   const {topic, token, scan, route} = lease;
   const timeout = AbortSignal.timeout(45_000);
@@ -270,12 +295,27 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Om
   } catch (error) {
     const code = deadline.aborted ? 'WORLD_PAGE_ABORTED' :
       error instanceof WorldProviderError && /^WORLD_[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : 'WORLD_PAGE_FAILED';
-    const failed: Scan = {...scan, attempts:scan.attempts+1, last_error_code:code};
-    const stop = failed.attempts >= 3 || (error instanceof WorldProviderError && error.blocked) ||
-      scan.requests >= worldRequestLimit(topic.quota);
-    const next = stop ? interrupt(failed,topic.now,'failed',code) : failed;
     const retryAfter = error instanceof WorldProviderError ? error.retryAfterMs ?? 0 : 0;
-    const delay = Math.max(Math.ceil(retryAfter/1000), 30 * 2 ** scan.attempts);
+    const {vendors,prior,cooling}=lease;
+    if (vendors && scan.search && error instanceof WorldProviderError && error.code==='WORLD_ENDPOINT_DEFERRED') {
+      const now=topic.now.getTime();
+      const next=deferSearchVendor(prior,scan.search.vendor,now,retryAfter || 60_000);
+      const choice=selectSearchVendor(vendors,next.search,now,cooling);
+      await pool.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL, scan_state=$3, next_run_at=$4
+        WHERE source_key=$1 AND lease_token=$2 AND lease_until>clock_timestamp() AND enabled AND scan_state=$5`,
+      [key,token,JSON.stringify(next),new Date(choice.retryAt??now),JSON.stringify(scan)]);
+      return 0;
+    }
+    const failed: Scan = {...scan, attempts:scan.attempts+1, last_error_code:code};
+    const active=scan.search;
+    const switchable=active && vendors && !signal?.aborted && (timeout.aborted || canSwitchEndpoint(error));
+    const replace=switchable && vendors.some(id=>id!==active.vendor && !active.failed.includes(id));
+    if (replace) failed.search={...active,failed:[...active.failed,active.vendor]};
+    const stop = failed.attempts >= 3 || (error instanceof WorldProviderError && error.blocked) ||
+      (switchable && !replace && active.failed.length>0) ||
+      scan.requests >= worldRequestLimit(topic.quota,failed.search?.failed.length);
+    const next = stop ? interrupt(failed,topic.now,'failed',code) : failed;
+    const delay = replace && !stop ? 0 : Math.max(Math.ceil(retryAfter/1000), 30 * 2 ** scan.attempts);
     await transaction(pool,async tx=>{
       const updated = await tx.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL, scan_state=$3,
         next_run_at=GREATEST($4::timestamptz,clock_timestamp()+make_interval(secs=>$5))
@@ -285,6 +325,7 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Om
         await recordFailure(tx,route,retryAfter || undefined);
       }
     });
+    if (replace && !stop) return 0;
     throw new WorldProviderError(code);
   }
 
@@ -327,7 +368,7 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Om
     const valid = scan.valid_count + ids.length;
     const stagnant = ids.length ? 0 : scan.stagnant_pages+1;
     const reason = valid >= topic.quota ? 'quota' : !page.hasMore ? 'exhausted' :
-      stagnant >= 2 ? 'no_progress' : scan.requests >= worldRequestLimit(topic.quota) ? 'budget' : undefined;
+      stagnant >= 2 ? 'no_progress' : scan.requests >= worldRequestLimit(topic.quota,scan.search?.failed.length) ? 'budget' : undefined;
     const next = {
       scan_id:scan.scan_id, config_rev:scan.config_rev, provider_rev:scan.provider_rev,
       claimed_minute:scan.claimed_minute, next_page:scan.next_page+1,
@@ -336,7 +377,7 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Om
       duplicate_items:scan.duplicate_items+page.duplicates, excess_items:scan.excess_items+excess,
       valid_count:valid, new_count:scan.new_count+newIds.length,
       ...(reason ? {completed_at:live.now.toISOString(), stop_reason:reason} :
-        {seen_ids:[...scan.seen_ids,...ids], cursor:page.cursor}),
+        {seen_ids:[...scan.seen_ids,...ids], cursor:page.cursor, search:scan.search}),
     };
     signal?.throwIfAborted();
     const committed = await tx.query(`UPDATE world_sources SET lease_token=NULL, lease_until=NULL,

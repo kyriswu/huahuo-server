@@ -220,7 +220,8 @@ export class Lease {
         WHEN pending_plan ? 'stage' THEN 'reconcile' ELSE next_action END,
       due_at=clock_timestamp()+$5*interval '1 second',lease_token=NULL,lease_until=NULL
       WHERE article_id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`,
-      [this.id,this.item.lease_token,code,blocked,delay,waiting || code==='WORLD_SOURCE_PAUSED' || code==='WORLD_PROVIDER_NOT_CONFIGURED' ? 0:1]);
+      [this.id,this.item.lease_token,code,blocked,delay,waiting || code==='WORLD_SOURCE_PAUSED' ||
+        code==='WORLD_PROVIDER_NOT_CONFIGURED' || code==='WORLD_ENDPOINT_DEFERRED' ? 0:1]);
   }
 }
 

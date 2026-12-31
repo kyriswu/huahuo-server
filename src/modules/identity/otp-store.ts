@@ -13,24 +13,37 @@ local time = redis.call('TIME')
 local now = time[1] * 1000 + math.floor(time[2] / 1000)
 local receipt, active, cooldown = KEYS[1], KEYS[2], KEYS[3]
 local remaining = math.max(0, math.ceil(redis.call('PTTL', cooldown) / 1000))
-local latest = tonumber(redis.call('HGET', active, 'expires') or '0')
-local id, mode, state, expires = unpack(redis.call('HMGET', receipt, 'id', 'mode', 'state', 'expires'))
+local activeId, activeExpires, activeSequence = unpack(redis.call('HMGET', active, 'id', 'expires', 'sequence'))
+local id, mode, state, expires, sequence = unpack(redis.call('HMGET', receipt, 'id', 'mode', 'state', 'expires', 'sequence'))
+local function superseded()
+  if not activeId or activeId == id then return false end
+  if sequence and activeSequence and activeSequence ~= '0' then
+    return tonumber(sequence) <= tonumber(activeSequence)
+  end
+  -- Pre-upgrade tickets have no sequence. Keep the confirmed ticket on a tie.
+  return tonumber(expires) <= tonumber(activeExpires)
+end
 `;
 
 const reserve = `${admitLua}
 ${readRequest}
 if id then
-  if tonumber(expires) <= now or (state ~= 'failed' and tonumber(expires) < latest) then
+  if tonumber(expires) <= now or (state ~= 'failed' and superseded()) then
     return 'IDEMPOTENCY_KEY_EXPIRED'
   end
   if state ~= 'sent' or mode ~= ARGV[2] then return 'SMS_DELIVERY_NOT_CONFIRMED' end
-  if redis.call('HGET', active, 'id') ~= id then return 'IDEMPOTENCY_KEY_EXPIRED' end
+  if activeId ~= id then return 'IDEMPOTENCY_KEY_EXPIRED' end
   return {id, remaining}
 end
 if remaining > 0 then return remaining end
 local retry = admit({KEYS[4], KEYS[5], KEYS[6]}, {${maxFailures}, 0, 20, 3600, 10, 86400})
 if retry > 0 then return retry end
-redis.call('HSET', receipt, 'id', ARGV[1], 'mode', ARGV[2], 'state', 'pending', 'expires', now + ${validitySeconds * 1000})
+-- Serialize accepted reservations per phone, even within one millisecond.
+-- Keep the counter until all overlapping codes have expired.
+local nextSequence = redis.call('INCR', KEYS[7])
+redis.call('EXPIRE', KEYS[7], ${validitySeconds})
+redis.call('HSET', receipt, 'id', ARGV[1], 'mode', ARGV[2], 'state', 'pending',
+  'expires', now + ${validitySeconds * 1000}, 'sequence', nextSequence)
 redis.call('EXPIRE', receipt, ARGV[3])
 redis.call('SET', cooldown, ARGV[1], 'EX', 60)
 return 0`;
@@ -43,8 +56,8 @@ if ARGV[2] == 'failed' then
   redis.call('HSET', receipt, 'state', 'failed')
   return 0
 end
-if tonumber(expires) <= now or tonumber(expires) < latest then return 'SMS_CODE_EXPIRED' end
-redis.call('HSET', active, 'id', id, 'mode', mode, 'hash', ARGV[3], 'expires', expires)
+if tonumber(expires) <= now or superseded() then return 'SMS_CODE_EXPIRED' end
+redis.call('HSET', active, 'id', id, 'mode', mode, 'hash', ARGV[3], 'expires', expires, 'sequence', sequence or '0')
 redis.call('PEXPIREAT', active, expires)
 redis.call('HSET', receipt, 'state', 'sent')
 return remaining`;
@@ -85,7 +98,8 @@ export class OtpStore {
   async reserve(request: OtpRequest, ipHash: string) {
     const limits = this.prefix + 'limits:';
     const result = await evalAuth(this.cache, reserve, [...this.keys(request),
-      limits+'otp:'+request.phoneHash, limits+'sms-ip:'+ipHash, limits+'sms-day:'+request.phoneHash],
+      limits+'otp:'+request.phoneHash, limits+'sms-ip:'+ipHash, limits+'sms-day:'+request.phoneHash,
+      this.base(request.phoneHash)+':sequence'],
       request.id, request.mode, request.keyHash ? receiptSeconds : validitySeconds);
     if (result === 0) return null;
     if (Array.isArray(result) && typeof result[0] === 'string' && seconds(result[1])) {

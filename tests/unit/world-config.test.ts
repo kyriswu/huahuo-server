@@ -39,6 +39,9 @@ describe('external world remote opt-in',()=>{
     expect(schedule.worldRemote).toBe(true);
     expect(schedule.justOneApiToken).toBeUndefined();
     expect(schedule.tikHubApiToken).toBeUndefined();
+    expect(schedule.dataXApiKey).toBeUndefined();
+    expect(loadConfig('worker',{...remote,JUSTONE_API_TOKEN:'',TIKHUB_API_TOKEN:'',DATAXAPI_KEY:'fixture-dx'}))
+      .toMatchObject({worldRemote:true,dataXApiKey:'fixture-dx'});
     expect(loadConfig('worker',{...worker,WORLD_REMOTE_ENABLED:'true',WORKER_QUEUES:'indexing'}).worldRemote).toBe(true);
     for (const key of ['JUSTONE_API_TOKEN','TIKHUB_API_TOKEN']) {
       expect(loadConfig('worker',{...remote,[key]:''}).worldRemote).toBe(true);

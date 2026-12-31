@@ -5,7 +5,7 @@ import { candidates, providerKey, providerNames, sourceIds, sources } from '../.
 import type { ProviderStatus } from '../../integrations/data-providers/status.js';
 import type { AdminRouteGuard } from '../admin/routes.js';
 import { platforms, type Platform } from '../collection-config/plan.js';
-import { collectionProviderKey, providerLabels, validProviders, type CollectionProviders } from './collection.js';
+import { collectionProviderKey, providerLabels, providersConfigured, validProviders, type CollectionProviders } from './collection.js';
 import { accessPolicies, externalLinkProviderKey } from './access.js';
 import { Envelope, Text, Strict, Nullable } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
@@ -15,11 +15,14 @@ const errors={400:ErrorSchema,401:ErrorSchema,403:ErrorSchema,409:ErrorSchema,50
 const ids=Type.Array(Type.String());
 const vendor=Type.String({enum:Object.keys(providerLabels)});
 const optional=Type.Unsafe<string|null>({type:['string','null'],enum:[...Object.keys(providerLabels),null]});
-const providers=Type.Object({search:vendor,detail:vendor,fallback:optional,media:optional},Strict);
+const selection={search:vendor,detail:vendor,fallback:optional,media:optional};
+const providers=Type.Object({...selection,autoSwitch:Type.Optional(Type.Boolean())},Strict);
+// An enum without a type prevents Ajv from coercing e.g. "true" or 1 into a paid opt-in.
+const providerInput=Type.Object({...selection,autoSwitch:Type.Optional(Type.Unsafe<boolean>({enum:[true,false]}))},Strict);
 const revision=Type.Integer({minimum:1});
 const endpoint={
   provider:Type.String(),source:Type.String(),path:Type.String(),label:Type.String(),
-  level:Nullable(Type.String()),checked:Nullable(Type.Number()),outcome:Nullable(Type.String()),called:Nullable(Type.Number()),
+  health:Type.String(),level:Nullable(Type.String()),checked:Nullable(Type.Number()),outcome:Nullable(Type.String()),called:Nullable(Type.Number()),
 };
 const report=Type.Object({
   revision,workerReady:Type.Boolean(),providers:Type.Record(Type.String(),Type.String()),
@@ -60,16 +63,18 @@ export function registerProviderRoutes(app:FastifyInstance, settings:RuntimeSett
  app.put<{Params:{source:Platform};Body:{providers:CollectionProviders;revision:number}}>(
   '/admin/api/v1/link-providers/collection/:source',{preHandler:[auth,csrf],schema:{
    params:Type.Object({source:Type.Union(platforms.map(id=>Type.Literal(id)))},Strict),
-   body:Type.Object({revision,providers},Strict),response:{200:Envelope(Type.Object({revision})),...errors},
+   body:Type.Object({revision,providers:providerInput},Strict),response:{200:Envelope(Type.Object({revision})),...errors},
   }},async req=>{
    if(scope(req).role!=='superadmin')throw new DomainError(403,'ADMIN_FORBIDDEN');
    const {source}=req.params;
    const {providers:target,revision}=req.body;
    if(!validProviders(source,target))throw new DomainError(400,'COLLECTION_PROVIDER_INVALID');
    const available=await status.configured('collection');
-   if(!available || Object.values(target).some(id=>id!==null && !available.includes(id)))
+   if(!available || !providersConfigured(target,available))
     throw new DomainError(503,'LINK_PROVIDER_NOT_CONFIGURED');
-   const saved=await settings.save('link-providers',{[collectionProviderKey(source)]:target},revision,scope(req),req.id);
+   // Keep the disabled shape identical to the original defaults so resetting removes the override.
+   const {autoSwitch,...selection}=target;
+   const saved=await settings.save('link-providers',{[collectionProviderKey(source)]:autoSwitch?target:selection},revision,scope(req),req.id);
    return success({revision:saved.revision},req.id);
  });
  for (const {path,key,allowed} of [

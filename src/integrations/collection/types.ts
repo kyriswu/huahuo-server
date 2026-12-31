@@ -1,6 +1,7 @@
-import { redirectWorkId } from '../link-resolution/work-id.js';
+import { redirectWorkId } from '../platform-content/work-id.js';
 import { platforms, type Platform } from '../../modules/collection-config/plan.js';
 import type { CollectionVendor } from '../../modules/data-providers/collection.js';
+import type { TechnicalOutcome } from '../data-providers/health.js';
 
 export interface WorldItem {
   platform: Platform;
@@ -24,6 +25,7 @@ export interface WorldMaterial {
 export type Row = Record<string, unknown>;
 export type Card = Omit<WorldItem, 'platform'>;
 export interface SearchInput {
+  scanId?:string;
   retry?:boolean;
   platform:Platform; tagId:string; keyword:string; page:number; offset:number; limit:number; cursor?:string;
 }
@@ -47,6 +49,7 @@ export interface CallOrigin {
   reason?:'regular'|'retry'|'refresh'|'fallback';
 }
 export interface CallResult {
+  dataXBilling?:'billable'|'free'|'unknown';
   httpStatus?:number;
   vendorCode?:number;
   elapsedMs:number;
@@ -55,6 +58,12 @@ export interface CallResult {
 export type StartCall = (request:CallOrigin & {provider:CollectionVendor;path:string;method:'GET'|'POST'}) =>
   Promise<(result:CallResult)=>Promise<void>>;
 export interface CollectionContext {
+  // The target has already passed identity, type and access checks on this lease.
+  verifiedNote?:{videoId?:string};
+  idempotencyScope?:string;
+  acquireEndpoint?:(id:string)=>Promise<{waitMs:number}|{
+    finish:(outcome:TechnicalOutcome,retryAfterMs?:number)=>Promise<void>;
+  }>;
   signal:AbortSignal;
   beforeRequest?:()=>Promise<void>;
   startCall?:StartCall;

@@ -1,5 +1,3 @@
-import { validateAuthMessageUrl } from '../integrations/auth-messages.js';
-
 type SmsEnv = Readonly<Record<string, string | undefined>>;
 
 export interface AliyunSmsConnection {
@@ -53,16 +51,4 @@ export function loadAliyunOtpConfig(env: SmsEnv): AliyunOtpConfig {
   if (!/^SMS_\d+$/.test(templateCode)) throw new Error('INVALID_CONFIG:SMS_ALIYUN_TEMPLATE_CODE');
   if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(codeParam)) throw new Error('INVALID_CONFIG:SMS_ALIYUN_CODE_PARAM');
   return { ...connection, signName, templateCode, codeParam };
-}
-
-export function loadAuthOtpConfig(env: SmsEnv, environment: string): AuthOtpConfig | undefined {
-  if (environment !== 'development' && environment !== 'test') return;
-  const url = env.HUAHUO_MESSAGE_URL?.trim();
-  if (!url) return;
-  try {
-    const messageUrl = validateAuthMessageUrl(url);
-    return { messageUrl, environment };
-  } catch {
-    throw new Error('INVALID_CONFIG:HUAHUO_MESSAGE_URL');
-  }
 }

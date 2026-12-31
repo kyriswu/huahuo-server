@@ -1,10 +1,12 @@
+import { linkRequest } from './link-resolution/request.js';
+import type { ProviderClient } from './data-providers/request.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { identifyPlatform, isPlatformShortHost, LinkError, LinkTranscriptPending, plainText, mediaUrl,
   type LinkProvider, type LinkResolutionRun, type LinkTranscriptState, type Platform, type ResolvedLink } from '../lib/link-extraction/index.js';
 import { readJsonResponse, ServiceHttpClient } from './http-client.js';
 import { dataXPaths, sources, type RecordCall } from './data-providers/catalog.js';
-import { access, gallery, list, mapBilibili, object, string } from './link-resolution/normalize.js';
-import { localWorkId } from './link-resolution/work-id.js';
+import { access, gallery, list, mapBilibili, object, string } from './platform-content/normalize.js';
+import { localWorkId } from './platform-content/work-id.js';
 
 type Result = Omit<ResolvedLink,'platform'>;
 type Item = Record<string,unknown>;
@@ -67,44 +69,30 @@ function validateTranscript(item:Item):Result {
 }
 
 export class DataXApiAdapter implements LinkProvider {
-  private readonly http: ServiceHttpClient;
-  constructor(private readonly key?:string, private readonly fetchImpl:typeof fetch=fetch, private readonly record?:RecordCall) {
-    this.http = new ServiceHttpClient({ publicEndpoint: true, fetchImpl,dependency:'dataxapi'});
+  private readonly call;
+  constructor(private readonly client:ProviderClient<'dataxapi'>,record?:RecordCall) {
+    this.call=linkRequest(client,record);
   }
 
-  private async request<T>(path:string, params:{url:string}|{id:string}|{job:string}, signal:AbortSignal,
+  private request<T>(path:string, params:{url:string}|{id:string}|{job:string}, signal:AbortSignal,
     taskId:string, poll:number, maxPrice:number, parse:(item:Item)=>T) {
-    signal.throwIfAborted();
-    const url = new URL(path,'https://api.dataxapi.com');
-    url.search = new URLSearchParams({...params,view:'full'}).toString();
-    const idempotency = createHash('sha256').update(JSON.stringify([taskId,path,params,poll])).digest('hex');
-    const started=performance.now();
-    try {
-      const result = await this.http.request(url,{signal,headers:{
-        authorization:'Bearer '+this.key,'Idempotency-Key':idempotency,'X-Max-Price':maxPrice.toFixed(4),
-      }},{timeoutMs:55_000},async response=>{
-        const body = object(await readJsonResponse(response,maxBytes));
-        if (response.status===404 && body.code==='not_found') {
-          throw new LinkError(body.reason==='private_or_deleted'?'LINK_PRIVATE':'LINK_DELETED');
-        }
-        if (response.status===400 && ['invalid_params','request_not_served','max_price_exceeded'].includes(string(body.code))) {
-          throw invalid();
-        }
-        if (!response.ok || body.code!=='ok') throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
-        const meta = object(body.meta);
-        if (meta.result_status!=='complete') throw invalid();
-        const item = object(object(body.data).item);
-        checkAccess(item);
-        return parse(item);
-      });
-      this.record?.(path,'success',performance.now()-started);
-      return result;
-    } catch(error) {
-      signal.throwIfAborted();
-      this.record?.(path,error instanceof LinkError && error.code!=='LINK_PROVIDER_UNAVAILABLE' ? 'restricted' : 'failed',performance.now()-started);
-      if (error instanceof LinkError) throw error;
-      throw new LinkError(error instanceof Error && error.name==='TimeoutError'?'LINK_EXTRACTION_TIMEOUT':'LINK_PROVIDER_UNAVAILABLE');
-    }
+    const idempotency=createHash('sha256').update(JSON.stringify([taskId,path,params,poll])).digest('hex');
+    return this.call(path,{...params,view:'full'},{signal,timeoutMs:55_000,
+      headers:{'Idempotency-Key':idempotency,'X-Max-Price':maxPrice.toFixed(4)},
+    },({response,body})=>{
+      if (response.status===404 && body.code==='not_found') {
+        throw new LinkError(body.reason==='private_or_deleted'?'LINK_PRIVATE':'LINK_DELETED');
+      }
+      if (response.status===400 && ['invalid_params','request_not_served','max_price_exceeded'].includes(string(body.code))) {
+        throw invalid();
+      }
+      if (!response.ok || body.code!=='ok') throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+      const meta = object(body.meta);
+      if (meta.result_status!=='complete') throw invalid();
+      const item = object(object(body.data).item);
+      checkAccess(item);
+      return parse(item);
+    });
   }
 
   // DataXAPI reports only the first CID and omits Bilibili's pay flags. Check the
@@ -113,7 +101,7 @@ export class DataXApiAdapter implements LinkProvider {
     const url = new URL('https://api.bilibili.com/x/web-interface/view');
     url.searchParams.set('bvid',id);
     try {
-      return await new ServiceHttpClient({ publicEndpoint: true, fetchImpl:this.fetchImpl}).request(url,
+      return await new ServiceHttpClient({ publicEndpoint: true, fetchImpl:this.client.fetchImpl}).request(url,
         {signal,headers:{referer:'https://www.bilibili.com/','user-agent':'Mozilla/5.0'}},{timeoutMs:8000},async response=>{
           if (!response.ok) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
           const body = object(await readJsonResponse(response,maxBytes));
@@ -154,7 +142,7 @@ export class DataXApiAdapter implements LinkProvider {
     if (platform==='huahuo'||platform==='xiaoyuzhou') throw new LinkError('LINK_SOURCE_UNAVAILABLE');
     signal.throwIfAborted();
     if (identifyPlatform(original)!==platform) throw new LinkError('LINK_UNSUPPORTED');
-    if (!this.key?.trim()) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+    if (!this.client.configured) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
     const taskId = run?.taskId ?? randomUUID();
     if (run?.transcript && platform!==run.transcript.platform) throw invalid();
     if (platform==='wechat') return this.request(dataXPaths.wechat,{url:original},signal,taskId,0,0.02,article);
@@ -166,7 +154,7 @@ export class DataXApiAdapter implements LinkProvider {
     if (platform==='bilibili' && (partIndex || url.searchParams.getAll('p').some(p=>p!=='1'))) {
       throw new LinkError('LINK_PART_MEDIA_UNAVAILABLE');
     }
-    const id = await localWorkId(platform,original,signal,this.fetchImpl);
+    const id = await localWorkId(platform,original,signal,this.client.fetchImpl);
     if (platform==='bilibili') {
       if (!id) throw invalid();
       const {title,part} = await this.checkSinglePart(id,signal);

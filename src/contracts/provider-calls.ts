@@ -7,16 +7,17 @@ const nullableText=Type.Union([text,Type.Null()]);
 const number=Type.Integer();
 const optionalNumber=Type.Union([number,Type.Null()]);
 const optionalEnum=(values:string[])=>Type.Optional(Type.String({enum:values}));
+const providerPath=Type.String({maxLength:180,pattern:'^/(api|v1)/[a-z0-9_/-]+$'});
 export const ProviderCallQuery=Type.Object({
   from:day,to:day,
   module:optionalEnum(['collection']),
   platform:optionalEnum(['douyin','bilibili','xiaohongshu']),
-  provider:optionalEnum(['tikhub','justone']),
+  provider:optionalEnum(['tikhub','justone','dataxapi']),
   capability:optionalEnum(['search','detail','media']),
   outcome:optionalEnum(['pending','success','failed','restricted','cancelled']),
   charge:optionalEnum(['estimated','free','unknown','unpriced']),
   reason:optionalEnum(['regular','retry','refresh','fallback']),
-  path:Type.Optional(Type.String({maxLength:180,pattern:'^/api/[a-z0-9_/-]+$'})),
+  path:Type.Optional(providerPath),
   topic:Type.Optional(Type.String({maxLength:80})),
   before:Type.Optional(Type.String({pattern:'^[1-9][0-9]{0,18}$'})),
   limit:Type.Optional(Type.Integer({minimum:1,maximum:500})),
@@ -29,7 +30,7 @@ export const ProviderCallRates=Type.Array(Type.Object({...endpoint,unitPrice:nul
   priceBasis:nullableText,comparisonOnly:Type.Boolean()}));
 export type ProviderCallRates=Static<typeof ProviderCallRates>;
 export const RateChange=Type.Object({
-  path:Type.String({maxLength:180,pattern:'^/api/[a-z0-9_/-]+$'}),
+  path:providerPath,
   unitPrice:Type.String({pattern:'^(0|[1-9][0-9]{0,5})([.][0-9]{1,6})?$'}),
   revision:Type.Integer({minimum:0,maximum:2147483646}),
 },Strict);

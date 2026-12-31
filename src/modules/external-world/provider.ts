@@ -17,7 +17,9 @@ export interface WorldProvider {
   readonly platforms: readonly Platform[];
   readonly revision?: string;
   searchRevision?(platform:Platform, providers:unknown):string;
-  list(input: SearchInput, signal: AbortSignal, providers?:unknown): Promise<WorldPage>;
+  prepareSearch?(key:string):Promise<ReadonlySet<string>>;
+  searchVendors?(platform:Platform, providers:unknown, last:ReadonlySet<string>):string[]|undefined;
+  list(input: SearchInput, signal: AbortSignal, providers?:unknown, vendor?:string): Promise<WorldPage>;
   detail(item: WorldItem, signal: AbortSignal, lease?: Lease): Promise<WorldMaterial>;
   /** Remote providers guard each billable operation, including cache hits and retries. */
   readonly remote?: boolean;

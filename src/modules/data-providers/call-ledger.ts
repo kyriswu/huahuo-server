@@ -1,13 +1,14 @@
 import type pg from 'pg';
 import { WorldProviderError, type CallResult, type StartCall } from '../../integrations/collection/types.js';
 import { operations } from '../../integrations/data-providers/catalog.js';
-import { collectionPrice } from './call-pricing.js';
+import { collectionCurrencies, collectionPrice } from './call-pricing.js';
 import type { CollectionVendor } from './collection.js';
 
 export const collectionEndpoints=operations.filter(op=>op.module==='collection');
-export function chargeRule(provider:CollectionVendor,{httpStatus,vendorCode,outcome}:CallResult) {
+export function chargeRule(provider:CollectionVendor,{httpStatus,vendorCode,outcome,dataXBilling}:CallResult) {
   if (outcome==='cancelled') return 'free'; // cancelled before dispatch
   if (httpStatus===undefined) return 'unknown';
+  if (provider==='dataxapi') return dataXBilling??'unknown';
   if (provider==='tikhub') return httpStatus===200?'billable':'free';
   if (vendorCode===undefined) return 'unknown';
   return vendorCode===0?'billable':'free';
@@ -19,6 +20,7 @@ export function collectionRecorder(pool:pg.Pool, warn:(code:string)=>void):Start
     if (!op) throw new WorldProviderError('WORLD_CALL_ENDPOINT_UNKNOWN');
     const tag=topicId && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu.test(topicId) ? topicId : null;
     const quote=collectionPrice(path);
+    const currency=collectionCurrencies[provider];
     // Reserve a durable receipt before issuing a paid request. On abrupt exit
     // its charge stays unknown. Never replay the HTTP request to repair the log.
     const {rows}=await pool.query<{id:string}>(`
@@ -29,7 +31,7 @@ export function collectionRecorder(pool:pg.Pool, warn:(code:string)=>void):Start
         CASE WHEN rate.unit_price IS NULL THEN $14::text ELSE 'manual' END
       FROM (SELECT (SELECT unit_price FROM provider_call_rates WHERE path=$6) AS unit_price) rate
       RETURNING id`,[provider,op.source,op.capability,op.label,method,path,tag,articleId,page,reason??'regular',
-      provider==='tikhub'?'USD':'CNY',quote.unitPrice,provider==='tikhub'?7:1,quote.priceBasis]).catch(()=>{
+      currency,quote.unitPrice,currency==='USD'?7:1,quote.priceBasis]).catch(()=>{
       warn('PROVIDER_CALL_START_FAILED');
       throw new WorldProviderError('WORLD_CALL_LOG_UNAVAILABLE');
     });

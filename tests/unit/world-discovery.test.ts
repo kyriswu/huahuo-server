@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { nextWorldRun, resumeWorldScan, worldRequestLimit } from '../../src/modules/external-world/discovery.js';
+import { deferSearchVendor, selectSearchVendor, useSearchVendor } from '../../src/modules/external-world/search-failover.js';
+import { searchRoute } from '../../src/modules/external-world/backoff.js';
 import {
   authorizedWorldProvider, canonicalWorkUrl, loadWorldProvider, type WorldItem,
 } from '../../src/modules/external-world/provider.js';
@@ -25,6 +27,50 @@ describe('external world source controls', () => {
     expect(worldRequestLimit(1)).toBe(3);
     expect(worldRequestLimit(20)).toBe(6);
     expect(worldRequestLimit(1000)).toBe(200);
+    expect(worldRequestLimit(5,2)).toBe(5);
+    expect(worldRequestLimit(1000,2)).toBe(200);
+  });
+
+  it('keeps the actual supplier sticky and excludes failed suppliers across page boundaries',()=>{
+    const vendors=['tikhub','justone','dataxapi'];
+    const cooling=new Map([['tikhub',5_000]]);
+    const progress={vendor:'justone',pages_before:0,items_before:0,failed:[],deferred:[]};
+    expect(searchRoute('bilibili','justone')).toBe('world-v2:bilibili:justone');
+    expect(selectSearchVendor(vendors,undefined,1_000,cooling)).toEqual({vendor:'justone'});
+    expect(selectSearchVendor(vendors,progress,9_000,new Map())).toEqual({vendor:'justone'});
+    expect(selectSearchVendor(vendors,{...progress,failed:['justone','tikhub']},9_000,new Map()))
+      .toEqual({vendor:'dataxapi'});
+    expect(selectSearchVendor([],progress,9_000,cooling)).toEqual({retryAt:69_000});
+  });
+
+  it('refunds deferrals, tries unvisited candidates first and waits for the earliest eligible one',()=>{
+    const vendors=['justone','tikhub','dataxapi'];
+    const cooling=new Map([['dataxapi',40_000]]);
+    const empty={scan_id:randomUUID(),config_rev:'r',next_page:1,pages_done:0,requests:1,attempts:0,
+      items_seen:0,seen_ids:[],valid_count:0,new_count:0,invalid_items:0,duplicate_items:0,excess_items:0,stagnant_pages:0};
+    const paused=deferSearchVendor(empty,'justone',1_000,5_000);
+    expect(paused).toMatchObject({requests:0,attempts:0});
+    expect(resumeWorldScan(paused,5)).toEqual(paused);
+    expect(selectSearchVendor(vendors,paused.search,7_000,cooling)).toEqual({vendor:'tikhub'});
+    const both=deferSearchVendor({...paused,requests:1},'tikhub',2_000,50_000);
+    expect(selectSearchVendor(vendors,both.search,2_000,cooling)).toEqual({retryAt:6_000});
+    expect(selectSearchVendor(vendors,both.search,6_000,cooling)).toEqual({vendor:'justone'});
+    expect(resumeWorldScan({...paused,search:{...paused.search,deferred:[]}},5)).toBe('invalid');
+  });
+
+  it('changes just the supplier position and preserves the prior cursor on deferred substitutes',()=>{
+    const open={scan_id:randomUUID(),config_rev:'r',next_page:2,pages_done:1,requests:2,attempts:0,
+      items_seen:4,seen_ids:['one'],valid_count:1,new_count:1,invalid_items:1,duplicate_items:2,
+      cursor:'first-only',excess_items:0,stagnant_pages:0,
+      search:{vendor:'justone',pages_before:0,items_before:0,failed:[],deferred:[]}};
+    const switched=useSearchVendor(open,'dataxapi');
+    expect(switched).toMatchObject({next_page:1,cursor:undefined,seen_ids:['one'],valid_count:1,
+      search:{vendor:'dataxapi',pages_before:1,items_before:4}});
+    expect(resumeWorldScan(switched,5)).toEqual(switched);
+    const deferred=deferSearchVendor(open,'dataxapi',1_000,5_000);
+    expect(deferred).toMatchObject({next_page:2,cursor:'first-only',requests:1,search:{vendor:'justone'}});
+    expect(resumeWorldScan({...switched,next_page:2},5)).toBe('invalid');
+    expect(resumeWorldScan({...switched,search:{...switched.search,items_before:5}},5)).toBe('invalid');
   });
 
   it('uses the next configured Beijing minute and runs a scheduled minute once', () => {

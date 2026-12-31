@@ -1,3 +1,4 @@
+import { validateAuthMessageUrl } from '../integrations/auth-messages.js';
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
 import { defaultTaskConcurrency, queues, type QueueName, DEFAULT_ASSET_GRAPH_CONCURRENCY,
   MAX_ASSET_GRAPH_CONCURRENCY, DEFAULT_SCHEDULER_INTERVAL_MS, MIN_SCHEDULER_INTERVAL_MS, MAX_SCHEDULER_INTERVAL_MS } from '../modules/tasks/task-policy.js';
@@ -9,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { isIP, isIPv4 } from 'node:net';
 import { isAbsolute } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { loadAliyunOtpConfig, loadAuthOtpConfig, type AliyunOtpConfig, type AuthOtpConfig } from './sms.js';
+import { loadAliyunOtpConfig, type AliyunOtpConfig, type AuthOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
 import { ackCpuCompute } from '../integrations/funasr-compute/config.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
@@ -52,6 +53,7 @@ export interface AppConfig {
   gatewayStudio: { enabled: boolean; origin: string; publicPath: string };
   smsAliyun?: AliyunOtpConfig;
   smsAuth?: AuthOtpConfig;
+  authMessageUrl?: string;
   feishuLogin?: FeishuLoginConfig;
   appEnv: string; agreementVersion: string; privacyVersion: string; adminOrigin: string;
   adminLanOrigin?: string;
@@ -179,7 +181,6 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     studioOrigin = parsed.origin;
   } catch { fail('HUAHUO_STUDIO_ORIGIN'); }
   const gatewayStudio = { enabled: studioEnabled === 'true', origin: studioOrigin, publicPath: studioPath };
-  const smsAuth = role === 'api-server' ? loadAuthOtpConfig(env, appEnv) : undefined;
   const smsAliyun = role === 'api-server' && appEnv === 'production' ? loadAliyunOtpConfig(env) : undefined;
   const billingMode = (env.BILLING_MODE ?? (appEnv === 'development' ? 'development' : 'disabled')) as AppConfig['billingMode'];
   if (!['disabled', 'development', 'live'].includes(billingMode)) fail('BILLING_MODE');
@@ -287,6 +288,16 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if(!/^[a-zA-Z0-9_-]{1,64}$/.test(queuePrefix))fail('REDIS_KEY_PREFIX');
   const workerQueues=(env.WORKER_QUEUES??queues.join(',')).split(',') as QueueName[];
   if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!queues.includes(q)))fail('WORKER_QUEUES');
+  const authOtp = role === 'api-server' && (appEnv === 'development' || appEnv === 'test');
+  const healthNotifications = role === 'worker' && workerQueues.includes('maintenance');
+  const messageUrl = authOtp || healthNotifications ? env.HUAHUO_MESSAGE_URL?.trim() : undefined;
+  let authMessageUrl: string | undefined;
+  if (messageUrl) {
+    try { authMessageUrl = validateAuthMessageUrl(messageUrl); }
+    catch { fail('HUAHUO_MESSAGE_URL'); }
+  }
+  const smsAuth: AuthOtpConfig | undefined = authOtp && authMessageUrl
+    ? { messageUrl: authMessageUrl, environment: appEnv } : undefined;
   if(env.ENABLE_DEMO_TASKS==='true'&&appEnv==='production')fail('ENABLE_DEMO_TASKS');
   if(env.TEST_TASK_DELAY_MS&&appEnv!=='test')fail('TEST_TASK_DELAY_MS');
   const processingNodes = loadProcessingNodesConfig(env);
@@ -294,7 +305,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const documentAck = processingNodes.documentAck;
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
   if (worldRemote && role==='worker' && workerQueues.includes('maintenance')) {
-    if (!env.JUSTONE_API_TOKEN?.trim() && !env.TIKHUB_API_TOKEN?.trim()) fail('WORLD_PROVIDER_NOT_CONFIGURED');
+    if (![env.JUSTONE_API_TOKEN,env.TIKHUB_API_TOKEN,env.DATAXAPI_KEY].some(token=>token?.trim())) fail('WORLD_PROVIDER_NOT_CONFIGURED');
     if (funAsr?.role!=='worker') fail('WORLD_FUNASR_ENDPOINT');
     if (!storageAliyunOss) fail('WORLD_AUDIO_STORAGE_UNAVAILABLE');
   }
@@ -353,6 +364,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
       ...(jwtPublicKey ? { publicKeyPem: jwtPublicKey } : {}),
     },
     gatewayStudio,
+    ...(healthNotifications && authMessageUrl && { authMessageUrl }),
     smsAliyun, smsAuth, appEnv,
     agreementVersion: env.USER_AGREEMENT_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     privacyVersion: env.PRIVACY_POLICY_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),

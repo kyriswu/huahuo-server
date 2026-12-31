@@ -112,15 +112,69 @@ describe('world discovery with real scheduler and worker roles and an authorized
     }
   });
 
-  it('routes the next page and work using persisted policy without carrying a cursor or duplicating an AV',async()=>{
-    const config = loadTestConfig('worker',{...process.env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
+  function remoteConfig() {
+    return loadTestConfig('worker',{...process.env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
       REDIS_KEY_PREFIX:'routing-'+tagId,WORLD_ENABLED:'true',WORLD_REMOTE_ENABLED:'true',
       STORAGE_DRIVER:'aliyun-oss',STORAGE_ALIYUN_OSS_ENDPOINT:'https://oss-cn-beijing.aliyuncs.com',
       STORAGE_ALIYUN_OSS_BUCKET:'fixture',ALIYUN_RAM_ACCESS_KEY_ID:'fixture',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture',
-      JUSTONE_API_TOKEN:'fixture-jo',TIKHUB_API_TOKEN:'fixture-tik',FUNASR_API_TOKEN:'fixture-asr',
+      JUSTONE_API_TOKEN:'fixture-jo',TIKHUB_API_TOKEN:'fixture-tik',DATAXAPI_KEY:'fixture-dx',FUNASR_API_TOKEN:'fixture-asr',
       FUNASR_COMPUTE_PROVIDER:'fixed',FUNASR_COMPUTE_CALLBACK_ORIGIN:'https://server.internal',
       FUNASR_COMPUTE_FIXED_BASE_URL:'http://funasr.internal:8000',
       MANTICORE_TOKEN:'f'.repeat(64),MANTICORE_URL:'http://manticore.invalid:9308'});
+  }
+
+  it('records all three attempts and reuses a manual DataXAPI page key across leases',async()=>{
+    const old=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values;
+    const select=(search:string,autoSwitch:boolean)=>root.query(
+      `UPDATE runtime_configuration SET "values"=jsonb_set("values",'{collectionProvider.bilibili}',$1) WHERE singleton`,
+      [JSON.stringify({search,detail:'justone',fallback:null,media:'tikhub',autoSwitch})]);
+    const routes=['justone','tikhub','dataxapi'].map(id=>'world-v2:bilibili:'+id);
+    const keys:(string|null)[]=[];
+    const remote=createRemoteWorldProvider(remoteConfig(),{
+      startCall:collectionRecorder(worker,code=>{throw new Error(code);}),
+      fetchImpl:async(url,init)=>{
+        const {hostname}=new URL(String(url));
+        if (hostname==='api.tikhub.io') return new Response(null,{status:503});
+        if (hostname==='api.justoneapi.com') return Response.json({code:301});
+        keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        if (keys.length===2) throw new Error('lost reply');
+        return Response.json({code:'ok',data:{items:[{id:prefix+'1',type:'video',ext:{aid:'5123456789012'}}]},
+          page:{has_more:false},meta:{result_status:'complete',billing:{currency:'USD',amount:'0.002'},replayed:keys.length===3}});
+      },
+    });
+    try {
+      await select('tikhub',true);
+      await sync();
+      await due();
+      for (const n of [0,0,1]) expect(await discoverWorldPage(worker,key,remote)).toBe(n);
+      expect((await source()).scan_state).toMatchObject({requests:3,valid_count:1,stop_reason:'exhausted'});
+      await select('dataxapi',false);
+      await due();
+      await expect(discoverWorldPage(worker,key,remote)).rejects.toMatchObject({code:'WORLD_PROVIDER_UNAVAILABLE'});
+      await due();
+      await discoverWorldPage(worker,key,remote);
+      expect(keys).toHaveLength(3);
+      expect(keys[1]).toBeTruthy();
+      expect(keys[1]).toBe(keys[2]);
+      expect(keys[0]).not.toBe(keys[1]);
+      expect(await articles()).toHaveLength(1);
+      const calls=await root.query(`SELECT provider,reason,billing,unit_price FROM provider_calls WHERE topic_id=$1 ORDER BY id`,[tagId]);
+      expect(calls.rows).toEqual([
+        {provider:'tikhub',reason:'regular',billing:'free',unit_price:'0.001000'},
+        {provider:'justone',reason:'fallback',billing:'free',unit_price:'0.100000'},
+        {provider:'dataxapi',reason:'fallback',billing:'billable',unit_price:'0.002000'},
+        {provider:'dataxapi',reason:'regular',billing:'unknown',unit_price:'0.002000'},
+        {provider:'dataxapi',reason:'retry',billing:'free',unit_price:'0.002000'},
+      ]);
+    } finally {
+      await root.query('DELETE FROM provider_calls WHERE topic_id=$1',[tagId]);
+      await root.query('DELETE FROM world_provider_backoff WHERE route=ANY($1::text[])',[routes]);
+      await root.query('UPDATE runtime_configuration SET "values"=$1 WHERE singleton',[old]);
+    }
+  });
+
+  it('routes the next page and work using persisted policy without carrying a cursor or duplicating an AV',async()=>{
+    const config = remoteConfig();
     const routes:string[]=[];
     const aid='115888999333444', bvid='BV1L7SFzvEvh';
     const remote = createRemoteWorldProvider(config,{startCall:collectionRecorder(worker,code=>{throw new Error(code);}),fetchImpl:async url=>{
@@ -350,6 +404,64 @@ describe('world discovery with real scheduler and worker roles and an authorized
       await root.query('DELETE FROM world_ingest_items WHERE source_key=ANY($1)',[keys]);
       await root.query('DELETE FROM world_sources WHERE source_key=ANY($1)',[keys]);
       await root.query('UPDATE collection_config SET platforms=$1,updated_at=clock_timestamp()',[old]);
+    }
+  });
+
+  it('keeps one scan while failing over twice, restarting supplier pagination without losing progress',async()=>{
+    const vendors=['tikhub','justone','dataxapi'].map(id=>id+'-'+tagId);
+    const routes=vendors.map(id=>'world-v2:bilibili:'+id);
+    const calls:Array<[string|undefined,number,number,string|undefined,string|undefined]>=[];
+    const preference:string[]=[];
+    const search:WorldProvider={...provider,remote:true,searchRevision:()=>'auto',
+      prepareSearch:async k=>new Set(calls.length && k===key ? [vendors[0]!] : []),
+      searchVendors(_platform,_policy,last) {
+        const order=[...vendors].sort((a,b)=>Number(last.has(a))-Number(last.has(b)));
+        preference.push(order[0]!);
+        return order;
+      },
+      async list(input,_signal,_providers,vendor) {
+        calls.push([vendor,input.page,input.offset,input.cursor,input.scanId]);
+        if (calls.length===1) return {items:[work(1)],hasMore:true,cursor:'tikhub-only'};
+        if (calls.length<4) throw new WorldProviderError('WORLD_PROVIDER_THROTTLED',false,60_000);
+        return {items:[work(1),work(2)],hasMore:false};
+      }};
+    try {
+      await sync(); await due();
+      for (const result of [1,0,0,1]) expect(await discoverWorldPage(worker,key,search)).toBe(result);
+      const {scan_state:state}=await source();
+      expect(preference.slice(0,2)).toEqual(vendors.slice(0,2)); // Healthy page 2 keeps its existing cursor owner.
+      expect(calls).toEqual([[vendors[0],1,0,undefined,state.scan_id],[vendors[0],2,1,'tikhub-only',state.scan_id],
+        [vendors[1],1,0,undefined,state.scan_id],[vendors[2],1,0,undefined,state.scan_id]]);
+      expect(state).toMatchObject({provider_rev:'auto',requests:4,valid_count:2,duplicate_items:1,pages_done:2,stop_reason:'quota'});
+      expect(await articles()).toHaveLength(2);
+      for (const [i,route] of routes.entries()) expect(await coolingDown(root,route)).toBe(i<2);
+    } finally {
+      await root.query('DELETE FROM world_provider_backoff WHERE route=ANY($1::text[])',[routes]);
+    }
+  });
+
+  it('skips PG cooldowns and refunds all provisional page debits when remaining endpoints defer',async()=>{
+    const vendors=['a','b','c'].map(id=>id+'-'+tagId);
+    const routes=vendors.map(id=>'world-v2:bilibili:'+id);
+    const calls:string[]=[];
+    const search:WorldProvider={...provider,remote:true,searchRevision:()=>'auto',searchVendors:()=>vendors,
+      async list(_input,_signal,_providers,vendor) {
+        calls.push(vendor!);
+        throw new WorldProviderError('WORLD_ENDPOINT_DEFERRED',false,60_000);
+      }};
+    try {
+      await sync(); await due();
+      await recordFailure(worker,routes[0]!,120_000);
+      for (let i=0;i<3;i++) expect(await discoverWorldPage(worker,key,search)).toBe(0);
+      expect(calls).toEqual(vendors.slice(1));
+      const delayed=await source();
+      expect(delayed.scan_state).toMatchObject({requests:0,attempts:0,pages_done:0});
+      expect(delayed.scan_state.stop_reason).toBeUndefined();
+      expect(delayed.next_run_at.getTime()).toBeGreaterThan(Date.now()+45_000);
+      expect((await root.query('SELECT route FROM world_provider_backoff WHERE route=ANY($1::text[])',[routes])).rows)
+        .toEqual([{route:routes[0]}]);
+    } finally {
+      await root.query('DELETE FROM world_provider_backoff WHERE route=ANY($1::text[])',[routes]);
     }
   });
 

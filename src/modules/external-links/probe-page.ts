@@ -1,4 +1,4 @@
-import { access, list, mapBilibili, object, string } from '../../integrations/link-resolution/normalize.js';
+import { access, list, mapBilibili, object, string } from '../../integrations/platform-content/normalize.js';
 import type { LinkTarget } from './types.js';
 
 // Read only the platform's bootstrap JSON. Text in comments, related works

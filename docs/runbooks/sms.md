@@ -25,7 +25,7 @@ Compose 只向 API 注入短信参数；Admin/Scheduler/Migrate 不新增短信�
 
 同事可从 `test` 拉取代码，沿用本机依赖，在私密 `.env` 配置团队提供的 Auth 项目发送地址 ，再启动 API。已有本机 Compose 依赖时，可运行 `docker compose --env-file .env up -d --no-deps --build api-server`。之后通过 App 调试包或本机 API 申请验证码，从飞书群取码。
 
-在 `APP_ENV=development` 或 `APP_ENV=test` 的 API 私密环境配置中填写 `HUAHUO_MESSAGE_URL`。Compose 从 `.env` 读取，本机直接运行从所选的 `.env.host` 读取。填写 Auth 的 `huahuo-server` 项目、`elon` 渠道发送地址。机器人签名由 Auth 处理，Server 不再持有机器人地址和签名密钥。开发和测试环境固定使用 mock 票据。发送地址缺失时，申请验证码返回 SMS_PROVIDER_FAILED。只有正式环境使用阿里云短信。
+在 `APP_ENV=development` 或 `APP_ENV=test` 的 API 私密环境配置中填写 `HUAHUO_MESSAGE_URL`。Compose 从 `.env` 读取，本机直接运行从所选的 `.env.host` 读取。填写 Auth 的 `huahuo-server` 项目、`elon` 渠道发送地址。维护 Worker 复用这个配置发送[接口健康通知](../acceptance/data-providers.md#飞书接口异常与恢复通知)。机器人签名由 Auth 处理，Server 不再持有机器人地址和签名密钥。开发和测试环境固定使用 mock 票据。发送地址缺失时，申请验证码返回 SMS_PROVIDER_FAILED。只有正式环境使用阿里云短信。
 
 `APP_ENV=test` 的 API 为所有合法手机号生成固定验证码 `888888`，继续通过 Auth 投递至飞书。无需新增配置。仅限隔离的内部测试环境，知道手机号和固定码的人可以登录对应的测试账号。登录必须持有该手机号已投递、未过期且未使用的票据。开发环境继续使用随机码。
 
@@ -54,6 +54,8 @@ X-Idempotency-Key: <本次请求的稳定唯一键>
 [验证码服务](../../src/modules/identity/otp-store.ts) 使用 Redis 保存票据、发送回执、冷却和失败次数。手机号及客户端幂等键使用 HMAC 摘要。验证码从申请时起有效 5 分钟，只有当前有效票据保存验证码的 HMAC 摘要，验证成功后立即删除该摘要。发码回执不含验证码，带幂等键的回执保留 24 小时以拒绝迟到的重复发送，其他回执保留 5 分钟。过期数据由 Redis 自动回收。
 
 重发得到渠道受理确认时，Redis 在同一条 Lua 脚本中标记发送成功并替换当前有效票据。即使两次验证码数字相同，旧 `smsRequestId` 也会在登录时返回 `401 SMS_CODE_EXPIRED`。重发失败、超时或投递未确认时，原票据仍可在原有效期内使用。更早的发送请求若在新票据生效后才得到受理确认，返回 `409 SMS_CODE_EXPIRED`。
+
+Redis 按手机号在登记新申请时分配递增序号。幂等重试和被限流的申请不分配序号。回执确认时比较申请序号，即使两次申请的到期时间相同，迟到的旧回执也无法覆盖更新的已确认票据。登录消费后保留票据标识和序号直到过期，防止旧回执重新生效。序号计数器在最后一次登记后保留 5 分钟。遇到没有序号的旧版票据，仍按到期时间比较，时间相同则保留已确认的票据。
 
 每个手机号申请验证码后冷却 60 秒。使用该手机号最新一张票据登录成功后，冷却立即解除，退出后可直接申请新码。登录失败或使用旧票据登录成功时，最近一次申请的冷却仍然有效。
 

@@ -63,7 +63,7 @@ describe('Aliyun SMS configuration', () => {
       .rejects.toThrow('SMS_MOCK_CHANNEL_NOT_CONFIGURED');
   });
 
-  it('uses a configured Auth notification channel only for non-production API roles', () => {
+  it('uses Auth for OTPs only on non-production API roles', () => {
     const webhook = `https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages`;
     for (const appEnv of ['development', 'test']) {
       const config = loadConfig('api-server', { ...env, APP_ENV: appEnv, SMS_ALIYUN_SIGN_NAME: '', HUAHUO_MESSAGE_URL: webhook });

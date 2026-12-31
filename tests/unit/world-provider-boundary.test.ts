@@ -1,3 +1,4 @@
+import { ProviderClient } from '../../src/integrations/data-providers/request.js';
 import { describe, expect, it } from 'vitest';
 import { createJustOneAdapter } from '../../src/integrations/collection/justone.js';
 import { createTikHubAdapter } from '../../src/integrations/collection/tikhub.js';
@@ -19,7 +20,7 @@ const candidate:WorldCandidate = {mediaKey:bvid,media:[part],material:{
 const context = {signal:new AbortController().signal};
 
 function tik(data:unknown) {
-  return createTikHubAdapter('fixture',async()=>Response.json({code:200,data:{code:0,data}}));
+  return createTikHubAdapter(new ProviderClient('tikhub','fixture',async()=>Response.json({code:200,data:{code:0,data}})));
 }
 
 describe('collection boundary with simulated vendor responses',()=>{
@@ -57,7 +58,7 @@ describe('collection boundary with simulated vendor responses',()=>{
 
   it('binds JustOneAPI embedded audio to the AV of the verified archive',async()=>{
     const data = {videoData:{...arc,pages:[page]},cid:111,dash_info:{dash:{audio:[{...track,aid:456}]}}};
-    const adapter = createJustOneAdapter('fixture',async()=>Response.json({code:0,data}));
+    const adapter = createJustOneAdapter(new ProviderClient('justone','fixture',async()=>Response.json({code:0,data})));
     await expect(adapter.detail!(bili,context)).rejects.toMatchObject({code:'WORLD_WORK_INVALID',blocked:true});
   });
 
@@ -74,7 +75,7 @@ describe('collection boundary with simulated vendor responses',()=>{
     const read = (fields:Record<string,unknown>)=>{
       const data = [{note_list:[{id:noteId,type:'normal',title:'图文',...fields}]}];
       const adapter = vendor==='tikhub' ? tik(data) :
-        createJustOneAdapter('fixture',async()=>Response.json({code:0,data}));
+        createJustOneAdapter(new ProviderClient('justone','fixture',async()=>Response.json({code:0,data})));
       return adapter.detail!(xhs,context);
     };
     const images_list = [{url:'https://example.com/image.jpg'}];

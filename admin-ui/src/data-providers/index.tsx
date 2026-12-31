@@ -1,5 +1,5 @@
 import type { Operation } from '../../../src/integrations/data-providers/catalog';
-import { validProviders } from '../../../src/modules/data-providers/collection';
+import { providersConfigured, sameProviders, validProviders } from '../../../src/modules/data-providers/collection';
 import { ProviderSelection, type CollectionSelection } from './collection';
 import { labels, Monitoring, Vendors } from './monitoring';
 import { Alert, Button, Modal, Radio, Skeleton, Tabs } from 'antd';
@@ -31,7 +31,7 @@ type ProviderCell = {purpose:'import';source:Source} | {purpose:'access';source?
 interface Change { purpose:Purpose; source:Source; target:string; revision:number }
 interface Endpoint {
   provider:string; source:string; path:string; label:string;
-  outcome:string|null; called:number|null; level:string|null; checked:number|null;
+  health:'NORMAL'|'ABNORMAL'|'UNKNOWN'; outcome:string|null; called:number|null; level:string|null; checked:number|null;
 }
 interface CollectionChange extends CollectionSelection { revision:number }
 export type Observation = Operation & Endpoint & {
@@ -99,10 +99,8 @@ export function DataProvidersPage({editable,csrfToken,onSessionExpired,tab,planD
   const canSave=editable && !error && data?.workerReady && change && data.revision===change.revision &&
     current?.selected===change.source.selected && current.available.includes(change.target);
   const previous=data?.collectionSources.find(item=>item.platform===collection?.platform);
-  const ready=!!(data?.collectionConfigured && collection && Object.values(collection.providers)
-    .every(id=>id===null || data.collectionConfigured?.includes(id)));
-  const unchanged=!!(collection && previous && (['search','detail','media','fallback'] as const)
-    .every(key=>previous.providers[key]===collection.providers[key]));
+  const ready=!!(data?.collectionConfigured && collection && providersConfigured(collection.providers,data.collectionConfigured));
+  const unchanged=!!(collection && previous && sameProviders(previous.providers,collection.providers));
   const canSaveCollection=!!(collection && editable && !error && ready && !unchanged &&
     collection.revision===data?.revision && validProviders(collection.platform,collection.providers));
 
@@ -223,15 +221,17 @@ export function DataProvidersPage({editable,csrfToken,onSessionExpired,tab,planD
                           const id=plan.providers[key];
                           return <div key={key} className="contents">
                             <span className="text-console-muted">{{search:'搜索',detail:'详情',fallback:'备用详情',media:'独立取流'}[key]}</span>
-                            <span>{id?data.providers[id]:'未启用'}</span>
+                            <span>{id?data.providers[id]:key==='fallback'&&plan.providers.autoSwitch?'自动选择':'未启用'}</span>
                           </div>;
                         })}
+                        <span className="text-console-muted">自动切换</span>
+                        <span>{plan.providers.autoSwitch?'已开启':'已关闭'}</span>
                       </div>
                       {editable && <Button aria-label={'配置'+source.label+'采集供应商'}
                         disabled={!data.collectionConfigured?.length||!!error||saving}
                         onClick={()=>{setNotice('');setCollection({...plan,revision:data.revision});}}>配置</Button>}
                     </div>
-                    {data.collectionConfigured && Object.values(plan.providers).some(id=>id&&!data.collectionConfigured?.includes(id)) &&
+                    {data.collectionConfigured && !providersConfigured(plan.providers,data.collectionConfigured) &&
                       <Pill tone="warning">缺少采集凭据</Pill>}
                   </> : <span className="text-console-muted">未接入采集</span>}
                 </td>
@@ -257,7 +257,7 @@ export function DataProvidersPage({editable,csrfToken,onSessionExpired,tab,planD
         {collection && <>
           <ProviderSelection current={collection} available={data.collectionConfigured??[]}
             update={providers=>setCollection({...collection,providers})}/>
-          <p className="mt-3">新领取的采集任务使用此配置。切换搜索供应商后，从第一页重新搜索。</p>
+          <p className="mt-3">新领取的采集任务使用此配置。更换搜索供应商或修改自动切换设置后，搜索从第一页开始。</p>
           {collection.revision!==data.revision ? <Alert type="warning" title="配置版本已变化，请关闭后重新选择。"/> :
             !ready && <Alert type="warning" title="采集 Worker 缺少所选供应商的凭据。"/>}
         </>}

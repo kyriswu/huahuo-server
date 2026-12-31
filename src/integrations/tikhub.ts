@@ -1,9 +1,10 @@
 import { identifyPlatform, isPlatformShortHost, LinkError, type LinkProvider, type Platform } from '../lib/link-extraction/index.js';
 import { articleNodes } from '../lib/link-extraction/wechat.js';
-import { ServiceHttpClient, readJsonResponse } from './http-client.js';
+import { linkRequest } from './link-resolution/request.js';
+import type { ProviderClient } from './data-providers/request.js';
 import { tikHubPaths as paths, type RecordCall } from './data-providers/catalog.js';
-import { access, list, mapBilibili, mapDouyin, mapNote, object, partSources, string } from './link-resolution/normalize.js';
-import { localWorkId } from './link-resolution/work-id.js';
+import { access, list, mapBilibili, mapDouyin, mapNote, object, partSources, string } from './platform-content/normalize.js';
+import { localWorkId } from './platform-content/work-id.js';
 
 // TikHub wraps platform responses. A successful (billable) lookup can still be
 // a restricted work, an upstream error or an empty result.
@@ -32,47 +33,25 @@ async function noteResult(value: unknown, expected?: string) {
 }
 
 export class TikHubAdapter implements LinkProvider {
-  private readonly http: ServiceHttpClient;
-  constructor(private readonly token?: string, private readonly fetchImpl: typeof fetch = fetch,
-    private readonly record?: RecordCall) {
-    this.http = new ServiceHttpClient({ publicEndpoint: true, fetchImpl});
+  private readonly call;
+  constructor(private readonly client:ProviderClient<'tikhub'>,record?:RecordCall) {
+    this.call=linkRequest(client,record);
   }
 
-  private async request(path: string, params: Record<string, string>, signal: AbortSignal) {
-    signal.throwIfAborted();
-    const url = new URL(path, 'https://api.tikhub.io');
-    const headers = new Headers({authorization:'Bearer ' + this.token});
-    const init: RequestInit = {headers,signal};
-    if (path === paths.wechat) {
-      headers.set('content-type','application/json');
-      init.method = 'POST';
-      init.body = JSON.stringify({...params,raw:false});
-    } else {
-      url.search = new URLSearchParams(params).toString();
-    }
-    const started=performance.now();
-    try {
-      const value = await this.http.request(url, init, {timeoutMs:path === paths.wechat ? 30_000 : 60_000}, async response => {
-        if (!response.ok) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
-        const body = object(await readJsonResponse(response,4 * 1024 * 1024));
-        if (body.code !== 200) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
-        if (body.data == null || body.filter_detail != null) throw new LinkError('LINK_ACCESS_UNKNOWN');
+  private request(path:string,params:Record<string,string>,signal:AbortSignal) {
+    const wechat=path===paths.wechat;
+    return this.call(path,wechat?{...params,raw:false}:params,
+      {signal,method:wechat?'POST':'GET',timeoutMs:wechat?30_000:60_000},({response,body})=>{
+        if (!response.ok || body.code!==200) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+        if (body.data==null || body.filter_detail!=null) throw new LinkError('LINK_ACCESS_UNKNOWN');
         return unwrap(body.data);
       });
-      this.record?.(path,'success',performance.now()-started);
-      return value;
-    } catch (error) {
-      signal.throwIfAborted();
-      this.record?.(path,error instanceof LinkError && error.code !== 'LINK_PROVIDER_UNAVAILABLE' ? 'restricted' : 'failed',performance.now()-started);
-      if (error instanceof LinkError) throw error;
-      throw new LinkError(error instanceof Error && error.name === 'TimeoutError' ? 'LINK_EXTRACTION_TIMEOUT' : 'LINK_PROVIDER_UNAVAILABLE');
-    }
   }
 
   async resolve(platform: Platform, original: string, signal: AbortSignal, partIndex?: number) {
     if (platform === 'wechat_channels' || platform === 'huahuo' || platform === 'xiaoyuzhou') throw new LinkError('LINK_SOURCE_UNAVAILABLE');
     if (identifyPlatform(original) !== platform) throw new LinkError('LINK_UNSUPPORTED');
-    if (!this.token) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
+    if (!this.client.configured) throw new LinkError('LINK_PROVIDER_UNAVAILABLE');
     if (platform === 'wechat') {
       const data = object(await this.request(paths.wechat,{url:original},signal));
       const article = object(data.content);
@@ -81,7 +60,7 @@ export class TikHubAdapter implements LinkProvider {
       if (!html.trim() || article._content_type === 'unknown') throw new LinkError('LINK_ACCESS_UNKNOWN');
       return {title:string(article.title),nodes:articleNodes(html)};
     }
-    const id = await localWorkId(platform,original,signal,this.fetchImpl);
+    const id = await localWorkId(platform,original,signal,this.client.fetchImpl);
     const source = new URL(original);
     const short = isPlatformShortHost(platform,source.hostname);
     if (!id && !short) throw new LinkError('LINK_ACCESS_UNKNOWN');

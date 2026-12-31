@@ -1,3 +1,11 @@
+## 验证码回执顺序（2026-12-31）
+
+API 复用现有 Redis 缓存，为每个手机号的摘要增加一个临时计数器。最后一次成功登记申请 5 分钟后自动过期。旧格式票据在剩余有效期内按原时间信息处理。无新容器、环境变量或数据库迁移，无需清理已有票据。未部署。
+
+## 供应商接口健康检查（2026-12-31）
+
+复用 Scheduler、维护 Worker 和已有 Redis 缓存。维护 Worker 和开发、测试 API 统一读取 `HUAHUO_MESSAGE_URL`，复用现有 Auth 项目 elon 地址。Compose 只需填写一次。Kubernetes 的 Worker 从已有 `huahuo-api-env` 选取此键，缺失时只检查健康状态。无新增角色或 SQL 迁移。仅使用本机临时依赖验收，未部署。[检查机制](acceptance/data-providers.md#单接口技术健康)
+
 ## 采集调用记录（2026-12-31）
 
 [0105](../migrations/0105_provider_calls.sql) 新增采集调用明细和标准价表。[0106](../migrations/0106_provider_call_price_basis.sql) 追加可空的单价依据，保留旧记录。复用现有维护 Worker，无新增容器或环境变量。独立 PostgreSQL 17 上完成 0104 → 0105 → 0106 及幂等复跑。测试环境按成功部署的 `cfd5a4c5` 准备 [20261231-collection-calls](../scripts/release/changes/20261231-collection-calls) 发布。Worker、API 的最近镜像摘要前缀为 `2e724f4f6f23`，Scheduler、Admin 沿用上次 `0b52c7222917`。见[最近一次回执](https://github.com/kyriswu/huahuo-server/actions/runs/52718515004)和[0104 发布回执](https://github.com/kyriswu/huahuo-server/actions/runs/52715757319)。发布时复核账本及各角色镜像，先完成两项迁移和结构验收，再滚动 Worker、Scheduler、API 和 Admin。H5 和 Web 维持原版。

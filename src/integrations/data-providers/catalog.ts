@@ -48,6 +48,15 @@ export const dataXPaths = {
   wechat: '/v1/wechat_mp/articles/get',
   wechat_channels: '/v1/wechat_channels/videos/transcript/get',
 };
+export const dataXSearch = {
+  douyin:'/v1/douyin/videos/search', xiaohongshu:'/v1/xiaohongshu/notes/search', bilibili:'/v1/bilibili/videos/search',
+};
+// Published USD prices also bound each collection request via X-Max-Price.
+export const dataXPrices:ReadonlyMap<string,string>=new Map([
+  [dataXSearch.douyin,'0.020'],[dataXPaths.douyin,'0.002'],
+  [dataXSearch.xiaohongshu,'0.020'],[dataXPaths.xiaohongshu,'0.020'],[dataXPaths.noteVideo,'0.020'],
+  [dataXSearch.bilibili,'0.002'],[dataXPaths.bilibili,'0.002'],
+]);
 export interface ProviderEndpoint { provider: ProviderId; source: Source; path: string; label: string }
 export const endpoints: ProviderEndpoint[] = [
   ...sourceIds.map((source): ProviderEndpoint => ({
@@ -100,6 +109,11 @@ register('bilibili','tikhub','search',tikHubCollection.biliSearch);
 register('bilibili','tikhub','detail',tikHubCollection.biliDetail);
 register('bilibili','tikhub','media',tikHubCollection.biliSinglePlay,'单 P 取流');
 register('bilibili','tikhub','media',tikHubPaths.bilibiliPlay,'分 P 取流');
+for (const source of ['xiaohongshu','douyin','bilibili'] as const) register(source,'dataxapi','search',dataXSearch[source]);
+register('douyin','dataxapi','detail',dataXPaths.douyin);
+register('xiaohongshu','dataxapi','detail',dataXPaths.xiaohongshu,'笔记详情');
+register('xiaohongshu','dataxapi','detail',dataXPaths.noteVideo,'视频笔记详情');
+register('bilibili','dataxapi','media',dataXPaths.bilibili,'独立音轨（仅单 P）');
 
 export const operations:Operation[] = [
   ...collection,
@@ -119,3 +133,9 @@ export const operations:Operation[] = [
 export const vendorsFor = (source:Source, capability:Capability) => providerIds.filter(provider =>
   operations.some(item=>item.source===source && item.capability===capability && item.provider===provider));
 export const candidates = (source:Source) => vendorsFor(source,'resolve');
+
+// Health belongs to a physical endpoint, even when several modules use it.
+export function endpointId({provider,method,path}: Pick<Operation,'provider'|'method'|'path'>) {
+  return provider + ':' + method + ':' + path;
+}
+export const registeredEndpoints = new Map(operations.map(op => [endpointId(op),op]));

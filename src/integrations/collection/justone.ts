@@ -1,7 +1,9 @@
+import type { ProviderClient } from '../data-providers/request.js';
+import { decimalId, requirePublic, noteToken } from '../platform-content/public.js';
 import { justOnePaths, justOneSearch, type RecordCall } from '../data-providers/catalog.js';
-import { list, object, string } from '../link-resolution/normalize.js';
-import { cards, checkResponse, createJustOneRequest, safely, validCursor } from './http.js';
-import { biliManifest, biliPlayback, decimalId, douyinCard, douyinVideo, noteCandidate, noteCard, noteToken, requirePublic, requireWork } from './normalize.js';
+import { list, object, string } from '../platform-content/normalize.js';
+import { cards, checkResponse, collectionRequest, safely, validCursor } from './http.js';
+import { biliManifest, biliPlayback, douyinCard, douyinVideo, noteCandidate, noteCard, requireWork } from './normalize.js';
 import { canonicalWorkUrl, WorldProviderError, type CollectionAdapter, type Row, type WorldCandidate } from './types.js';
 
 function douyinPage(data: Row) {
@@ -78,8 +80,8 @@ function bilibiliDetail(data: Row, id: string): WorldCandidate {
   return {material, mediaKey:bvid, declaredParts, media:cids.map(part => ({id:part, urls:part === cid ? urls : []}))};
 }
 
-export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fetch, record?:RecordCall): CollectionAdapter {
-  const request = createJustOneRequest(token,fetchImpl,record);
+export function createJustOneAdapter(client:ProviderClient<'justone'>,record?:RecordCall):CollectionAdapter {
+  const request = collectionRequest(client,record);
   return {
     id:'justone',
     search({platform, keyword: term, page, cursor}, context) {
@@ -107,11 +109,20 @@ export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fe
         canonicalWorkUrl(item);
         const id = item.platformItemId;
         if (item.platform === 'xiaohongshu') {
+          if (context.verifiedNote && (context.verifiedNote.videoId===id || item.candidate?.material.mediaKind==='video')) {
+            const video=selectedNote(await request('/api/'+justOnePaths.noteVideo,{noteId:id},context),id,true);
+            const result=noteCandidate(video,true);
+            requireWork(result);
+            const token=noteToken(video,video,id);
+            if (token) context.noteTokens?.set(id,token);
+            return result;
+          }
           const note = selectedNote(await request('/api/'+justOnePaths.xiaohongshu, {noteId:id}, context), id, false);
           const result = noteCandidate(note, true);
           requireWork(result);
           const token=noteToken(note,note,id);
           if (note.type === 'video' && !result.media[0]?.urls.length) {
+            if (context.verifiedNote) context.verifiedNote.videoId=id;
             const video = selectedNote(await request('/api/'+justOnePaths.noteVideo, {noteId:id}, context), id, true);
             const detail = noteCandidate(video, true);
             requireWork(detail);
@@ -125,7 +136,7 @@ export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fe
         if (item.platform === 'douyin') {
           requireWork(decimalId(id));
           const data = object(await request('/api/'+justOnePaths.douyin, {videoId:id}, context));
-          const result = douyinVideo(object(data.aweme_detail), id);
+          const result = douyinVideo(object(data.aweme_detail), id, true);
           requireWork(result);
           return result;
         }

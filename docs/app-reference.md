@@ -1,3 +1,15 @@
+## 采集按接口自动切换与 DataXAPI（2026-12-31）
+
+只读核对 App `535fcb2` 的 `lib/features/home/presentation/cd_home_page.dart:79`「今日推送」入口，文件 SHA-256 为 `1ba1c32ebccaa83b86e803508658f6ace3b5b6f154b0cc83938afe3ced8ee639`。供应商配置、接口健康、调用记录与搜索进度留在管理后台和服务端。客户端无需传供应商标识、游标或凭据，公开 API 契约未变。未运行或改动 App。
+
+## 验证码回执顺序（2026-12-31）
+
+只读核对 App `535fcb2` 的 `lib/features/auth/data/cd_http_auth_repository.dart` 第 48–61、81–89 行（SHA-256 前 16 位 `4ec571e9fc41c39e`）和 `presentation/cd_login_page.dart` 第 169–190 行。发码成功后保存 `smsRequestId` 并启动倒计时，登录提交该票据和验证码。申请序号只在服务端使用。未修改或运行 App。
+
+## 供应商接口健康检查（2026-12-31）
+
+只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart:25,1145,1320`。资产导入仍走原有链接解析任务，原文访问仍传 `sourceUrl`。飞书告警仅由维护 Worker 发送，未运行或改动 App。
+
 ## 采集调用记录（2026-12-31）
 
 只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart:313`，文件 SHA-256 为 `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481`。费用查询、价格设置和三平台比价仅在管理后台使用，资产读取契约未改。未改动或运行 App。

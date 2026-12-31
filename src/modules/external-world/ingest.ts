@@ -245,7 +245,7 @@ export async function processWorldItem(pool:pg.Pool,store:WorldStore,articleId:n
       !['WORLD_ASR_WAITING','WORLD_SOURCE_PAUSED','WORLD_SOURCE_UNAVAILABLE','WORLD_PROVIDER_NOT_CONFIGURED'].includes(code);
     await lease.fail(code,error instanceof WorldConflict || (error instanceof WorldProviderError && (error.blocked || !!exhausted)),
       error instanceof WorldProviderError ? error.retryAfterMs : undefined);
-    if (code==='WORLD_ASR_WAITING') return 'skipped';
+    if (code==='WORLD_ASR_WAITING' || (code==='WORLD_ENDPOINT_DEFERRED' && !exhausted)) return 'skipped';
     throw error;
   }
 }
