@@ -38,6 +38,9 @@
 
 ### 2026-12-31 验收
 
+- [首次发布](https://github.com/kyriswu/huahuo-server/actions/runs/52892240903)在 API 数据库验收停止。回执和只读复查询到 0106 已提交，各角色仍为上一次成功发布的镜像。测试 RDS 的平台管理账号继承迁移角色，原检查错误地要求它没有有效删除权限。实际应用使用共用运行账号。修正后分别验证直接授权和运行权限，独立 Admin 仍须没有删除权限。未改变数据库权限或已提交迁移。
+- 测试库只读复核 6 项断言全部通过。临时 PostgreSQL 17 从 0104 升级并复跑通过，事务内向独立 Admin 误授删除权限时验收拒绝，回滚后恢复通过。外部世界 132 项和发布门禁 31 项集成测试通过。合并测试首次有一个短信并发用例失败，全新隔离环境重跑鉴权 55 项和 [PR 集成检查](https://github.com/kyriswu/huahuo-server/actions/runs/52890932663) 均通过，首次原因未确认。
+
 - CodeGraph 核对了 Worker 装配、外部世界任务、采集适配器及后台页面的既有调用关系。新增文件未进入索引，本机 CLI 不可用。直接核对了 Worker 注入、采集 HTTP 回调、维护循环、管理路由和前端页签，并用下列测试验证。
 - [0105](../../migrations/0105_provider_calls.sql) 和[价格依据 0106](../../migrations/0106_provider_call_price_basis.sql) 在独立 PostgreSQL 17 从 0104 逐次升级并复跑，第二次无新增，业务 Schema 物理外键为零。已核对时间、路径、主题及内部文章 ID 索引。测试发布清单 `20261231-collection-calls` 包含这两项迁移，已用本期[预检](../../scripts/release/changes/20261231-collection-calls/preflight-db.sql)与[验收 SQL](../../scripts/release/changes/20261231-collection-calls/verify-db.sql)在隔离环境演练。
 - PostgreSQL、Redis 和 Manticore 独立容器共 102 项相关测试通过。[保留期](../../tests/integration/world-schema.test.ts)覆盖 1,001 条超期记录、边界时刻及后一毫秒、行锁跳过及释放后重试、角色权限。[管理接口](../../tests/integration/runtime-configuration.test.ts)覆盖单价快照、审计、冲突、分页、比价接口只读、价格依据和收费失败请求。[搜索任务](../../tests/integration/world-discovery.test.ts)验证供应商切换、按主题记账和搜索重试。
