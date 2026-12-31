@@ -8,6 +8,11 @@ export function canLookup({platform,itemId}: WorkIdentity): boolean {
   return platform === 'xiaohongshu' && /^[a-f0-9]{24}$/iu.test(itemId);
 }
 
+export function signedNoteAddress(id:string,token:string) {
+  const query=new URLSearchParams({xsec_token:token,xsec_source:'pc_search'});
+  return 'https://www.xiaohongshu.com/discovery/item/'+id+'?'+query;
+}
+
 export function localCandidate({platform,sourceUrl,itemId,partId}: LinkTarget): string | undefined {
   if (!isAllowedLink(platform,sourceUrl)) return;
   const url = new URL(sourceUrl);

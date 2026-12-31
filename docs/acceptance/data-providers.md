@@ -39,9 +39,9 @@
 ### 2026-12-31 验收
 
 - CodeGraph 核对了 Worker 装配、外部世界任务、采集适配器及后台页面的既有调用关系。新增文件未进入索引，本机 CLI 不可用。直接核对了 Worker 注入、采集 HTTP 回调、维护循环、管理路由和前端页签，并用下列测试验证。
-- [0105](../../migrations/0105_provider_calls.sql) 和[价格依据 0106](../../migrations/0106_provider_call_price_basis.sql) 在独立 PostgreSQL 17 从 0104 逐次升级并复跑，第二次无新增，业务 Schema 物理外键为零。已核对时间、路径、主题及内部文章 ID 索引。仅做隔离迁移演练，当前发布清单未纳入 0105 和 0106。
+- [0105](../../migrations/0105_provider_calls.sql) 和[价格依据 0106](../../migrations/0106_provider_call_price_basis.sql) 在独立 PostgreSQL 17 从 0104 逐次升级并复跑，第二次无新增，业务 Schema 物理外键为零。已核对时间、路径、主题及内部文章 ID 索引。测试发布清单 `20261231-collection-calls` 包含这两项迁移，已用本期[预检](../../scripts/release/changes/20261231-collection-calls/preflight-db.sql)与[验收 SQL](../../scripts/release/changes/20261231-collection-calls/verify-db.sql)在隔离环境演练。
 - PostgreSQL、Redis 和 Manticore 独立容器共 102 项相关测试通过。[保留期](../../tests/integration/world-schema.test.ts)覆盖 1,001 条超期记录、边界时刻及后一毫秒、行锁跳过及释放后重试、角色权限。[管理接口](../../tests/integration/runtime-configuration.test.ts)覆盖单价快照、审计、冲突、分页、比价接口只读、价格依据和收费失败请求。[搜索任务](../../tests/integration/world-discovery.test.ts)验证供应商切换、按主题记账和搜索重试。
-- 2,297 项单元与契约测试通过。Chrome 使用构建后的后台和模拟接口，核对 1440 和 390 像素布局、闰年 8 月底向前 6 个月、空结果、24 项价格的筛选与折算、详情、分页、跨页 CSV 和读写权限。新增功能验收未请求真实供应商或修改线上数据。
+- 合入测试分支的小红书原文签名逻辑后，重新核对采集调用方、维护任务及管理路由。类型检查、Lint、构建和 2,305 项单元与契约测试通过。视频地址失效后的补查保留原文签名处理，调用记录不含签名。Chrome 使用构建后的后台和模拟接口，核对 1440 和 390 像素布局、闰年 8 月底向前 6 个月、空结果、24 项价格的筛选与折算、详情、分页、跨页 CSV 和读写权限。新增功能验收未请求真实供应商或修改线上数据。
 
 ## 配置归属
 

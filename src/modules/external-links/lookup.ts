@@ -5,6 +5,10 @@ import type { AppConfig } from '../../config/config.js';
 import { digest, seal, unseal } from '../../lib/crypto.js';
 import type { Dependencies } from '../../plugins/dependencies.js';
 import type { WorkIdentity, Lookup } from './types.js';
+import { collectedKey, readCollectedNote } from './collected.js';
+
+// A cache-only ticket deliberately has no paid lookup target, including for older Workers.
+type Request = {target:WorkIdentity} | {collectedId:string};
 
 export const linkLookupJob='external-link.lookup';
 const ticket=(prefix:string,id:string)=>prefix+':links:ticket:'+id;
@@ -23,15 +27,17 @@ export async function reserveLookup(cache:Dependencies['cache'],prefix:string,us
 // A short-lived, single-use key lets exactly one Worker claim a paid lookup.
 // Neither the input nor the result in BullMQ's event history contains a raw URL.
 export async function handleLookup(job:Pick<Job,'id'|'data'>, prefix:string,
-  cache:Dependencies['cache'], lookup:Lookup) {
+  cache:Dependencies['cache'], lookup:Lookup, collectionSecret?:string) {
   if (!job.id || !cache?.getdel || typeof job.data!=='string') return null;
   const key=await cache.getdel(ticket(prefix,job.id));
   if (!key) return null;
   try {
-    const {target,until}=unseal<{target:WorkIdentity;until:number}>(job.data,key);
-    const remaining=until-Date.now();
+    const request=unseal<Request & {until:number}>(job.data,key);
+    const remaining=request.until-Date.now();
     if (remaining<250 || remaining>waitMs) return null;
-    const url=await lookup(target,AbortSignal.timeout(remaining));
+    const url='collectedId' in request
+      ? await readCollectedNote(cache,prefix,collectionSecret,request.collectedId)
+      : await lookup(request.target,AbortSignal.timeout(remaining));
     return url ? seal(url,key) : null;
   } catch {
     // No retries, and no provider response in queue failures.
@@ -52,7 +58,15 @@ export class LinkLookupClient {
     this.events.on('error',()=>undefined);
   }
 
-  async lookup(target:WorkIdentity, signal:AbortSignal) {
+  lookup(target:WorkIdentity, signal:AbortSignal) {
+    return this.submit({target:{platform:target.platform,itemId:target.itemId}},signal);
+  }
+
+  collected(collectedId:string,signal:AbortSignal) {
+    return this.submit({collectedId},signal);
+  }
+
+  private async submit(request:Request,signal:AbortSignal) {
     const jobId=randomUUID(),key=randomUUID(),slot=ticket(this.prefix,jobId);
     const revoke=()=>{void this.cache.del?.(slot).catch(()=>undefined);};
     signal.throwIfAborted();
@@ -60,7 +74,7 @@ export class LinkLookupClient {
     signal.addEventListener('abort',revoke,{once:true});
     try {
       signal.throwIfAborted();
-      const data=seal({target:{platform:target.platform,itemId:target.itemId},until:Date.now()+waitMs},key);
+      const data=seal({...request,until:Date.now()+waitMs},key);
       const job=await this.queue.add(linkLookupJob,data,{
         jobId,attempts:1,removeOnComplete:{age:60,count:1000},removeOnFail:true,
       });
@@ -81,6 +95,11 @@ export class LinkLookupClient {
 export function linkLookup(config:AppConfig,cache:Dependencies['cache']) {
   let client:LinkLookupClient | undefined;
   return {
+    async collected(id:string,signal:AbortSignal) {
+      if (!cache || !await cache.get(collectedKey(config.queuePrefix,id)).catch(()=>null)) return;
+      client??=new LinkLookupClient(config.queuePrefix,config.redisQueueUrl,cache);
+      return client.collected(id,signal);
+    },
     async lookup(target:WorkIdentity,signal:AbortSignal) {
       if (!cache) return;
       client??=new LinkLookupClient(config.queuePrefix,config.redisQueueUrl,cache);

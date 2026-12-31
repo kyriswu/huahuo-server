@@ -8,6 +8,8 @@ vi.mock('../../src/modules/external-world/asr.js',()=>({
   preparePart:vi.fn(async (_lease:Lease,_storage:StoragePort,_part:unknown,generate:(wav:string,directory:string)=>Promise<void>)=>generate('audio.wav','fixture')),
   registerWorldAsr:vi.fn(),
 }));
+import { collectionCacheSecret } from '../../src/integrations/collection/registry.js';
+import { collectedKey, readCollectedNote } from '../../src/modules/external-links/collected.js';
 import type { AppConfig } from '../../src/config/config.js';
 import { Lease } from '../../src/modules/external-world/ledger.js';
 import { WorldProviderError, type WorldItem } from '../../src/modules/external-world/provider.js';
@@ -79,8 +81,9 @@ function fixture(item:WorldItem,...responses:unknown[]) {
     }
   };
   const target={storage:{} as StoragePort,bucket:'fixture'};
-  const provider = createRemoteWorldProvider(config,{fetchImpl,audio,target,cache:cache as unknown as RemoteDependencies['cache']});
-  return {steps,state,cache,lease,provider,begin,query,
+  const startCall=vi.fn<NonNullable<RemoteDependencies['startCall']>>(async()=>async()=>{});
+  const provider = createRemoteWorldProvider(config,{fetchImpl,audio,target,startCall,cache:cache as unknown as RemoteDependencies['cache']});
+  return {steps,state,cache,lease,provider,begin,query,startCall,
     prepare:()=>provider.prepare(item,lease.signal,lease),
     list:async()=>{
       const page=await provider.list(first,lease.signal);
@@ -243,6 +246,48 @@ describe('external world remote provider with simulated vendors, cache, audio an
     expect(begin).not.toHaveBeenCalled();
   });
 
+  it('keeps a TikHub row token only for selected public IDs, including rediscovered notes',async()=>{
+    const id='a'.repeat(24), other='b'.repeat(24);
+    const hit=(id:string)=>({model_type:'note',id,note_card:{type:'normal'},xsec_token:'raw+token='});
+    const {provider,lease,cache,state}=fixture(dy,tik({items:[hit(id),hit(other),hit(id)],has_more:false}));
+    const page=await provider.list({...first,platform:'xiaohongshu'},lease.signal,
+      {search:'tikhub',detail:'tikhub',fallback:null,media:null});
+    expect(JSON.stringify(page)).not.toContain('raw+token');
+    expect(cache.set).not.toHaveBeenCalled();
+    await page.cacheSelected!([], [id]);
+    expect(cache.set).toHaveBeenCalledExactlyOnceWith(collectedKey('fixture',id),expect.any(String),'EX',2592000);
+    expect(state.cacheValue).not.toContain('raw+token');
+    const read=(note:string)=>readCollectedNote(cache as unknown as RemoteDependencies['cache'],
+      'fixture',collectionCacheSecret(config),note);
+    expect(await read(id)).toContain('xsec_token=raw%2Btoken%3D');
+    expect(await read(other)).toBeUndefined();
+    state.cacheValue='corrupt';
+    expect(await read(id)).toBeUndefined();
+  });
+
+  it('rejects conflicting wrapper identity or tokens without staging an address',async()=>{
+    const id='d'.repeat(24);
+    const note={id,type:'normal',xsec_token:'valid'};
+    const {provider,lease,cache}=fixture(dy,{code:0,data:{items:[
+      {model_type:'note',id:'e'.repeat(24),note},{model_type:'note',note,xsec_token:'wrong'},
+      {model_type:'note',note:{...note,xsec_token:'invalid token'}},
+    ]}});
+    const page=await provider.list({...first,platform:'xiaohongshu'},lease.signal);
+    await page.cacheSelected!([id]);
+    expect(cache.set).not.toHaveBeenCalled();
+  });
+
+  it('offers detail tokens without making a cache outage fail collection',async()=>{
+    const id='697c0eee000000000a03c308';
+    const item:WorldItem={platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
+    const {prepare,cache}=fixture(item,tik([{note_list:[{id,type:'normal',desc:'正文',xsec_token:'private-token'}]}]));
+    cache.set.mockRejectedValueOnce(new Error('offline'));
+    const result=await prepare();
+    expect(result).toMatchObject({parts:[{text:'正文'}]});
+    expect(JSON.stringify(result)).not.toContain('private-token');
+    expect(cache.set).toHaveBeenCalledTimes(1);
+  });
+
   it('uses the full note body without downloading media, caching playback or calling ASR',async()=>{
     const id = '697c0eee000000000a03c308';
     const item:WorldItem = {platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
@@ -284,6 +329,28 @@ describe('external world remote provider with simulated vendors, cache, audio an
     begin.mockClear();
     await expect(read()).resolves.toBe('waiting_asr');
     expect(steps).toEqual(['get_note_detail','/video.mp4']);
+  });
+
+  it('also captures a token returned when a stale playback URL forces a new detail request',async()=>{
+    const id='697c0eee000000000a03c308';
+    const item:WorldItem={platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
+    const detail=(name:string)=>tik([{note_list:[{
+      id,type:'video',title:'网球',user:{nickname:'教练'},timestamp:1790000000,
+      ...(name==='fresh' && {xsec_token:'fresh-token'}),
+      video_info_v2:{media:{stream:{h264:[{master_url:'https://sns-video-al.xhscdn.com/'+name+'.mp4'}]}}},
+    }]}]);
+    const {prepare,read,steps,cache,state,startCall}=fixture(item,detail('stale'),detail('fresh'));
+    await expect(prepare()).resolves.toBe('transcribe');
+    state.badDownloads=1;
+    await expect(read()).resolves.toBe('waiting_asr');
+    expect(steps).toEqual(['get_note_detail','/stale.mp4','get_video_note_detail','/fresh.mp4']);
+    expect(startCall.mock.calls.map(([req])=>[req.reason,req.path])).toEqual([
+      ['regular','/api/v1/xiaohongshu/app_v2/get_note_detail'],
+      ['refresh','/api/v1/xiaohongshu/app_v2/get_video_note_detail'],
+    ]);
+    expect(JSON.stringify(startCall.mock.calls)).not.toContain('fresh-token');
+    expect(cache.set).toHaveBeenLastCalledWith(collectedKey('fixture',id),expect.any(String),'EX',2592000);
+    expect(state.cacheValue).not.toContain('fresh-token');
   });
 
   it('keeps playback out of discovery records and hands the cached video to storage',async()=>{

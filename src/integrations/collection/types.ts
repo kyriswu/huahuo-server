@@ -59,6 +59,8 @@ export interface CollectionContext {
   beforeRequest?:()=>Promise<void>;
   startCall?:StartCall;
   origin?:CallOrigin;
+  // Per request only. Never attach a token to a returned card, material or playback candidate.
+  noteTokens?:Map<string,string>;
 }
 export interface CollectionAdapter {
   readonly id:CollectionVendor;

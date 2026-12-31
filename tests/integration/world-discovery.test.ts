@@ -502,16 +502,18 @@ describe('world discovery with real scheduler and worker roles and an authorized
     await root.query("UPDATE world_ingest_items SET revoked_at=now(),next_action='blocked' WHERE article_id=$1",[id]);
     const withdrawn = (await articles())[0];
     await due();
-    const cached:string[]=[];
+    const cached:string[]=[], accepted:string[]=[];
     expect(await page(async () => ({
       items:[work(1),work(2),work(3),work(3),work(4)],hasMore:false,
-      async cacheSelected(ids) {
+      async cacheSelected(ids,all) {
+        accepted.push(...all!);
         // A separate connection must already see the commit before the cache write.
         expect((await articles()).map(row=>row.platform_item_id)).toContain(work(3).platformItemId);
         cached.push(...ids);
       },
     }))).toBe(2);
     expect(cached).toEqual([work(3).platformItemId]);
+    expect(accepted).toEqual([work(2).platformItemId,work(3).platformItemId]);
     expect((await articles())[0]).toEqual(withdrawn);
     expect((await source()).scan_state).toMatchObject({valid_count:2,new_count:1,invalid_items:1,stop_reason:'quota'});
   });

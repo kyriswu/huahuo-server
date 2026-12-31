@@ -10,7 +10,7 @@ export { canonicalWorkUrl, WorldProviderError, type WorldItem, type WorldMateria
 
 interface WorldPage extends SearchResult {
   // Only the originating worker holds the signed URLs. Never persist them in scan_state.
-  cacheSelected?(ids: readonly string[]): Promise<void>;
+  cacheSelected?(newIds: readonly string[], acceptedIds?: readonly string[]): Promise<void>;
 }
 
 export interface WorldProvider {

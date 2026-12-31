@@ -1,5 +1,6 @@
 import type { RecordCall } from '../../integrations/data-providers/catalog.js';
 import type { CollectionContext, StartCall } from '../../integrations/collection/types.js';
+import { stageNote } from '../external-links/collected.js';
 import type { Lease } from './ledger.js';
 import type { AppConfig } from '../../config/config.js';
 import { digest, seal, unseal } from '../../lib/crypto.js';
@@ -63,6 +64,7 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
   const {target,cache,fetchImpl,audio=extractWorldAudio} = deps;
   const registry = deps.registry ?? createCollectionRegistry(config,fetchImpl,deps.record);
   const playback = playbackCache(config,registry.cacheSecret,cache);
+  const stage = (id:string,token:string) => stageNote(cache,config.queuePrefix,registry.cacheSecret,id,token);
   async function lookup(item:WorldItem,signal:AbortSignal,lease?:Lease) {
     canonicalWorkUrl(item);
     if (!lease || lease.item.platform!==item.platform || lease.item.platform_item_id!==item.platformItemId) {
@@ -78,20 +80,28 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
       await lease.beginRemoteRound();
     };
     const route = collectionRoute(registry,item.platform,lease.item.providers);
-    const ctx:CollectionContext = {signal,beforeRequest,startCall:deps.startCall,origin:{
+    const ctx = {signal,beforeRequest,noteTokens:new Map<string,string>(),startCall:deps.startCall,origin:{
       topicId:lease.item.source_key?.split(':topic:')[1],articleId:lease.item.article_id,
       reason:lease.item.attempts>0?'retry':'regular',
-    }};
+    }} satisfies CollectionContext;
     signal.throwIfAborted();
     const cached = await playback.get(item,route.cacheVersion);
-    return {guard,beforeRequest,ctx,route,cached,lease};
+    const acceptDetail = async () => {
+      await guard();
+      const token=ctx.noteTokens.get(item.platformItemId);
+      if (item.platform==='xiaohongshu' && token) {
+        await stage(item.platformItemId,token);
+        ctx.noteTokens.delete(item.platformItemId);
+      }
+    };
+    return {acceptDetail,beforeRequest,ctx,route,cached,lease};
   }
   return {
     async prepare(item,signal,lease) {
-      const {ctx,route,cached,guard}=await lookup(item,signal,lease);
+      const {ctx,route,cached,acceptDetail}=await lookup(item,signal,lease);
       if (cached || route.videoOnly) return 'transcribe';
       const work=await route.resolve(item,ctx);
-      await guard();
+      await acceptDetail();
       if (work.candidate.material.mediaKind!=='video') return work.candidate.material;
       await playback.put(item,route.cacheVersion,work);
       return 'transcribe';
@@ -99,13 +109,20 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
     remote:true, platforms, searchRevision,
     async list(input,signal,providers) {
       const route = collectionRoute(registry,input.platform,providers);
-      const page = await route.search(input,{signal,startCall:deps.startCall,origin:{
+      const noteTokens=new Map<string,string>();
+      const page = await route.search(input,{signal,noteTokens,startCall:deps.startCall,origin:{
         topicId:input.tagId,page:input.page,reason:input.retry?'retry':'regular',
       }});
       return {...page,items:page.items.map(({sourceUrl,platformItemId})=>({sourceUrl,platformItemId})),
-        async cacheSelected(ids) {
+        async cacheSelected(ids,accepted=ids) {
           const selected = new Set(ids);
           const writes:Promise<void>[] = [];
+          if (input.platform==='xiaohongshu') {
+            for (const id of accepted) {
+              const token=noteTokens.get(id);
+              if (token) writes.push(stage(id,token));
+            }
+          }
           for (const item of page.items) {
             if (item.candidate && selected.delete(item.platformItemId)) {
               writes.push(playback.put({...item,platform:input.platform},route.cacheVersion,
@@ -116,12 +133,12 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
         }};
     },
     async detail(item,signal,inputLease) {
-      const {guard,beforeRequest,ctx,route,cached,lease}=await lookup(item,signal,inputLease);
+      const {acceptDetail,beforeRequest,ctx,route,cached,lease}=await lookup(item,signal,inputLease);
       if (target && await resumePreparation(lease,target)) return 'waiting_asr';
       const work = cached ?? await route.resolve(item,ctx);
       const {candidate} = work;
+      if (ctx.noteTokens.size || candidate.material.mediaKind!=='video') await acceptDetail();
       if (candidate.material.mediaKind!=='video') {
-        await guard();
         if (lease.item.asr_material) throw new WorldProviderError('WORLD_MEDIA_CHANGED',true);
         return candidate.material;
       }
@@ -133,7 +150,8 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
         if (part.ready_at) continue;
         await route.preparePart(item,work,part.ordinal,!!cached,ctx,
           (urls,budget)=>preparePart(lease,target,part,async (wav,directory)=>{
-            await guard();
+            // A stale playback URL may have caused another detail request.
+            await acceptDetail();
             await audio(item.platform,urls,wav,directory,signal,budget);
           }));
       }

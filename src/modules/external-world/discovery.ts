@@ -347,6 +347,6 @@ export async function discoverWorldPage(pool: pg.Pool, key: string, provider: Om
   });
   if (!added) return 0;
   // Release the dictionary lock before Redis I/O. A cache miss falls back to detail.
-  if (added.length) await page.cacheSelected?.(added);
+  if (page.items.size) await page.cacheSelected?.(added,[...page.items.keys()]);
   return page.items.size;
 }

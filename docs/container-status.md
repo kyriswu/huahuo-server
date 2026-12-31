@@ -1,6 +1,6 @@
 ## 采集调用记录（2026-12-31）
 
-[0105](../migrations/0105_provider_calls.sql) 新增采集调用明细和标准价表。[0106](../migrations/0106_provider_call_price_basis.sql) 追加可空的单价依据，保留旧记录。复用现有维护 Worker，无新增容器或环境变量。独立 PostgreSQL 17 上完成 0104 → 0105 → 0106 及幂等复跑。发布时需将 0105 和 0106 纳入实际发布清单并先完成迁移，再启用新版 Worker 和 Admin。本次未部署。
+[0105](../migrations/0105_provider_calls.sql) 新增采集调用明细和标准价表。[0106](../migrations/0106_provider_call_price_basis.sql) 追加可空的单价依据，保留旧记录。复用现有维护 Worker，无新增容器或环境变量。独立 PostgreSQL 17 上完成 0104 → 0105 → 0106 及幂等复跑。测试环境按成功部署的 `cfd5a4c5` 准备 [20261231-collection-calls](../scripts/release/changes/20261231-collection-calls) 发布。Worker、API 的最近镜像摘要前缀为 `2e724f4f6f23`，Scheduler、Admin 沿用上次 `0b52c7222917`。见[最近一次回执](https://github.com/kyriswu/huahuo-server/actions/runs/52718515004)和[0104 发布回执](https://github.com/kyriswu/huahuo-server/actions/runs/52715757319)。发布时复核账本及各角色镜像，先完成两项迁移和结构验收，再滚动 Worker、Scheduler、API 和 Admin。H5 和 Web 维持原版。
 
 ## 资产自动命名（2026-12-29）
 
