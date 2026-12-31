@@ -10,6 +10,20 @@ describe('Auth notification transport',()=>{
   expect(request.mock.calls[0]?.[0]).toBe(endpoint);
   expect(request.mock.calls[0]?.[1]).toMatchObject({method:'POST',redirect:'error',headers:{'content-type':'application/json','Idempotency-Key':'request-123'},body:'{"text":"fixture"}'});
  });
+ it('sends a scoped card and keeps the OTP receipt contract separate',async()=>{
+  const request=vi.fn<typeof fetch>(async()=>Response.json({deliveryId:'om_card'}));
+  const transport=new AuthMessages(endpoint,request);
+  const card={schema:'2.0',config:{update_multi:true,width_mode:'default',summary:{content:'Alert'}},
+   body:{padding:'0px',vertical_spacing:'0px',elements:[{tag:'markdown',content:'Alert'}]}} as const;
+  await transport.send({card},'provider-health:fixture');
+  expect(JSON.parse(String(request.mock.calls[0]![1]?.body))).toEqual({card});
+  expect(new Headers(request.mock.calls[0]![1]?.headers).get('Idempotency-Key')).toBe('provider-health:fixture');
+  await expect(transport.send({text:'OTP'},'request-otp')).rejects.toMatchObject({outcome:'unknown'});
+  for(const elements of [[],[{tag:'markdown',content:'界'.repeat(7000)}]]){
+   await expect(transport.send({card:{...card,body:{...card.body,elements}}},'card')).rejects.toMatchObject({outcome:'rejected'});
+  }
+  expect(request).toHaveBeenCalledTimes(2);
+ });
  it('accepts the known internal Auth service and loopback development endpoints',()=>{
   for(const host of ['http://huahuo-auth:8080','http://huahuo-auth.ns-applications.svc.cluster.local:8080','http://127.0.0.1:4180']){
    const url=host+`/hooks/v1/huahuo-server/${key}/elon/messages`;expect(validateAuthMessageUrl(url)).toBe(url);

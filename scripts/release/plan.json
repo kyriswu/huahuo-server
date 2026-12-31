@@ -1,29 +1,23 @@
 {
   "version": 1,
-  "id": "20261231-collection-health",
-  "baseRevision": "82ec7e995622868c8b592d7525f9bfd789cf189d",
-  "services": ["worker", "scheduler", "api-server", "admin"],
+  "id": "20261231-provider-alerts",
+  "baseRevision": "cf693c5c11eb5a0d922e767627a981af77743bac",
+  "services": ["worker"],
   "database": {
-    "migrations": ["0107_dataxapi_collection_calls.sql"],
-    "preflightSql": "scripts/release/changes/20261231-collection-health/preflight-db.sql",
-    "preflightThrough": "0107_dataxapi_collection_calls.sql",
-    "verifySql": "scripts/release/changes/20261231-collection-health/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/runtime-configuration.test.ts",
-      "caseName": "categorized runtime configuration: real isolated PostgreSQL/Redis, no paid provider records individual collection attempts and preserves original prices across audited rate edits"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "0107 扩展 provider_calls 的供应商与路径检查，保留两家既有供应商的写入。测试库只读核实表及索引共 48 KiB，未发现等待锁。事务内重验约束，无数据搬迁或回填。"
+      "reason": "本次只调整维护任务的飞书通知，复用 Redis 事件记录，新增独立的余额检查与去重键。无数据库结构、存量数据或权限变更。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "verifyFile": "scripts/release/changes/20261231-collection-health/verify-config.mjs",
+    "mode": "candidate",
+    "verifyFile": "scripts/release/changes/20261231-provider-alerts/verify-config.mjs",
     "changes": [
-      {"key":"HUAHUO_MESSAGE_URL","operation":"add","roles":["worker"],"required":false,"hasDefault":true}
+      {"key":"PROVIDER_BALANCE_MENTION_USER_IDS","operation":"add","roles":["worker"],"required":false,"hasDefault":true}
     ],
-    "reviewedFiles": [".env.example", ".env.compose.cloud.example", ".env.compose.local.example", ".env.host.example", "compose.yaml", "deploy/k8s/config/api.env.example", "deploy/k8s/manifests/worker.yaml", "src/config/config.ts", "src/config/sms.ts"]
+    "reviewedFiles": [".env.example", ".env.compose.cloud.example", ".env.compose.local.example", ".env.host.example", "compose.yaml", "deploy/k8s/config/worker.env.example", "deploy/k8s/manifests/worker.yaml", "src/config/config.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -38,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 新增单接口健康检查、采集自动切换与 DataXAPI 适配，复用已有凭据，未配置通知地址时只检查健康。Scheduler 调度与队列载荷兼容。API 修复验证码回执顺序，兼容已有 Redis 票据。Admin 提供开关、技术状态和价格。新增迁移覆盖四角色，客户端契约不变，保留 H5 与 Web。",
-    "steps": "测试 Worker 复用 API 的 HUAHUO_MESSAGE_URL 引用，预检通知键和已有三方凭据。复核账本和校验和，仅执行 0107。重验调用表约束，锁等待超限则停止。验收索引、权限和约束后按 Worker、Scheduler、API、Admin 顺序滚动。保持原采集策略，冒烟不调用付费接口。",
-    "recovery": "迁移或滚动中断先核对账本与角色镜像，保留已提交迁移。回退前在新管理端恢复旧版支持的供应商并关闭自动切换，确认正在进行的自动扫描已结束再回退消费者。保留调用凭证，不回放付费请求。"
+    "impact": "仅维护 Worker 消费既有 links.health 任务。接口异常和低余额发送橙色卡片并提及两位负责人，接口恢复发送绿色卡片。任务载荷、接口事件记录与短信文本发送兼容，新旧 Worker 可交接。其余角色保持当前镜像。",
+    "steps": "通过已有 Worker Secret 配置两名负责人，复用 elon 发送地址和三家供应商凭据。部署前校验配置和迁移账本，仅滚动 Worker。检查新实例就绪、旧实例退出及公开入口健康，不用真实故障或低余额触发验收。",
+    "recovery": "配置不合格则停止发布。切换中断先核对发布回执和在用镜像，必要时恢复上一成功的 Worker 镜像。保留 Redis 事件记录与余额去重键，旧版忽略新增配置，不重放投递结果未知的通知。"
   },
   "smoke": "health"
 }

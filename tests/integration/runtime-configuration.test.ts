@@ -120,12 +120,14 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   await check();
   expect(send).toHaveBeenCalledOnce();
   expect(send.mock.calls[0]![0]).toBe(url);
-  expect(send.mock.calls[0]![1]!.body).toContain('新增异常 1，恢复 0');
+  expect(send.mock.calls[0]![1]!.body).toContain('1 个异常');
+  expect(send.mock.calls[0]![1]!.body).toContain('orange-50');
   await health.publish(id,{level:'HEALTHY',at:at+2});
   await check();
   await check();
   expect(send).toHaveBeenCalledTimes(2);
-  expect(send.mock.calls[1]![1]!.body).toContain('新增异常 0，恢复 1');
+  expect(send.mock.calls[1]![1]!.body).toContain('1 个恢复');
+  expect(send.mock.calls[1]![1]!.body).toContain('green-50');
   expect(warn).not.toHaveBeenCalled();
  });
  it('records individual collection attempts and preserves original prices across audited rate edits',async()=>{

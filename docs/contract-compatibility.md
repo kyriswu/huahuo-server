@@ -1,3 +1,7 @@
+## 供应商告警卡片（2026-12-31）
+
+Auth 的 elon 通知增加 `{card}` 格式，验证码保留 `{text}`。接口异常和恢复沿用已有 Redis 记录，余额状态单独保存。客户端和管理端 API、任务载荷、供应商切换规则均未变更。
+
 ## 验证码回执顺序（2026-12-31）
 
 `POST /api/v1/auth/sms-code` 与 `POST /api/v1/auth/login` 的公开契约保持不变。迟到且已被替代的发码确认返回 `409 SMS_CODE_EXPIRED`，旧票据登录返回 `401 SMS_CODE_EXPIRED`，重放被替代的幂等键返回 `409 IDEMPOTENCY_KEY_EXPIRED`。Redis 内部序号不进入 API 响应。

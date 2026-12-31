@@ -20,6 +20,14 @@ export function validateAuthMessageUrl(value: string): string {
   return url.href;
 }
 
+export interface FeishuCard {
+  schema: '2.0';
+  config: { update_multi: true; width_mode: 'default'; summary: { content: string } };
+  body: { padding: string; vertical_spacing: string; elements: readonly object[] };
+}
+
+export const authMessageMaxBytes = 20 * 1024;
+
 /** Project-scoped Auth notifications. Bot credentials stay in Auth. */
 export class AuthMessages {
   readonly #url: string;
@@ -27,11 +35,13 @@ export class AuthMessages {
     this.#url = validateAuthMessageUrl(url);
   }
 
-  async send(message: { text: string }, idempotencyKey: string): Promise<void> {
-    if (!message.text.trim() || Buffer.byteLength(message.text) > 12_000
-      || !/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) throw new AuthMessageError('rejected');
-    const body = JSON.stringify({ text: message.text });
-    if (Buffer.byteLength(body) > 20 * 1024) throw new AuthMessageError('rejected');
+  async send(message: { text: string } | { card: FeishuCard }, idempotencyKey: string): Promise<void> {
+    if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) throw new AuthMessageError('rejected');
+    const isCard = 'card' in message;
+    if (isCard ? message.card.schema !== '2.0' || !message.card.body.elements.length
+      : !message.text.trim() || Buffer.byteLength(message.text) > 12_000) throw new AuthMessageError('rejected');
+    const body = JSON.stringify(isCard ? { card: message.card } : { text: message.text });
+    if (Buffer.byteLength(body) > authMessageMaxBytes) throw new AuthMessageError('rejected');
     let response: Response;
     try {
       response = await this.fetchImpl(this.#url, {
@@ -47,8 +57,9 @@ export class AuthMessages {
       throw new AuthMessageError(rejected ? 'rejected' : 'unknown');
     }
     const receipt = await readJsonResponse(response, 8 * 1024).catch(() => undefined);
+    const receiptId = isCard ? /^(wh|om)_[A-Za-z0-9_-]+$/ : /^wh_[A-Za-z0-9_-]+$/;
     if (!receipt || typeof receipt !== 'object' || !('deliveryId' in receipt)
-      || typeof receipt.deliveryId !== 'string' || !/^wh_[A-Za-z0-9_-]+$/.test(receipt.deliveryId)) {
+      || typeof receipt.deliveryId !== 'string' || !receiptId.test(receipt.deliveryId)) {
       throw new AuthMessageError('unknown');
     }
   }
