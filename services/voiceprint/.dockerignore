@@ -5,3 +5,4 @@
 !model_lock.py
 !MODEL-NOTICE
 !requirements.txt
+!requirements-linux.lock
