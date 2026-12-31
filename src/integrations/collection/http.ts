@@ -102,6 +102,7 @@ export function collectionRequest(client:ProviderClient,record?:RecordCall) {
       if (!response.ok) rejected(response.status,response);
       checkResponse(body.filter_detail==null);
       if (vendor==='justone') {
+        if (receipt.technical==='UNAVAILABLE') throw new WorldProviderError('WORLD_PROVIDER_ENDPOINT_UNAVAILABLE');
         if (body.code===302) rejected(429,response);
         if ([100,101,303,600,601,602].includes(body.code as number)) rejected(401,response);
       }

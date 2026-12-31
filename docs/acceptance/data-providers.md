@@ -55,7 +55,9 @@
 
 [采集 Worker](../../src/modules/external-world/remote.ts)逐个检查搜索、详情、视频补查和取流接口。一个接口异常不会使同一供应商的其他接口停用。未知状态或一般降级仍可尝试。若近一小时内的 `UNHEALTHY_ZERO` 报告已过期，且之后没有技术成功记录，采集仅降低对应搜索或详情的优先级。
 
+- [JustOneAPI 顶层数字码 300](https://docs.justoneapi.com/zh/usage) 表示接口不存在或已失效。HTTP 2xx 携带该码时，只标记对应接口不可用。开启自动切换后，搜索立即调度下一家，详情在同一轮内尝试下一家。原始业务码保留在调用账本。作品访问限制、其他供应商的同名数字码和 HTTP 4xx 不按该规则处理。
 - [接口冷却](../../src/modules/external-world/endpoint-circuit.ts)由同一环境的采集 Worker 通过 Redis 协调。有效的官方 `PAUSED` 期间跳过请求，每分钟再判断。被动异常首次冷却 5 分钟。仅有官方全量异常报告时，报告失效或恢复可提前结束等待。
+- 2026-12-31 在隔离 PostgreSQL、Redis 和 Manticore 环境验证，供应商使用模拟响应。[采集测试](../../tests/integration/world-discovery.test.ts)覆盖小红书搜索从 TikHub HTTP 400 经 JustOneAPI 300 切到 DataXAPI，以及 B 站详情从 JustOneAPI 300 切到 TikHub。[冷却单测](../../tests/unit/world-endpoint-circuit.test.ts)使用模拟时钟与缓存验证其他接口仍可用，冷却期满只允许一条真实任务探测，成功后重新放行。
 - 冷却到期后，首个真实采集请求占用 60 秒探测租约。技术成功后恢复，探测连续失败则依次等待 10、20、30 分钟，后续最长 30 分钟。探测沿用真实业务的预算和计费，不额外发送付费健康检查。
 - 供应商限流按有效的 `Retry-After` 秒数等待，最长 24 小时，缺失时等 1 分钟。账号拒绝通常等 1 小时。这些信号仅影响采集调用，不累计为公共技术失败样本。手动和自动搜索仍遵循[按平台与供应商记录的搜索冷却](../../src/modules/external-world/backoff.ts)。
 - 全部候选都在冷却时推迟任务。请求在发出前因冷却跳过，不写调用记录，不产生调用费。此前已经发出的请求仍保留记录。

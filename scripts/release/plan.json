@@ -1,23 +1,20 @@
 {
   "version": 1,
-  "id": "20261231-provider-alerts",
-  "baseRevision": "cf693c5c11eb5a0d922e767627a981af77743bac",
+  "id": "20261231-collection-endpoint-unavailable",
+  "baseRevision": "fe855fd49c5b59ea276f316f97ce7df02f82c634",
   "services": ["worker"],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "本次只调整维护任务的飞书通知，复用 Redis 事件记录，新增独立的余额检查与去重键。无数据库结构、存量数据或权限变更。"
+      "reason": "只改变 Worker 对 JustOneAPI 接口失效的判定及切换，沿用既有健康上报、冷却和调用账本。无结构、存量数据或权限变更。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "verifyFile": "scripts/release/changes/20261231-provider-alerts/verify-config.mjs",
-    "changes": [
-      {"key":"PROVIDER_BALANCE_MENTION_USER_IDS","operation":"add","roles":["worker"],"required":false,"hasDefault":true}
-    ],
-    "reviewedFiles": [".env.example", ".env.compose.cloud.example", ".env.compose.local.example", ".env.host.example", "compose.yaml", "deploy/k8s/config/worker.env.example", "deploy/k8s/manifests/worker.yaml", "src/config/config.ts"]
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -32,9 +29,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅维护 Worker 消费既有 links.health 任务。接口异常和低余额发送橙色卡片并提及两位负责人，接口恢复发送绿色卡片。任务载荷、接口事件记录与短信文本发送兼容，新旧 Worker 可交接。其余角色保持当前镜像。",
-    "steps": "通过已有 Worker Secret 配置两名负责人，复用 elon 发送地址和三家供应商凭据。部署前校验配置和迁移账本，仅滚动 Worker。检查新实例就绪、旧实例退出及公开入口健康，不用真实故障或低余额触发验收。",
-    "recovery": "配置不合格则停止发布。切换中断先核对发布回执和在用镜像，必要时恢复上一成功的 Worker 镜像。保留 Redis 事件记录与余额去重键，旧版忽略新增配置，不重放投递结果未知的通知。"
+    "impact": "Worker 将 JustOneAPI 顶层数字码 300 认作该接口失效，启用自动切换时继续下一家。沿用既有 UNAVAILABLE 状态、探测租约、任务载荷和预算。升级中的旧 Worker 可能继续按旧策略重试，任务可交接。其余角色复用成功镜像。",
+    "steps": "核对测试账本和镜像，复用原配置，仅滚动 Worker。验证新副本就绪、旧副本退出和公开入口健康。发布流程不发起付费探测。",
+    "recovery": "失败时核对控制流程回执与实际 Worker 状态，按最后成功版本修复前滚。保留冷却、扫描游标和调用记录，避免重复执行付费请求。"
   },
   "smoke": "health"
 }

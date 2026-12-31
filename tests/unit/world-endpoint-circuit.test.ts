@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { endpointId, justOneSearch } from '../../src/integrations/data-providers/catalog.js';
 import { ProviderHealth } from '../../src/integrations/data-providers/health.js';
+import { ProviderClient } from '../../src/integrations/data-providers/request.js';
+import { collectionRequest } from '../../src/integrations/collection/http.js';
 import { EndpointCircuit } from '../../src/modules/external-world/endpoint-circuit.js';
 import type { Dependencies } from '../../src/plugins/dependencies.js';
 
@@ -43,6 +45,28 @@ function fixture() {
 }
 
 describe('collection circuit per physical endpoint',()=>{
+  it('blocks only the expired JustOneAPI endpoint after 300 and reopens after one successful probe',async()=>{
+    const {health,cache,gate,advance,compete}=fixture();
+    const fetchImpl=vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({code:300}))
+      .mockResolvedValueOnce(Response.json({code:0,data:{items:[]}}));
+    const request=collectionRequest(new ProviderClient('justone','fixture',fetchImpl,health));
+    const signal=new AbortController().signal;
+    const search=(keyword:string)=>request(justOneSearch.douyin,{keyword},{signal,
+      acquireEndpoint:key=>new EndpointCircuit('test',cache,health).acquire(key)});
+    await expect(search('a')).rejects.toMatchObject({code:'WORLD_PROVIDER_ENDPOINT_UNAVAILABLE'});
+    await expect(health.getStatus(id)).resolves.toBe('ABNORMAL');
+    await expect(search('b')).rejects.toMatchObject({code:'WORLD_ENDPOINT_DEFERRED',retryAfterMs:5*minute});
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await gate.acquire(other)).toEqual(admitted);
+    advance(5*minute);
+    const probe=await compete();
+    await request(justOneSearch.douyin,{keyword:'c'},{signal,acquireEndpoint:async()=>probe});
+    await expect(health.getStatus(id)).resolves.toBe('NORMAL');
+    expect(await gate.acquire(id)).toEqual(admitted);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it('does not reserve healthy, unknown or merely degraded endpoints or count failures a second time',async()=>{
     const {health,gate,permit,compareAndSet}=fixture();
     for (let i=0;i<4;i++) await (await permit()).finish('FAILURE');

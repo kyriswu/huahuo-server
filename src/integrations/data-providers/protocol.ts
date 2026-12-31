@@ -21,8 +21,10 @@ export const protocols:Record<ProviderId,Protocol>={
     classify(status,code) {
       if (status>=400 && status<500) return 'IGNORE';
       if (ok(status) && code===0) return 'SUCCESS';
+      // JustOneAPI 300 means this endpoint/version is unavailable, not a missing work.
+      if (ok(status) && code===300) return 'UNAVAILABLE';
       if (code===500 || code===503 || code===301) return 'FAILURE';
-      if (code===100 || code===101 || code===202 || code===300 || code===302 || code===303 ||
+      if (code===100 || code===101 || code===202 || code===302 || code===303 ||
           code===400 || code===404 || code===600 || code===601 || code===602) return 'IGNORE';
       return transient(status)?'FAILURE':'IGNORE';
     },

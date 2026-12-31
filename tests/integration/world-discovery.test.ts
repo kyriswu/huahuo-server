@@ -8,6 +8,8 @@ import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { discoverWorldPage, mayFetchWorldDetail, syncWorldSources } from '../../src/modules/external-world/discovery.js';
 import { createRemoteWorldProvider } from '../../src/modules/external-world/remote.js';
+import { collectionRoute } from '../../src/modules/external-world/routing.js';
+import { createCollectionRegistry } from '../../src/integrations/collection/registry.js';
 import { collectionRecorder } from '../../src/modules/data-providers/call-ledger.js';
 import { claim } from '../../src/modules/external-world/ledger.js';
 import { coolingDown, recordFailure } from '../../src/modules/external-world/backoff.js';
@@ -122,6 +124,87 @@ describe('world discovery with real scheduler and worker roles and an authorized
       FUNASR_COMPUTE_FIXED_BASE_URL:'http://funasr.internal:8000',
       MANTICORE_TOKEN:'f'.repeat(64),MANTICORE_URL:'http://manticore.invalid:9308'});
   }
+
+  it('continues a Xiaohongshu search from TikHub HTTP 400 through JustOneAPI code 300 to DataXAPI',async()=>{
+    const sourceKey='xiaohongshu:topic:'+tagId;
+    const id=tagId.replaceAll('-','').slice(0,24);
+    const old=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values;
+    const plan=(await root.query('SELECT platforms FROM collection_config WHERE singleton')).rows[0].platforms;
+    const remote=createRemoteWorldProvider(remoteConfig(),{
+      startCall:collectionRecorder(worker,code=>{throw new Error(code);}),
+      fetchImpl:async url=>{
+        const {hostname}=new URL(String(url));
+        if (hostname==='api.tikhub.io') return new Response(null,{status:400});
+        if (hostname==='api.justoneapi.com') return Response.json({code:300});
+        return Response.json({code:'ok',data:{items:[{id,type:'image'}]},page:{has_more:false},
+          meta:{result_status:'complete',billing:{currency:'USD',amount:'0.020'}}});
+      },
+    });
+    try {
+      await root.query(`UPDATE runtime_configuration SET "values"=jsonb_set("values",'{collectionProvider.xiaohongshu}',$1)
+        WHERE singleton`,[JSON.stringify({search:'tikhub',detail:'tikhub',fallback:null,media:null,autoSwitch:true})]);
+      await root.query(`UPDATE collection_config SET platforms=jsonb_set(platforms,'{xiaohongshu}',
+        '{"enabled":true,"default_count":5}') WHERE singleton`);
+      await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('xiaohongshu',$1)",[tagId]);
+      await syncWorldSources(scheduler,remote.platforms);
+      await root.query('UPDATE world_sources SET next_run_at=now() WHERE source_key=$1',[sourceKey]);
+      // Only the first lease is forced due. Both fallbacks must be immediately eligible.
+      for (const n of [0,0,1]) expect(await discoverWorldPage(worker,sourceKey,remote)).toBe(n);
+      const scan=await root.query('SELECT scan_state FROM world_sources WHERE source_key=$1',[sourceKey]);
+      expect(scan.rows[0].scan_state).toMatchObject({requests:3,pages_done:1,valid_count:1,new_count:1,stop_reason:'exhausted'});
+      const calls=await root.query(`SELECT provider,reason,http_status,vendor_code,billing FROM provider_calls
+        WHERE topic_id=$1 ORDER BY id`,[tagId]);
+      expect(calls.rows).toEqual([
+        {provider:'tikhub',reason:'regular',http_status:400,vendor_code:null,billing:'free'},
+        {provider:'justone',reason:'fallback',http_status:200,vendor_code:300,billing:'free'},
+        {provider:'dataxapi',reason:'fallback',http_status:200,vendor_code:null,billing:'billable'},
+      ]);
+    } finally {
+      await root.query('DELETE FROM provider_calls WHERE topic_id=$1',[tagId]);
+      await root.query('DELETE FROM world_provider_backoff WHERE route=ANY($1::text[])',
+        [['tikhub','justone','dataxapi'].map(v=>'world-v2:xiaohongshu:'+v)]);
+      await root.query('DELETE FROM world_ingest_items WHERE source_key=$1',[sourceKey]);
+      await root.query('DELETE FROM world_sources WHERE source_key=$1',[sourceKey]);
+      await root.query("DELETE FROM collection_topics WHERE platform='xiaohongshu' AND tag_id=$1",[tagId]);
+      await root.query('UPDATE collection_config SET platforms=$1 WHERE singleton',[plan]);
+      await root.query('UPDATE runtime_configuration SET "values"=$1 WHERE singleton',[old]);
+    }
+  });
+
+  it('resolves a Bilibili directory with TikHub in the same lease after JustOneAPI code 300',async()=>{
+    const old=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values;
+    const item={platform:'bilibili',...work(1)} as const;
+    const registry=createCollectionRegistry(remoteConfig(),async url=>{
+      if (new URL(String(url)).hostname==='api.justoneapi.com') return Response.json({code:300});
+      return Response.json({code:200,data:{code:0,data:{
+        arc:{aid:'117822780939669',bvid:item.platformItemId,title:'技术',rights:{pay:0},state:0,videos:1},
+        pages:[{page:1,cid:111}],
+      }}});
+    });
+    try {
+      await root.query(`UPDATE runtime_configuration SET "values"=jsonb_set("values",'{collectionProvider.bilibili}',$1)
+        WHERE singleton`,[JSON.stringify({search:'tikhub',detail:'justone',fallback:'tikhub',media:'tikhub',autoSwitch:true})]);
+      await sync();
+      await due();
+      await page(async()=>({items:[item],hasMore:false}));
+      const articleId=(await articles())[0].article_id;
+      const lease=(await claim(worker,Number(articleId),'audio'))!;
+      const route=collectionRoute(registry,item.platform,lease.item.providers);
+      const result=await route.resolve(item,{signal:lease.signal,beforeRequest:()=>lease.beginRemoteRound(),
+        startCall:collectionRecorder(worker,code=>{throw new Error(code);}),origin:{topicId:tagId,articleId}});
+      expect(result).toMatchObject({from:'tikhub',candidate:{mediaKey:item.platformItemId,media:[{id:'111'}]}});
+      expect((await articles())[0].pending_plan.remote_rounds).toBe(1);
+      const calls=await root.query(`SELECT provider,reason,vendor_code,billing FROM provider_calls
+        WHERE article_id=$1 ORDER BY id`,[articleId]);
+      expect(calls.rows).toEqual([
+        {provider:'justone',reason:'regular',vendor_code:300,billing:'free'},
+        {provider:'tikhub',reason:'fallback',vendor_code:200,billing:'billable'},
+      ]);
+    } finally {
+      await root.query('DELETE FROM provider_calls WHERE topic_id=$1',[tagId]);
+      await root.query('UPDATE runtime_configuration SET "values"=$1 WHERE singleton',[old]);
+    }
+  });
 
   it('records all three attempts and reuses a manual DataXAPI page key across leases',async()=>{
     const old=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton')).rows[0].values;
