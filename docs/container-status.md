@@ -1,3 +1,7 @@
+## 验证码回执顺序（2026-12-31）
+
+API 复用现有 Redis 缓存，为每个手机号的摘要增加一个临时计数器。最后一次成功登记申请 5 分钟后自动过期。旧格式票据在剩余有效期内按原时间信息处理。无新容器、环境变量或数据库迁移，无需清理已有票据。未部署。
+
 ## 供应商接口健康检查（2026-12-31）
 
 复用 Scheduler、维护 Worker 和已有 Redis 缓存。维护 Worker 和开发、测试 API 统一读取 `HUAHUO_MESSAGE_URL`，复用现有 Auth 项目 elon 地址。Compose 只需填写一次。Kubernetes 的 Worker 从已有 `huahuo-api-env` 选取此键，缺失时只检查健康状态。无新增角色或 SQL 迁移。仅使用本机临时依赖验收，未部署。[检查机制](acceptance/data-providers.md#单接口技术健康)

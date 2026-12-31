@@ -61,7 +61,7 @@ Redis 按环境和队列前缀保存未恢复接口的首次发现时间和确�
 - TypeScript、ESLint、后端编译和 Admin 构建通过。2,342 项单元及契约测试通过，其中 [30 项健康检查用例](../../tests/unit/provider-health.test.ts)覆盖技术分类、重试去重、跨业务共享、异常时继续调用、只读查询、恢复观察、预算校验、缓存失效和由采集路由决定备用详情。测试使用模拟供应商响应。
 - [7 项通知用例](../../tests/unit/provider-health-notifications.test.ts)覆盖渠道和角色校验、消息脱敏、主动与被动告警合并、全部 33 个接口的消息长度、未知与恢复、拒收和投递不明、缓存登记失败。使用模拟值核对本地和云端 Compose 只向 API 和 Worker 注入同一地址，解析 Kubernetes 清单确认 Worker 仅引用该通知键。未向真实群发送消息。
 - [配置与并发测试](../../tests/integration/runtime-configuration.test.ts)在临时 PostgreSQL、Redis 和 Manticore 上验证共享地址。8 个维护 Worker 使用同一 Redis 并发处理两轮异常和两轮恢复，模拟 Auth 在指定地址收到一次告警和一次恢复。业务请求在异常时仍可发出，收到成功响应后更新技术状态。
-- 统一配置前，`node scripts/integration.mjs --ci-group=remaining` 曾有 849 项通过，14 项跳过。统一配置后两轮都在[短信并发用例](../../tests/integration/identity.test.ts#L605)复现旧请求晚完成仍返回成功的问题。该用例注入模拟发送器，不经过 Auth。与 `e8429ee9` 比对，开发、测试、生产环境共 15 组 API 配置结果一致。本次未修改验证码并发处理。
+- 统一配置前，`node scripts/integration.mjs --ci-group=remaining` 曾有 849 项通过，14 项跳过。统一配置后两轮都在[短信并发用例](../../tests/integration/identity.test.ts#L605)复现旧请求晚完成仍返回成功的问题。该用例注入模拟发送器，不经过 Auth。与 `e8429ee9` 比对，开发、测试、生产环境共 15 组 API 配置结果一致。随后单独修复了[同毫秒登记的验证码回执顺序](../progress.md#验证码回执顺序2026-12-31)。
 - 独立工作树无法建立 CodeGraph 索引，CLI 不可用。参考相同基线的调用图并按当前源码复核 Worker、采集路由、解析、取链、维护任务、Auth 投递和 Admin 读取路径。未连接真实供应商，未部署。
 
 ## 采集调用记录

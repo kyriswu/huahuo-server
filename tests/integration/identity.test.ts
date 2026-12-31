@@ -20,6 +20,7 @@ import { AdminService } from '../../src/modules/admin/service.js';
 import { hashPassword, mac } from '../../src/modules/identity/crypto.js';
 import * as identityCrypto from '../../src/modules/identity/crypto.js';
 import { IdentityService } from '../../src/modules/identity/service.js';
+import { OtpStore } from '../../src/modules/identity/otp-store.js';
 import { BearerCache } from '../../src/modules/identity/bearer-cache.js';
 import { fixtureAccessToken, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 import { SendSmsResponse, SendSmsResponseBody } from '@alicloud/dysmsapi20170525';
@@ -61,7 +62,7 @@ const send=async(app:FastifyInstance,url:string,payload?:object,headers:Record<s
 const auth=(s:Pick<Session, 'accessToken'>)=>({authorization:'Bearer '+s.accessToken});
 function otpKeys(phone:string) {
  const base=apiConfig.queuePrefix+':auth:otp:'+mac(secret,identityCrypto.normalizePhone(phone));
- return {active:base+':active',cooldown:base+':cooldown',receipt:(key:string)=>base+':receipt:'+mac(secret,key)};
+ return {active:base+':active',cooldown:base+':cooldown',sequence:base+':sequence',receipt:(key:string)=>base+':receipt:'+mac(secret,key)};
 }
 const skipCooldown=(phone:string)=>dependencies.bearerCache!.del(otpKeys(phone).cooldown);
 const nextPhone=()=>'1380000'+String(next++).padStart(4,'0');
@@ -608,6 +609,42 @@ describe('P02 real PG identity and scope',()=>{
    expect((await send(api,'/api/v1/auth/login',newer)).statusCode).toBe(200);
   }finally{await slow.pool.end();}
  });
+ it.each(['ordered','late','consumed','failed','legacy'] as const)(
+  'orders OTP confirmations with identical millisecond deadlines (%s)',async scenario=>{
+   const redis=dependencies.bearerCache!,phone=nextPhone(),keys=otpKeys(phone);
+   const store=new OtpStore(dependencies.cache,apiConfig.queuePrefix);
+   const phoneHash=mac(secret,identityCrypto.normalizePhone(phone)),ipHash=mac(secret,remote());
+   const request=(key:string)=>({id:randomUUID(),phoneHash,keyHash:mac(secret,key),mode:'live' as const});
+   const firstKey=randomUUID(),secondKey=randomUUID(),first=request(firstKey),second=request(secondKey);
+   await store.reserve(first,ipHash);
+   await expect(store.reserve(request(firstKey),ipHash)).rejects.toMatchObject({code:'SMS_DELIVERY_NOT_CONFIRMED'});
+   await expect(store.reserve(request(secondKey),ipHash)).rejects.toMatchObject({code:'SMS_RATE_LIMITED'});
+   await skipCooldown(phone);
+   await store.reserve(second,ipHash);
+   // Force the tie independently of Redis speed or host scheduling. Only shorten the later deadline.
+   const deadline=await redis.hget(keys.receipt(firstKey),'expires');
+   await redis.hset(keys.receipt(secondKey),'expires',deadline!);
+   expect(await redis.get(keys.sequence)).toBe('2');
+   expect(await redis.ttl(keys.sequence)).toBeGreaterThan(290);
+   expect(await redis.ttl(keys.sequence)).toBeLessThanOrEqual(300);
+   if(scenario==='legacy') await redis.hdel(keys.receipt(firstKey),'sequence');
+   if(scenario==='ordered' || scenario==='failed') await store.finish(first,'first-hash');
+   if(scenario==='failed'){
+    await store.finish(second,null);
+    await expect(store.consume(first,'first-hash')).resolves.toBeUndefined();
+    return;
+   }
+   await store.finish(second,'second-hash');
+   if(scenario==='consumed') await store.consume(second,'second-hash');
+   if(scenario!=='ordered') await expect(store.finish(first,'first-hash')).rejects.toMatchObject({statusCode:409,code:'SMS_CODE_EXPIRED'});
+   await expect(store.reserve(request(firstKey),ipHash)).rejects.toMatchObject({statusCode:409,code:'IDEMPOTENCY_KEY_EXPIRED'});
+   await expect(store.reserve(request(secondKey),ipHash)).resolves.toMatchObject({smsRequestId:second.id});
+   expect(await redis.get(keys.sequence)).toBe('2');
+   expect(await redis.hget(keys.active,'id')).toBe(second.id);
+   await expect(store.consume(first,'first-hash')).rejects.toMatchObject({statusCode:401,code:'SMS_CODE_EXPIRED'});
+   if(scenario!=='consumed') await store.consume(second,'second-hash');
+   await expect(store.consume(second,'second-hash')).rejects.toMatchObject({statusCode:401,code:'SMS_CODE_EXPIRED'});
+  });
  it('provider failures do not create usable OTP and missing configuration never claims success',async()=>{
   const bad=new IdentityService(poolFor(apiConfig),apiConfig,{limitCache:dependencies.cache,sms:{send:async()=>{throw new Error('private-provider-key');}}});
   const phone='13999990001',key=randomUUID();
@@ -766,10 +803,10 @@ describe('P02 real PG identity and scope',()=>{
    expect(code).toMatch(/^\d{6}$/);
    const redis=dependencies.bearerCache!,keys=otpKeys(phone);
    const active=await redis.hgetall(keys.active);
-   expect(active).toEqual({id:ticket.smsRequestId,mode:'live',hash:mac(secret,ticket.smsRequestId+':'+code),expires:expect.any(String)});
+   expect(active).toEqual({id:ticket.smsRequestId,mode:'live',hash:mac(secret,ticket.smsRequestId+':'+code),expires:expect.any(String),sequence:'1'});
    expect(await redis.ttl(keys.active)).toBeGreaterThan(290);
    expect(await redis.ttl(keys.active)).toBeLessThanOrEqual(300);
-   expect(await redis.hgetall(keys.receipt(key))).toEqual({id:ticket.smsRequestId,state:'sent',mode:'live',expires:active.expires});
+   expect(await redis.hgetall(keys.receipt(key))).toEqual({id:ticket.smsRequestId,state:'sent',mode:'live',expires:active.expires,sequence:active.sequence});
    expect(await redis.ttl(keys.receipt(key))).toBeGreaterThan(86390);
    const session=await service.login(loginBody({phone,smsRequestId:ticket.smsRequestId,code}),ip,randomUUID());
    expect(session.user.userId).toMatch(/^[a-f0-9-]{36}$/);

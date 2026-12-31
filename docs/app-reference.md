@@ -1,3 +1,7 @@
+## 验证码回执顺序（2026-12-31）
+
+只读核对 App `535fcb2` 的 `lib/features/auth/data/cd_http_auth_repository.dart` 第 48–61、81–89 行（SHA-256 前 16 位 `4ec571e9fc41c39e`）和 `presentation/cd_login_page.dart` 第 169–190 行。发码成功后保存 `smsRequestId` 并启动倒计时，登录提交该票据和验证码。申请序号只在服务端使用。未修改或运行 App。
+
 ## 供应商接口健康检查（2026-12-31）
 
 只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart:25,1145,1320`。资产导入仍走原有链接解析任务，原文访问仍传 `sourceUrl`。飞书告警仅由维护 Worker 发送，未运行或改动 App。
