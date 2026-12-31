@@ -1,3 +1,11 @@
+## 供应商告警卡片（2026-12-31）
+
+[接口异常与恢复](acceptance/data-providers.md#飞书接口异常与恢复通知)按状态分卡。接口异常与[账户余额低于 5 元](acceptance/provider-balances.md)使用橙色，并提及同一组负责人。绿色接口恢复通知不提及成员。维护 Worker 保留原有健康检查和业务路由边界，余额独立限频、去重。
+
+- CodeGraph 核对 Worker 入口和短信发送端。索引未覆盖新通知函数，本地 CLI 不可用，已按当前源码复查调度、模块目录、卡片组装、Redis 去重与 Auth 投递。
+- 类型检查、后端编译检查、ESLint、2,431 项单元与契约测试通过。隔离 PostgreSQL、Redis、Manticore 的 `node scripts/integration.mjs --ci-group=remaining` 通过 859 项，14 项按条件跳过。以模拟配置验证两套 Compose 及 Kubernetes 的 Worker 配置引用。
+- 已分别实测 elon 群的示例卡片展示及文本提及。最终橙色卡片提及和绿色恢复用模拟回执验证。未部署，未读取真实供应商账户或核实扣费。
+
 ## 采集按接口自动切换与 DataXAPI（2026-12-31）
 
 在管理后台按平台开启[自动切换供应商](acceptance/data-providers.md#采集供应商与自动切换)。旧配置默认关闭。采集 Worker 按搜索、详情、视频补查和取流分别判断，先复用已校验的数据，再按能力、凭据和健康状态选择接口。DataXAPI 接入 7 个采集接口。B 站目录仍由 JustOneAPI 或 TikHub 提供，DataXAPI 只能为确认的单 P 补取音轨。音频仍交现有 FunASR 服务处理。

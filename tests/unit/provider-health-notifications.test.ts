@@ -13,7 +13,7 @@ const justone=endpointId({provider:'justone',method:'GET',path:'/api/'+justOnePa
 const tikhub=endpointId({provider:'tikhub',method:'POST',path:tikHubCollection.douyinSearch});
 const datax=endpointId({provider:'dataxapi',method:'GET',path:dataXPaths.noteVideo});
 
-function fixture(){
+function fixture(providerMentionUserIds: string[] = []){
   const store=new Map<string,string>();
   const compareAndSet=vi.fn(async (_script:string,_count:number,key:string,expected:string,next:string)=>{
     if ((store.get(key)??'')!==expected) return 0;
@@ -26,8 +26,13 @@ function fixture(){
   const health=new ProviderHealth(settings.queuePrefix,cache);
   const send=vi.fn<typeof fetch>(async()=>Response.json({deliveryId:'wh_ok'}));
   const warn=vi.fn();
-  const tick=()=>createHealthNotifier(settings,cache,warn,send)!(health);
-  const message=(i=0)=>JSON.parse(String(send.mock.calls[i]![1]!.body)).text as string;
+  const tick=()=>createHealthNotifier({...settings,providerMentionUserIds},cache,warn,send)!(health);
+  const message=(i=0)=>{
+    const body=JSON.parse(String(send.mock.calls[i]![1]!.body));
+    expect(Object.keys(body)).toEqual(['card']);
+    expect(body.card.schema).toBe('2.0');
+    return JSON.stringify(body.card);
+  };
   return {health,compareAndSet,send,warn,tick,message};
 }
 afterEach(()=>{vi.restoreAllMocks();});
@@ -61,7 +66,7 @@ describe('provider health notifications via Auth elon',()=>{
   });
 
   it('merges current active and passive incidents, one line per physical endpoint, with no request data',async()=>{
-    const {health,send,tick,message,warn}=fixture();
+    const {health,send,tick,message,warn}=fixture(['ou_aa','ou_bb']);
     let now=Date.parse('2026-12-31T02:30:00Z');
     vi.spyOn(Date,'now').mockImplementation(()=>now);
     await health.publish(justone,{level:'ERROR',at:now});
@@ -76,14 +81,20 @@ describe('provider health notifications via Auth elon',()=>{
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0]![0]).toBe(url);
     const first=message();
-    expect(first).toContain('花火接口健康 · test');
-    expect(first).toContain('新增异常 2，恢复 0');
-    expect(first).toContain('北京时间 2026-12-31 10:30:00');
+    expect(first).toContain('花火服务端 · 接口异常');
+    expect(first).toContain('orange-50');
+    expect(first).toContain('2 个异常');
+    expect(first).toContain('检测时间（北京时间）');
+    expect(first).toContain('2026-12-31 10:30:00');
     expect(first.split(justOnePaths.douyin)).toHaveLength(2);
     expect(first).toContain('JustOneAPI · 抖音 · 作品详情');
-    expect(first).toContain('主动检查 · 官方报告 UNHEALTHY_ZERO');
-    expect(first).toContain('POST '+tikHubCollection.douyinSearch);
+    expect(first).toContain('潜在影响模块');
+    expect(first).toContain('内容采集、链接解析（链接识别）、链接管理');
+    expect(first).toContain('UNHEALTHY_ZERO');
+    expect(first).toContain('POST');
+    expect(first).toContain(tikHubCollection.douyinSearch);
     expect(first).toContain('实际调用 · 5 分钟内 3 组不同请求发生技术失败');
+    expect(first.match(/<at id=[^>]+><\/at>/g)).toEqual(['<at id=ou_aa></at>', '<at id=ou_bb></at>']);
     expect(first).not.toMatch(/private-content|user-url|user-id|hooks|DataXAPI/);
     now+=60_000;
     await health.reportResult({id:tikhub,at:now,outcome:'FAILURE',sample:'another'});
@@ -98,35 +109,76 @@ describe('provider health notifications via Auth elon',()=>{
     await health.reportResult({id:tikhub,at:now,outcome:'SUCCESS',sample:'request'});
     await health.reportResult({id:datax,at:now,outcome:'UNAVAILABLE',sample:'request'});
     await tick();
-    expect(message(1)).toContain('新增异常 1，恢复 1');
-    expect(message(1)).toContain('实际调用 · capability_paused');
-    expect(message(1)).toContain('恢复｜TikHub');
-    expect(message(1)).toContain('首次发现 2026-12-31 10:30:00，距今 6 分钟');
-    expect(message(1)).not.toContain('JustOneAPI');
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(message(1)).toContain('orange-50');
+    expect(message(1)).toContain('capability_paused');
+    expect(message(1)).toContain('<at id=ou_aa></at>');
+    expect(message(1)).not.toMatch(/JustOneAPI|TikHub/);
+    expect(message(2)).toContain('接口恢复');
+    expect(message(2)).toContain('green-50');
+    expect(message(2)).toContain('TikHub');
+    expect(message(2)).toContain('首次发现 2026-12-31 10:30:00，持续 6 分钟');
+    expect(message(2)).not.toMatch(/<at |ou_aa|ou_bb|JustOneAPI|DataXAPI/);
     now+=60_000;
     await health.publish(justone,{level:'HEALTHY',at:now});
     await tick();
     await tick();
-    expect(message(2)).toContain('恢复｜JustOneAPI');
+    expect(message(3)).toContain('1 个恢复');
     now+=60_000;
     await health.publish(justone,{level:'UNHEALTHY_ZERO',at:now});
     await tick();
-    expect(message(3)).toContain('异常｜JustOneAPI');
+    expect(message(4)).toContain('1 个异常');
     const keys=send.mock.calls.map(([,options])=>new Headers(options!.headers).get('Idempotency-Key'));
-    expect(new Set(keys).size).toBe(4);
+    expect(new Set(keys).size).toBe(5);
     expect(keys.every(key=>key?.startsWith('provider-health:'))).toBe(true);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('limits the three JustOneAPI example paths to the actual consuming module',async()=>{
+    const {health,tick,message,send}=fixture();
+    const paths=['/api/douyin/share-url-transfer/v1','/api/weixin-channels/get-video-basic-info/v1',
+      '/api/weixin-channels/get-video-download-url/v1'];
+    for (const path of paths) await health.publish(endpointId({provider:'justone',method:'GET',path}),
+      {level:'UNHEALTHY_ZERO',at:Date.now()});
+    await tick();
+    const preview=message();
+    expect(send).toHaveBeenCalledOnce();
+    expect(preview).toContain('链接解析（链接识别）');
+    expect(preview).toContain('3 个异常');
+    expect(preview).not.toMatch(/内容采集|链接管理|<at |测试预览/);
+    expect(preview.match(/UNHEALTHY_ZERO/g)).toHaveLength(1);
+    for(const path of paths) expect(preview.split(path)).toHaveLength(2);
+  });
+
+  it.each(['orange-50','green-50'])('only retries the rejected %s card when another one was delivered',async rejected=>{
+    const {health,tick,send,message,warn}=fixture(['ou_123']);
+    const now=Date.now();
+    await health.publish(justone,{level:'PAUSED',at:now});
+    await tick();
+    await health.publish(justone,{level:'HEALTHY',at:now+1});
+    await health.publish(datax,{level:'PAUSED',at:now+1});
+    send.mockImplementation(async(_url,init)=>String(init?.body).includes(rejected)
+      ? new Response(null,{status:400}) : Response.json({deliveryId:'wh_accepted'}));
+    await tick();
+    expect(send).toHaveBeenCalledTimes(3);
+    send.mockImplementation(async()=>Response.json({deliveryId:'wh_retried'}));
+    await tick();
+    await tick();
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(message(3)).toContain(rejected);
+    expect(message(3).includes('<at id=ou_123></at>')).toBe(rejected==='orange-50');
+    expect(warn.mock.calls).toEqual([['PROVIDER_HEALTH_NOTIFICATION_REJECTED']]);
   });
 
   it('fits all currently registered interfaces in a single Auth message',async()=>{
     const {health,send,message,tick,warn}=fixture();
     for (const id of registeredEndpoints.keys()) await health.publish(id,{level:'PAUSED',at:Date.now()});
     await tick();
-    expect(message()).toContain('新增异常 '+registeredEndpoints.size);
-    expect(message()).toContain('主动检查 · 官方已暂停接口');
+    expect(message()).toContain(registeredEndpoints.size+' 个异常');
+    expect(message()).toContain('供应商已暂停接口');
     for (const id of registeredEndpoints.keys()) await health.publish(id,{level:'HEALTHY',at:Date.now()});
     await tick();
-    expect(message(1)).toContain('恢复 '+registeredEndpoints.size);
+    expect(message(1)).toContain(registeredEndpoints.size+' 个恢复');
     expect(send).toHaveBeenCalledTimes(2);
     expect(warn).not.toHaveBeenCalled();
   });

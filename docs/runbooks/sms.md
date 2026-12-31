@@ -31,7 +31,7 @@ Compose 只向 API 注入短信参数；Admin/Scheduler/Migrate 不新增短信�
 
 飞书群收到环境、脱敏手机号、六位验证码和有效期。所有符合现有手机号格式的号码均可用于测试。飞书票据只能在启用飞书的 API 实例登录或重放，正式环境仅接受真实短信票据。测试环境使用独立于正式环境的身份库和 JWT 密钥。
 
-通知传输由 `src/integrations/auth-messages.ts` 的 `AuthMessages` 统一提交 `{text}`，携带验证码请求 ID 作为 `Idempotency-Key`，验证 Auth 的 `deliveryId`。超时或投递不明不自动重发，避免同一验证码重复发送。API 私密配置从旧两个飞书变量迁移到 `HUAHUO_MESSAGE_URL`；旧变量已停止读取。
+验证码由 `src/integrations/auth-messages.ts` 的 `AuthMessages` 使用 `{text}` 提交，携带验证码请求 ID 作为 `Idempotency-Key`，验证 Auth 的 `deliveryId`。超时或投递不明不自动重发，避免同一验证码重复发送。API 私密配置从旧两个飞书变量迁移到 `HUAHUO_MESSAGE_URL`；旧变量已停止读取。
 
 ### 指定号码的登录验证码
 

@@ -1,3 +1,7 @@
+## 供应商告警卡片（2026-12-31）
+
+维护 Worker 沿用 Redis、Auth 的 elon 地址和原有任务。Compose 及 Kubernetes Worker 从私密配置读取 `PROVIDER_BALANCE_MENTION_USER_IDS`。无需新增角色或迁移。[配置说明](acceptance/provider-balances.md#指定群成员)
+
 ## 验证码回执顺序（2026-12-31）
 
 API 复用现有 Redis 缓存，为每个手机号的摘要增加一个临时计数器。最后一次成功登记申请 5 分钟后自动过期。旧格式票据在剩余有效期内按原时间信息处理。无新容器、环境变量或数据库迁移，无需清理已有票据。未部署。

@@ -1,3 +1,7 @@
+## 供应商告警卡片（2026-12-31）
+
+只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart` 第 25、1145、1320 行。链接解析和原文地址的客户端契约保持不变。未运行或修改 App。
+
 ## 采集按接口自动切换与 DataXAPI（2026-12-31）
 
 只读核对 App `535fcb2` 的 `lib/features/home/presentation/cd_home_page.dart:79`「今日推送」入口，文件 SHA-256 为 `1ba1c32ebccaa83b86e803508658f6ace3b5b6f154b0cc83938afe3ced8ee639`。供应商配置、接口健康、调用记录与搜索进度留在管理后台和服务端。客户端无需传供应商标识、游标或凭据，公开 API 契约未变。未运行或改动 App。

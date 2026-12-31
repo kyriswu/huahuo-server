@@ -54,6 +54,7 @@ export interface AppConfig {
   smsAliyun?: AliyunOtpConfig;
   smsAuth?: AuthOtpConfig;
   authMessageUrl?: string;
+  providerMentionUserIds?: string[];
   feishuLogin?: FeishuLoginConfig;
   appEnv: string; agreementVersion: string; privacyVersion: string; adminOrigin: string;
   adminLanOrigin?: string;
@@ -296,6 +297,11 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     try { authMessageUrl = validateAuthMessageUrl(messageUrl); }
     catch { fail('HUAHUO_MESSAGE_URL'); }
   }
+  const providerMentionUserIds = healthNotifications && authMessageUrl
+    ? [...new Set((env.PROVIDER_BALANCE_MENTION_USER_IDS ?? '').split(',').map(id=>id.trim()).filter(Boolean))]
+    : [];
+  if (providerMentionUserIds.length > 20 || providerMentionUserIds.some(id =>
+    !/^[A-Za-z0-9_-]{1,128}$/.test(id) || id.toLowerCase()==='all')) fail('PROVIDER_BALANCE_MENTION_USER_IDS');
   const smsAuth: AuthOtpConfig | undefined = authOtp && authMessageUrl
     ? { messageUrl: authMessageUrl, environment: appEnv } : undefined;
   if(env.ENABLE_DEMO_TASKS==='true'&&appEnv==='production')fail('ENABLE_DEMO_TASKS');
@@ -364,7 +370,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
       ...(jwtPublicKey ? { publicKeyPem: jwtPublicKey } : {}),
     },
     gatewayStudio,
-    ...(healthNotifications && authMessageUrl && { authMessageUrl }),
+    ...(healthNotifications && authMessageUrl && { authMessageUrl, providerMentionUserIds }),
     smsAliyun, smsAuth, appEnv,
     agreementVersion: env.USER_AGREEMENT_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     privacyVersion: env.PRIVACY_POLICY_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
