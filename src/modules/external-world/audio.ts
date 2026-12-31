@@ -9,7 +9,8 @@ import { WorldProviderError } from './provider.js';
 
 const playbackHosts: Record<Platform, RegExp> = {
   bilibili: /(?:^|\.)bilivideo\.(?:com|cn)$|^upos-[a-z0-9-]+\.akamaized\.net$/u,
-  xiaohongshu: /(?:^|\.)xhscdn\.com$/u,
+  // Only the two additional video hosts verified with complete RedNote samples.
+  xiaohongshu: /(?:^|\.)xhscdn\.com$|^sns-v(?:11|28)\.rednotecdn\.com$/u,
   douyin: /(?:^|\.)(?:(?:zjcdn|amemv|douyin|douyinvod|bytevod|byteimg)\.com|bytecdn\.cn)$/u,
 };
 

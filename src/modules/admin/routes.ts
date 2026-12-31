@@ -29,6 +29,7 @@ import type {ProcessingNodes} from '../processing-nodes/service.js';
 import type {ProcessingNode} from '../processing-nodes/model.js';
 import type { ProviderStatus } from '../../integrations/data-providers/status.js';
 import { registerProviderRoutes } from '../data-providers/admin-routes.js';
+import { registerCallRoutes } from '../data-providers/call-routes.js';
 import type {RuntimeSettings} from '../runtime-settings/service.js';
 import type {Category,Values} from '../runtime-settings/registry.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
@@ -75,6 +76,7 @@ export function registerAdminRoutes(
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
  registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool,configuration.tagFiles),{auth,csrf,scope});
  registerProviderRoutes(app,configuration.settings,configuration.providers,{auth,csrf,scope});
+ registerCallRoutes(app,tasks.pool,{auth,csrf,scope});
  registerCollectionConfigRoutes(app,new CollectionConfig(tasks.pool),{auth,csrf,scope});
  registerClientLogAdmin(app,tasks.pool,config,{auth,scope});
  registerDiagnosticRoutes(app,{auth,csrf,scope},config,configuration.diagnostics,configuration.threads);

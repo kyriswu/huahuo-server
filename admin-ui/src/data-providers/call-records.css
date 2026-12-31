@@ -1,0 +1,88 @@
+.call-records, .call-controls { display:grid; min-width:0; gap:16px; }
+.call-records { grid-template-columns:minmax(0,1fr); }
+.call-line, .call-actions, .call-rate { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.call-line, .call-rate { justify-content:space-between; }
+.call-help, .call-records small, .call-rate small {
+  display:block; color:var(--text-secondary); font-size:12px; line-height:1.7;
+}
+.call-controls { padding:16px; gap:12px; }
+.call-controls .ant-select { min-width:118px; }
+.call-controls .ant-input-affix-wrapper { width:200px; }
+.call-controls .call-actions:last-child .ant-select { flex:1; }
+.call-controls input[type="date"] {
+  font:inherit; height:var(--input-height); padding-inline:10px;
+  background:var(--card); border:1px solid var(--border); border-radius:var(--radius-control);
+}
+.call-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.call-stats section { padding:16px; overflow-wrap:anywhere; }
+.call-stats strong {
+  display:block; margin:6px 0; font-size:24px; line-height:1.3; font-variant-numeric:tabular-nums;
+}
+.call-stats section:first-child strong, .call-results b { color:var(--primary); }
+.call-results { overflow:hidden; }
+.call-results .ant-empty, .call-results .ant-skeleton { padding-block:32px; }
+.call-scroll { overflow:auto; }
+.call-scroll table { width:100%; text-align:right; font-size:13px; font-variant-numeric:tabular-nums; }
+.call-scroll th, .call-scroll td { white-space:nowrap; padding:12px; border-bottom:1px solid var(--divider); }
+.call-scroll th { color:var(--text-secondary); font-weight:500; background:var(--table-head); }
+.call-scroll tr:last-child td { border-bottom:0; }
+.call-scroll tbody tr:hover { background:var(--table-hover); }
+.call-scroll tr > :nth-child(-n+2), .call-detail-table tr > :nth-child(3) { text-align:left; }
+.call-scroll td:nth-child(2), .call-detail-table td:nth-child(3) {
+  white-space:normal; overflow-wrap:anywhere; min-width:130px; max-width:300px;
+}
+.call-detail-table td:nth-child(3) { min-width:85px; max-width:180px; }
+.call-scroll .ant-btn { padding-inline:0; }
+.call-records code, .call-detail code, .call-rate code {
+  display:block; font:12px/1.55 var(--font-data); color:var(--text-secondary); overflow-wrap:anywhere;
+}
+.call-pages { padding:12px 16px; border-top:1px solid var(--divider); justify-content:flex-end; }
+.call-rate { padding-block:12px; border-bottom:1px solid var(--divider); }
+.call-rate > div:first-child { flex:1 1 220px; min-width:0; }
+.call-detail p { margin-top:12px; overflow-wrap:anywhere; }
+
+@media (max-width:1024px) {
+  .call-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:760px) {
+  .call-controls, .call-stats section { padding:12px; }
+  .call-controls .call-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .call-controls .call-actions:first-child .ant-select { grid-column:1/-1; }
+  .call-controls .ant-input-affix-wrapper { width:100%; }
+  .call-controls input[type="date"], .call-controls .ant-select { min-width:0; width:100%; padding-inline:4px; }
+  .call-stats { gap:8px; }
+  .call-stats strong { font-size:20px; }
+  .call-line > .call-actions { gap:6px; }
+  .call-line > .call-actions .ant-btn { padding-inline:10px; }
+  .call-scroll thead { display:none; }
+  .call-scroll table, .call-scroll tbody { display:block; }
+  .call-scroll tr {
+    display:grid; padding:16px; gap:10px; grid-template-columns:repeat(2,minmax(0,1fr));
+    border-bottom:1px solid var(--divider);
+  }
+  .call-scroll tr:last-child { border:0; }
+  .call-scroll tr > td:nth-child(n) {
+    white-space:normal; overflow-wrap:anywhere; min-width:0; max-width:none; padding:0; text-align:left; border:0;
+  }
+  .call-scroll td:nth-child(1), .call-scroll td:nth-child(2) { grid-column:1/-1; }
+  .call-scroll td:first-child small { display:inline; margin-left:8px; }
+  .call-scroll td:last-child { align-self:end; justify-self:end; }
+  .call-scroll td::before { display:block; color:var(--text-secondary); font-size:12px; }
+  .call-scroll td:nth-child(3)::before { content:"记录数"; }
+  .call-scroll td:nth-child(4)::before { content:"计费数"; }
+  .call-scroll td:nth-child(5)::before { content:"单价"; }
+  .call-scroll td:nth-child(6)::before { content:"原币估算"; }
+  .call-scroll td:nth-child(7)::before { content:"人民币估算"; }
+  .call-detail-table td:nth-child(3)::before { content:"主题 / 原因"; }
+  .call-detail-table td:nth-child(4)::before { content:"请求结果"; }
+  .call-detail-table td:nth-child(6)::before { content:"计费状态"; }
+}
+.call-rate-filters { margin:12px 0; color:var(--text-secondary); }
+.call-rate-filters .ant-select { min-width:128px; }
+.call-rate-list { max-height:54dvh; overflow:auto; overscroll-behavior:contain; }
+.call-rate-value { text-align:right; font-variant-numeric:tabular-nums; }
+.call-rate-value span { font-size:12px; color:var(--text-secondary); }
+@media (max-width:560px) {
+  .call-rate .call-actions { width:100%; justify-content:space-between; }
+  .call-rate-value { text-align:left; }
+}

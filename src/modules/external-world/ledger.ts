@@ -21,6 +21,7 @@ type Completion =
 interface Item {
   asr_material?: { material:WorldMaterial; mediaHash:string } | null;
   article_id:string;
+  source_key?:string;
   platform:Platform;
   providers?:unknown;
   platform_item_id:string;

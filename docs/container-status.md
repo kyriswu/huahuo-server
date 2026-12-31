@@ -1,3 +1,7 @@
+## 采集调用记录（2026-12-31）
+
+[0105](../migrations/0105_provider_calls.sql) 新增采集调用明细和标准价表。[0106](../migrations/0106_provider_call_price_basis.sql) 追加可空的单价依据，保留旧记录。复用现有维护 Worker，无新增容器或环境变量。独立 PostgreSQL 17 上完成 0104 → 0105 → 0106 及幂等复跑。发布时需将 0105 和 0106 纳入实际发布清单并先完成迁移，再启用新版 Worker 和 Admin。本次未部署。
+
 ## 资产自动命名（2026-12-29）
 
 API 回调和 Worker 处理转写时均可创建标题任务。Worker 复用纲要任务的执行身份。无数据库迁移、配置或容器拓扑变更。已用本机临时 PostgreSQL、Redis 和 Manticore 验证，未部署。

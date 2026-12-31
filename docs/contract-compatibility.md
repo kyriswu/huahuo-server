@@ -1,3 +1,7 @@
+## 采集调用记录（2026-12-31）
+
+仅管理端新增 `GET /admin/api/v1/link-providers/calls` 和 `GET/PUT /admin/api/v1/link-providers/calls/rates`。管理会话查询，超级管理员写入需 CSRF 与版本校验。价目含价格依据和仅比价标识，比价项不可修改。客户端公开 API 契约未变。[记录及保留期](acceptance/data-providers.md#采集调用记录)
+
 ## 原文访问仅传 sourceUrl（2026-12-29）
 
 `GET /api/v1/links/open` 只接受一个必填的 `sourceUrl`。旧的业务 ID 组合与签名引用均返回 400。保留当前登录会话校验，取消文章与资产归属查询。302 读取 Location，200 HTML 提示无法访问。[App 接入](acceptance/external-links.md#接入方式)

@@ -65,7 +65,7 @@ function bilibiliDetail(data: Row, id: string): WorldCandidate {
   // NO VIDEO is a billable success, but cannot qualify as a public work.
   requireWork(data.message !== 'NO VIDEO' && aid);
   requirePublic(data, object(data.ugc_season), info, dash);
-  const {material, bvid, cids} = biliManifest({videoData:video}, id);
+  const {material, bvid, cids, declaredParts} = biliManifest({videoData:video}, id);
   const current = data.p === undefined ? 1 : Number(decimalId(data.p));
   const cid = cids[current-1];
   const declared = [data.cid, video.cid, info.cid, dash.cid].filter(value => value !== undefined);
@@ -82,7 +82,7 @@ function bilibiliDetail(data: Row, id: string): WorldCandidate {
       if (!(error instanceof WorldProviderError) || error.code !== 'WORLD_PLAYBACK_UNAVAILABLE') throw error;
     }
   }
-  return {material, mediaKey:bvid, media:cids.map(part => ({id:part, urls:part === cid ? urls : []}))};
+  return {material, mediaKey:bvid, declaredParts, media:cids.map(part => ({id:part, urls:part === cid ? urls : []}))};
 }
 
 export function createJustOneAdapter(token: string, fetchImpl: typeof fetch = fetch, record?:RecordCall): CollectionAdapter {

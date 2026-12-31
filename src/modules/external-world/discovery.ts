@@ -228,7 +228,7 @@ async function listPage(provider: Omit<WorldProvider,'detail'>, topic: Topic, sc
   const {platform, keyword, tagId} = topic;
   const limit = Math.min(maxPageSize, topic.quota - scan.valid_count);
   const page = await provider.list({platform, keyword, tagId, limit, page:scan.next_page, offset:scan.items_seen,
-    cursor:scan.cursor}, signal, topic.providers);
+    cursor:scan.cursor,retry:scan.attempts>0}, signal, topic.providers);
   signal.throwIfAborted();
   if (!page || !Array.isArray(page.items) || typeof page.hasMore !== 'boolean') {
     throw new WorldProviderError('WORLD_PAGE_INVALID');

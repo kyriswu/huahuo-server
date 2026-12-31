@@ -8,6 +8,7 @@ import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { discoverWorldPage, mayFetchWorldDetail, syncWorldSources } from '../../src/modules/external-world/discovery.js';
 import { createRemoteWorldProvider } from '../../src/modules/external-world/remote.js';
+import { collectionRecorder } from '../../src/modules/data-providers/call-ledger.js';
 import { claim } from '../../src/modules/external-world/ledger.js';
 import { coolingDown, recordFailure } from '../../src/modules/external-world/backoff.js';
 import { ManticoreWorldStore } from '../../src/integrations/search-index/world.js';
@@ -122,7 +123,7 @@ describe('world discovery with real scheduler and worker roles and an authorized
       MANTICORE_TOKEN:'f'.repeat(64),MANTICORE_URL:'http://manticore.invalid:9308'});
     const routes:string[]=[];
     const aid='115888999333444', bvid='BV1L7SFzvEvh';
-    const remote = createRemoteWorldProvider(config,{fetchImpl:async url=>{
+    const remote = createRemoteWorldProvider(config,{startCall:collectionRecorder(worker,code=>{throw new Error(code);}),fetchImpl:async url=>{
       const u = new URL(String(url));
       routes.push(u.pathname);
       if (u.hostname==='api.justoneapi.com') {
@@ -151,12 +152,16 @@ describe('world discovery with real scheduler and worker roles and an authorized
       await due();
       await discoverWorldPage(worker,key,remote);
       expect(routes).toEqual(['/api/v1/bilibili/app/fetch_search_by_type','/api/bilibili/search-video/v2']);
+      const receipts=await root.query('SELECT provider,topic_name,page,billing,price_basis,unit_price FROM provider_calls WHERE topic_id=$1 ORDER BY id',[tagId]);
+      expect(receipts.rows).toEqual(['tikhub','justone'].map(provider=>({provider,topic_name:'技术',page:1,billing:'billable',
+        price_basis:provider==='tikhub'?'published':'reference',unit_price:provider==='tikhub'?'0.001000':'0.100000'})));
       const works = await articles();
       expect(works).toHaveLength(1);
       const current = await claim(worker,Number(works[0].article_id));
       await select('tikhub');
       expect(current?.item.providers).toMatchObject({search:'justone',detail:'justone'});
     } finally {
+      await root.query('DELETE FROM provider_calls WHERE topic_id=$1',[tagId]);
       await root.query('UPDATE runtime_configuration SET "values"=$1 WHERE singleton',[old]);
     }
   });
@@ -166,7 +171,7 @@ describe('world discovery with real scheduler and worker roles and an authorized
     for (let round=1;round<=3;round++) {
       await due();
       await expect(discoverWorldPage(worker,key,{...provider,revision:'v'+round,
-        list:async()=>{ throw new WorldProviderError('WORLD_PROVIDER_UNAVAILABLE'); }}))
+        list:async input=>{ expect(input.retry).toBe(round>1);throw new WorldProviderError('WORLD_PROVIDER_UNAVAILABLE'); }}))
         .rejects.toThrow('WORLD_PROVIDER_UNAVAILABLE');
       expect((await source()).scan_state).toMatchObject({requests:round,attempts:round});
     }

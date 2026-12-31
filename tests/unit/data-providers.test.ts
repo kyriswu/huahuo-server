@@ -18,6 +18,10 @@ describe('shared data provider catalog',()=>{
     expect(posts.sort()).toEqual(['/api/v1/douyin/search/fetch_video_search_v2','/api/v1/wechat_mp/v2/fetch_article_detail_h5']);
     expect(operations.filter(item=>item.path==='/api/douyin/get-video-detail/v2').map(row=>row.module).sort())
       .toEqual(['access','collection','import']);
+    expect(operations.filter(item=>item.path==='/api/v1/douyin/web/fetch_one_video').map(row=>row.module).sort())
+      .toEqual(['access','import']);
+    expect(operations.filter(item=>item.path==='/api/v1/douyin/app/v3/fetch_one_video').map(row=>row.module))
+      .toEqual(['collection']);
   });
   it('does not infer remote share or collection capabilities from import coverage',()=>{
     expect(vendorsFor('xiaohongshu','resolve')).toContain('dataxapi');

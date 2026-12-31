@@ -70,6 +70,23 @@ describe('external world audio', () => {
     await expect(access(dirname(vi.mocked(extractLocalAudio).mock.calls[0]![0]))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('accepts the two verified RedNote video hosts and checks the next hop',async()=>{
+    reply(302,{location:'https://sns-v28.rednotecdn.com/second'});
+    reply(200);
+    const result=await extract('xiaohongshu',['https://sns-v11.rednotecdn.com/first'],signal);
+    expect(result).toEqual(wav);
+    expect(vi.mocked(lookup).mock.calls.map(call=>call[0])).toEqual(['sns-v11.rednotecdn.com','sns-v28.rednotecdn.com']);
+  });
+
+  it('excludes unverified RedNote subdomains, host lookalikes and redirects before DNS',async()=>{
+    reply(302,{location:'https://other.rednotecdn.com/file'});
+    const urls=['https://sns-v12.rednotecdn.com/file','https://sub.sns-v11.rednotecdn.com/file',
+      'https://sns-v28.rednotecdn.com.example/file','https://sns-v11.rednotecdn.com/file'];
+    await expect(extract('xiaohongshu',urls,signal)).rejects.toMatchObject({code:'WORLD_MEDIA_UNAVAILABLE'});
+    expect(vi.mocked(lookup).mock.calls.map(call=>call[0])).toEqual(['sns-v11.rednotecdn.com']);
+    expect(extractLocalAudio).not.toHaveBeenCalled();
+  });
+
   it('rejects paths, userinfo, off-platform hosts and off-platform redirects before DNS', async () => {
     reply(302, { location: 'https://xhscdn.com.example/outside' });
     const urls = ['/tmp/video', 'file:///etc/passwd', 'https://user@xhscdn.com/x', 'https://xhscdn.com:9000/x',

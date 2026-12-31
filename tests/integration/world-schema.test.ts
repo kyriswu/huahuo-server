@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
+import { callCleaner, cleanExpiredProviderCalls, callCutoff } from '../../src/modules/data-providers/call-ledger.js';
+import { callReport } from '../../src/modules/data-providers/call-report.js';
 
 function isolated(role: 'migration' | 'scheduler' | 'worker' | 'admin' | 'api') {
   const url = new URL(process.env[`TEST_DATABASE_${role.toUpperCase()}_URL`] ?? '');
@@ -26,6 +28,34 @@ beforeAll(() => migrate(config), 20000);
 afterAll(async () => { await Promise.all([owner, scheduler, worker, admin, api].map(pool => pool.end())); });
 
 describe('world ingestion tables and runtime grants', () => {
+  it('keeps the six-month boundary day, hides expired calls immediately and purges in bounded batches',async()=>{
+    const path='/api/fixture/retention';
+    try {
+      // 1,001 expired rows, one exactly at the cutoff and one just after it.
+      await owner.query(`INSERT INTO provider_calls(started_at,module,provider,platform,capability,label,method,path,currency,cny_rate,reason)
+        SELECT ${callCutoff} + i*interval '1 millisecond','collection','tikhub','douyin','search','测试','POST',$1,'USD',7,'regular'
+        FROM generate_series(-1001,1) AS i`,[path]);
+      const report=await callReport(admin,{from:'2020-01-01',to:'2099-12-31',path});
+      expect(report.totals).toMatchObject({calls:2,unknown:2,estimatedCny:null});
+      const clean=callCleaner(worker);
+      const lock=await owner.connect();
+      try {
+        await lock.query('BEGIN');
+        await lock.query('SELECT id FROM provider_calls WHERE path=$1 ORDER BY started_at LIMIT 1 FOR UPDATE',[path]);
+        expect(await cleanExpiredProviderCalls(worker)).toBe(1000);
+        await clean();
+        expect((await lock.query('SELECT id FROM provider_calls WHERE path=$1',[path])).rowCount).toBe(3);
+      } finally {await lock.query('ROLLBACK');lock.release();}
+      await clean();
+      expect(await cleanExpiredProviderCalls(worker)).toBe(0);
+      expect((await owner.query('SELECT id FROM provider_calls WHERE path=$1',[path])).rowCount).toBe(2);
+      for(const role of [api,scheduler]) {
+        await expect(role.query('SELECT id FROM provider_calls LIMIT 0')).rejects.toMatchObject(denied);
+      }
+      await expect(admin.query('DELETE FROM provider_calls WHERE false')).rejects.toMatchObject(denied);
+      await expect(worker.query('UPDATE provider_call_rates SET unit_price=1 WHERE false')).rejects.toMatchObject(denied);
+    } finally {await owner.query('DELETE FROM provider_calls WHERE path=$1',[path]);}
+  });
   it('preserves legacy discovery and lease writes across audio handoff', async () => {
     const tx=await worker.connect();
     const id=randomUUID();

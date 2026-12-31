@@ -91,6 +91,17 @@ function fixture(item:WorldItem,...responses:unknown[]) {
 }
 
 describe('external world remote provider with simulated vendors, cache, audio and handoff',()=>{
+  it.each([false,true])('uses TikHub search media before buying a detail refresh (expired URL: %s)',async stale=>{
+    const {provider,lease,steps,state,read}=fixture(dy,tik(search.data),tik(detail.data));
+    const policy={search:'tikhub',detail:'tikhub',fallback:null,media:null};
+    lease.item.providers=policy;
+    const page=await provider.list(first,lease.signal,policy);
+    await page.cacheSelected!([aweme]);
+    state.badDownloads=stale?1:0;
+    await expect(read()).resolves.toBe('waiting_asr');
+    expect(steps).toEqual(['fetch_video_search_v2','/search.mp4',...(stale?['fetch_one_video','/detail.mp4']:[])]);
+  });
+
   it('defers playback writes until selection and writes at most once per selected ID',async()=>{
     const hits=search.data.business_data;
     const {provider,lease,cache}=fixture(dy,{...search,data:{...search.data,business_data:[...hits,...hits]}});
@@ -128,7 +139,7 @@ describe('external world remote provider with simulated vendors, cache, audio an
     lease.item.providers=undefined;
     state.badDownloads=1;
     expect(await read()).toBe('waiting_asr');
-    expect(steps).toEqual(['v2','/alternative.m4s','fetch_video_playurl-111','/111.m4s']);
+    expect(steps).toEqual(['v2','/alternative.m4s','fetch_video_play_info','/111.m4s']);
   });
 
   it('only consults the alternative detail endpoint on transient failures, never on a restricted work',async()=>{
@@ -242,6 +253,23 @@ describe('external world remote provider with simulated vendors, cache, audio an
     await expect(prepare()).resolves.toMatchObject({parts:[{part:'body',origin:'platform',text:'图文正文'}]});
     expect(steps).toEqual(['get_note_detail']);
     expect(cache.set).not.toHaveBeenCalled();
+  });
+
+  it.each([false,true])('refreshes a selected video directly only when the cached URL fails (expired: %s)',async stale=>{
+    const id='697c0eee000000000a03c308';
+    const item:WorldItem={platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
+    const note={id,type:'video',title:'网球',video:{url:'https://sns-v11.rednotecdn.com/search.mp4'}};
+    const page = {items:[{model_type:'note',note}],has_more:false};
+    const refresh = [{note_list:[{...note,video:{url:'https://sns-v28.rednotecdn.com/refreshed.mp4'}}]}];
+    const {provider,lease,prepare,read,steps,state}=fixture(item,tik(page),tik(refresh));
+    const policy={search:'tikhub',detail:'tikhub',fallback:null,media:null};
+    lease.item.providers=policy;
+    const result=await provider.list({...first,platform:item.platform},lease.signal,policy);
+    await result.cacheSelected!([id]);
+    await expect(prepare()).resolves.toBe('transcribe');
+    state.badDownloads=stale?1:0;
+    await expect(read()).resolves.toBe('waiting_asr');
+    expect(steps).toEqual(['search_notes','/search.mp4',...(stale?['get_video_note_detail','/refreshed.mp4']:[])]);
   });
 
   it('hands a mixed-feed video to the audio worker without a second lookup',async()=>{

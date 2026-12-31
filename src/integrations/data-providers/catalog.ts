@@ -13,10 +13,13 @@ export const justOneSearch = {
 };
 export const tikHubCollection = {
   douyinSearch:'/api/v1/douyin/search/fetch_video_search_v2',
+  douyinDetail:'/api/v1/douyin/app/v3/fetch_one_video',
   noteSearch:'/api/v1/xiaohongshu/app_v2/search_notes',
   noteDetail:'/api/v1/xiaohongshu/app_v2/get_note_detail',
+  noteVideoDetail:'/api/v1/xiaohongshu/app_v2/get_video_note_detail',
   biliSearch:'/api/v1/bilibili/app/fetch_search_by_type',
   biliDetail:'/api/v1/bilibili/app/fetch_one_video',
+  biliSinglePlay:'/api/v1/bilibili/web/fetch_video_play_info',
 };
 export const transferPath = (source:Source) => source+'/share-url-transfer/v1';
 export const justOnePaths = {
@@ -90,10 +93,12 @@ for (const source of ['xiaohongshu','douyin','bilibili'] as const) {
 register('xiaohongshu','justone','detail','/api/'+justOnePaths.noteVideo,'视频补查');
 register('xiaohongshu','tikhub','search',tikHubCollection.noteSearch);
 register('xiaohongshu','tikhub','detail',tikHubCollection.noteDetail);
+register('xiaohongshu','tikhub','detail',tikHubCollection.noteVideoDetail,'视频补查');
 register('douyin','tikhub','search',tikHubCollection.douyinSearch,'关键词搜索','POST');
-register('douyin','tikhub','detail',tikHubPaths.douyin);
+register('douyin','tikhub','detail',tikHubCollection.douyinDetail);
 register('bilibili','tikhub','search',tikHubCollection.biliSearch);
 register('bilibili','tikhub','detail',tikHubCollection.biliDetail);
+register('bilibili','tikhub','media',tikHubCollection.biliSinglePlay,'单 P 取流');
 register('bilibili','tikhub','media',tikHubPaths.bilibiliPlay,'分 P 取流');
 
 export const operations:Operation[] = [

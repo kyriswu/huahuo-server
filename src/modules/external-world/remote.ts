@@ -1,4 +1,5 @@
 import type { RecordCall } from '../../integrations/data-providers/catalog.js';
+import type { CollectionContext, StartCall } from '../../integrations/collection/types.js';
 import type { Lease } from './ledger.js';
 import type { AppConfig } from '../../config/config.js';
 import { digest, seal, unseal } from '../../lib/crypto.js';
@@ -12,6 +13,7 @@ import { collectionRoute, searchRevision, type ResolvedWork } from './routing.js
 import { canonicalWorkUrl, WorldProviderError, type WorldItem, type WorldProvider, type WorldMaterial } from './provider.js';
 
 export interface RemoteDependencies {
+  startCall?:StartCall;
   registry?: CollectionRegistry;
   record?: RecordCall;
   cache?: Dependencies['cache'];
@@ -76,7 +78,10 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
       await lease.beginRemoteRound();
     };
     const route = collectionRoute(registry,item.platform,lease.item.providers);
-    const ctx = {signal,beforeRequest};
+    const ctx:CollectionContext = {signal,beforeRequest,startCall:deps.startCall,origin:{
+      topicId:lease.item.source_key?.split(':topic:')[1],articleId:lease.item.article_id,
+      reason:lease.item.attempts>0?'retry':'regular',
+    }};
     signal.throwIfAborted();
     const cached = await playback.get(item,route.cacheVersion);
     return {guard,beforeRequest,ctx,route,cached,lease};
@@ -94,7 +99,9 @@ export function createRemoteWorldProvider(config:AppConfig, deps:RemoteDependenc
     remote:true, platforms, searchRevision,
     async list(input,signal,providers) {
       const route = collectionRoute(registry,input.platform,providers);
-      const page = await route.search(input,{signal});
+      const page = await route.search(input,{signal,startCall:deps.startCall,origin:{
+        topicId:input.tagId,page:input.page,reason:input.retry?'retry':'regular',
+      }});
       return {...page,items:page.items.map(({sourceUrl,platformItemId})=>({sourceUrl,platformItemId})),
         async cacheSelected(ids) {
           const selected = new Set(ids);
