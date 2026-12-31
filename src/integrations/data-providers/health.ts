@@ -14,6 +14,7 @@ export interface Observation {
 export interface HealthReader {
   getStatus(id:string):Promise<HealthStatus>;
   getStatuses(ids:string[]):Promise<Record<string,HealthStatus>>;
+  snapshots?(ids:string[]):Promise<Map<string,HealthSnapshot>>;
 }
 
 // The transport only reports completed attempts. It never asks for permission.
@@ -39,13 +40,23 @@ const compareAndSet = `
   redis.call('SET',KEYS[1],ARGV[2],'EX',86400)
   return 1`;
 
-export function officialReport(official?:Official) {
+export function officialReport(official?:Official):Pick<HealthSnapshot,'level'|'checked'> {
   if (!official || !Number.isFinite(official.at) || !officialLevels.includes(official.level)) return {level:null,checked:null};
   const age=Date.now()-official.at;
   return {level:age>officialTtl || age < -60_000 ? 'STALE' : official.level,checked:official.at};
 }
 
 export type HealthCause = 'PAUSED'|'UNHEALTHY_ZERO'|'UNAVAILABLE'|'FAILURES'|'SUCCESS'|'HEALTHY';
+export interface HealthSnapshot {
+  health:HealthStatus;
+  cause?:HealthCause;
+  level:OfficialLevel|'STALE'|null;
+  checked:number|null;
+  officialLevel:OfficialLevel|null;
+  successAt?:number;
+  // Retain the last unresolved incident across the five-minute status boundary.
+  abnormalAt?:number;
+}
 function statusOf(state:State,level:string|null,now:number):{health:HealthStatus;cause?:HealthCause} {
   if (level==='PAUSED') return {health:'ABNORMAL',cause:level};
   if (state.abnormalAt && state.abnormalAt>now-windowMs) {
@@ -73,7 +84,7 @@ export class ProviderHealth implements HealthReader, HealthReporter {
     this.prefix=queuePrefix+':provider-health:';
   }
 
-  async snapshots(ids:string[]) {
+  async snapshots(ids:string[]):Promise<Map<string,HealthSnapshot>> {
     const unique=[...new Set(ids)].filter(id=>registeredEndpoints.has(id));
     const keys=unique.map(id=>this.prefix+id);
     let raw:(string|null)[]=[];
@@ -86,7 +97,11 @@ export class ProviderHealth implements HealthReader, HealthReporter {
     return new Map(unique.map((id,index)=>{
       const state=decode(raw[index]??null);
       const report=officialReport(state.official);
-      return [id,{...statusOf(state,report.level,now),...report}] as const;
+      return [id,{
+        ...statusOf(state,report.level,now),...report,
+        officialLevel:report.checked===null?null:state.official?.level??null,
+        abnormalAt:state.abnormalAt,successAt:state.success,
+      }];
     }));
   }
 

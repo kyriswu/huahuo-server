@@ -1,6 +1,19 @@
 import type pg from 'pg';
+import type { Platform } from '../collection-config/plan.js';
 
 type Db = Pick<pg.PoolClient,'query'>;
+
+// Both manual and automatic searches respect the same per-vendor cooldown.
+export function searchRoute(platform:Platform,vendor:string) {
+  return 'world-v2:'+platform+':'+vendor;
+}
+
+export async function searchCooldowns(db:Db,platform:Platform,vendors:string[]) {
+  const names=new Map(vendors.map(v=>[searchRoute(platform,v),v]));
+  const {rows}=await db.query<{route:string;retry_at:Date}>(`SELECT route,retry_at FROM world_provider_backoff
+    WHERE route=ANY($1::text[]) AND retry_at>clock_timestamp()`,[[...names.keys()]]);
+  return new Map(rows.map(row=>[names.get(row.route)!,row.retry_at.getTime()]));
+}
 
 // Use the DB clock across workers. A blocked route never consumes an article
 // attempt or a search-page budget. Switching search vendors changes the key.

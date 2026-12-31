@@ -305,7 +305,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const documentAck = processingNodes.documentAck;
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
   if (worldRemote && role==='worker' && workerQueues.includes('maintenance')) {
-    if (!env.JUSTONE_API_TOKEN?.trim() && !env.TIKHUB_API_TOKEN?.trim()) fail('WORLD_PROVIDER_NOT_CONFIGURED');
+    if (![env.JUSTONE_API_TOKEN,env.TIKHUB_API_TOKEN,env.DATAXAPI_KEY].some(token=>token?.trim())) fail('WORLD_PROVIDER_NOT_CONFIGURED');
     if (funAsr?.role!=='worker') fail('WORLD_FUNASR_ENDPOINT');
     if (!storageAliyunOss) fail('WORLD_AUDIO_STORAGE_UNAVAILABLE');
   }

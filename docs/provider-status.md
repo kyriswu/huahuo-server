@@ -1,14 +1,18 @@
+## 采集自动切换与 DataXAPI（2026-12-31）
+
+复用 Worker 的 `DATAXAPI_KEY`，按平台选择供应商。自动切换默认关闭。新增 3 个搜索接口，复用 4 个详情或取流接口，DataXAPI 共有 9 个物理接口纳入技术健康检查。调用记录现覆盖 23 个采集接口，另有 1 个 B 站目录接口仅供比价。恢复探测只在有实际采集需求时发起。隔离数据库已验证切换、记账和恢复，供应商响应使用模拟数据，尚未做真实 DataXAPI 采集验收。[配置和验收](acceptance/data-providers.md#采集供应商与自动切换)
+
 ## 验证码回执顺序（2026-12-31）
 
 临时 Redis 验证了正常与逆序回执、同毫秒登记、新码已消费及重发失败。集成测试使用短信和 Auth 传输替身，未发送真实短信或飞书消息。[测试记录](progress.md#验证码回执顺序2026-12-31)
 
 ## 供应商接口健康检查（2026-12-31）
 
-JustOneAPI 13 个、TikHub 14 个、DataXAPI 6 个业务接口按实际请求上报技术结果。每分钟读取 13 份 JustOneAPI 公开报告、1 份 TikHub 平台报告和 1 份 DataXAPI 能力目录。维护 Worker 与开发、测试 API 共用 `HUAHUO_MESSAGE_URL`，每轮检查后经 Auth 的 elon 渠道发送接口变化。测试使用模拟供应商和 Auth 回执，未验证线上状态、账单或真实投递。[技术判断](acceptance/data-providers.md#单接口技术健康)
+JustOneAPI 13 个、TikHub 14 个、DataXAPI 9 个业务接口按实际请求上报技术结果。每分钟读取 13 份 JustOneAPI 公开报告、1 份 TikHub 平台报告和 1 份 DataXAPI 能力目录。维护 Worker 与开发、测试 API 共用 `HUAHUO_MESSAGE_URL`，每轮检查后经 Auth 的 elon 渠道发送接口变化。测试使用模拟供应商和 Auth 回执，未验证线上状态、账单或真实投递。[技术判断](acceptance/data-providers.md#单接口技术健康)
 
 ## 采集调用记录（2026-12-31）
 
-采集 Worker 分别记录 TikHub、JustOneAPI 的请求和计费状态。已为 TikHub 9 个采集接口保存官方标价。JustOneAPI 6 项采用历史单笔扣费，B 站搜索 1 项暂用历史参考价。DataXAPI 8 项仅作比价。已只读核对历史扣费，自动化测试使用模拟供应商响应，无新付费调用。[计费口径](acceptance/data-providers.md#采集调用记录)
+采集 Worker 分别记录三家供应商的请求和计费状态。TikHub 9 个、DataXAPI 7 个采集接口保存官方标价。JustOneAPI 6 项采用历史单笔扣费，B 站搜索 1 项暂用历史参考价。已只读核对历史扣费，自动化测试使用模拟供应商响应，无新付费调用。[计费口径](acceptance/data-providers.md#采集调用记录)
 
 ## TikHub 采集抽测（2026-12-30）
 

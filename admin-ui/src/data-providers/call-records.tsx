@@ -1,6 +1,7 @@
 import { Alert, Button, Empty, Input, Modal, Segmented, Select, Skeleton } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderCallRates, ProviderCallReport } from '../../../src/contracts/provider-calls';
+import { providerLabels } from '../../../src/modules/data-providers/collection';
 import { AdminApiError, adminRequest, useAdminRead } from '../session';
 import { Icon } from '../icons';
 import './call-records.css';
@@ -9,8 +10,7 @@ type Props={editable:boolean;csrfToken:string;onSessionExpired:()=>void};
 type Row=ProviderCallReport['items'][number];
 type Rate=ProviderCallRates[number];
 const base='link-providers/calls';
-const vendors:Record<string,string>={tikhub:'TikHub',justone:'JustOneAPI'};
-const rateVendors:Record<string,string>={...vendors,dataxapi:'DataXAPI'};
+const vendors:Record<string,string>=providerLabels;
 const priceLabels:Record<string,string>={published:'官方标价',observed:'历史扣费价',reference:'历史参考价',manual:'管理员定价',mixed:'多种来源'};
 const basis=(key:string|null)=>key?priceLabels[key]:'未标注';
 const platforms:Record<string,string>={douyin:'抖音',xiaohongshu:'小红书',bilibili:'B 站'};
@@ -101,22 +101,22 @@ function Rates({editable,csrfToken,onSessionExpired,close}:Props & {close:()=>vo
     } finally { setBusy(false); }
   }
   return <Modal open title="接口标准价" onCancel={()=>{if(!busy)close();}} footer={null} width={820}>
-    <p className="call-help">按请求计价，搜索每页算一次。美元按 7 元折算，不计优惠。修改单价只影响后续请求。</p>
+    <p className="call-help">按请求计价，搜索每页算一次。美元按 7 元折算，不计优惠。修改单价只影响后续费用估算，不改变 DataXAPI 的请求限价。</p>
     <div className="call-actions call-rate-filters">
       <Select aria-label="价格表平台" disabled={!!change} value={platform} onChange={setPlatform}
         options={[{value:'',label:'全部平台'},...Object.entries(platforms).map(([value,label])=>({value,label}))]}/>
       <Select aria-label="价格表供应商" disabled={!!change} value={vendor} onChange={setVendor}
-        options={[{value:'',label:'全部供应商'},...Object.entries(rateVendors).map(([value,label])=>({value,label}))]}/>
+        options={[{value:'',label:'全部供应商'},...Object.entries(vendors).map(([value,label])=>({value,label}))]}/>
       {visible && <small>共 {visible.length} 个接口</small>}
     </div>
     {visible?.some(rate=>rate.priceBasis==='reference') &&
       <p className="call-help">JustOneAPI 的 B 站搜索暂用历史参考价，近期零扣费记录无法确认标准价。</p>}
     {visible?.some(rate=>rate.comparisonOnly) &&
-      <p className="call-help">DataXAPI 仅供比价，尚未接入内容采集，不计入采集费用。</p>}
+      <p className="call-help">DataXAPI 的 B 站作品详情缺少完整分 P 目录，该接口仅供比价。</p>}
     {(error||loadError) && <Alert type="error" title={error||loadError}/>}
     {!data && !loadError && <Skeleton active/>}
     <div className="call-rate-list">{visible?.map(row=><div className="call-rate" key={row.path}>
-      <div><small>{platforms[row.platform]} · {rateVendors[row.provider]}{row.comparisonOnly?' · 仅比价':''}</small>{api(row)}</div>
+      <div><small>{platforms[row.platform]} · {vendors[row.provider]}{row.comparisonOnly?' · 仅比价':''}</small>{api(row)}</div>
       {change?.path===row.path?<div className="call-actions">
         <Input aria-label="标准单价" prefix={row.currency} style={{width:146}} inputMode="decimal" disabled={busy}
           value={change.unitPrice??''} onChange={e=>setChange({...change,unitPrice:e.target.value})}/>

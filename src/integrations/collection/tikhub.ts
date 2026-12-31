@@ -92,10 +92,14 @@ export function createTikHubAdapter(client:ProviderClient<'tikhub'>,record?:Reco
         const id = item.platformItemId;
         if (item.platform==='xiaohongshu') {
           // A previously checked video can refresh its URLs in one typed request.
-          const video = item.candidate?.material.mediaKind==='video';
-          const path = video ? paths.noteVideoDetail : paths.noteDetail;
-          const result = noteDetail(await request(path,{note_id:id},context),id,context.noteTokens);
-          if (video) {
+          const video = item.candidate?.material.mediaKind==='video' || context.verifiedNote?.videoId===id;
+          const read=async(path:string)=>noteDetail(await request(path,{note_id:id},context),id,context.noteTokens);
+          let result = await read(video ? paths.noteVideoDetail : paths.noteDetail);
+          if (context.verifiedNote && result.material.mediaKind==='video') {
+            context.verifiedNote.videoId=id;
+            if (!video && !result.media[0]?.urls.length) result=await read(paths.noteVideoDetail);
+          }
+          if (video || context.verifiedNote?.videoId===id) {
             requireWork(result.material.mediaKind==='video');
             if (!result.media[0]?.urls.length) throw new WorldProviderError('WORLD_PLAYBACK_UNAVAILABLE');
           }
@@ -107,7 +111,7 @@ export function createTikHubAdapter(client:ProviderClient<'tikhub'>,record?:Reco
           // App V3 supplies the visibility flags required for audio collection.
           const data = object(await request(paths.douyinDetail,{aweme_id:id},context));
           requireWork(data.filter_list==null || (Array.isArray(data.filter_list) && !data.filter_list.length));
-          const result = douyinVideo(object(data.aweme_detail),id);
+          const result = douyinVideo(object(data.aweme_detail),id,true);
           requireWork(result);
           return result;
         }

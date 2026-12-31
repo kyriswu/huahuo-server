@@ -94,6 +94,31 @@ function fixture(item:WorldItem,...responses:unknown[]) {
 }
 
 describe('external world remote provider with simulated vendors, cache, audio and handoff',()=>{
+  it('keeps staged notes readable when the collection worker gains DataXAPI credentials',()=>{
+    expect(collectionCacheSecret({...config,dataXApiKey:'dx'})).toBe(collectionCacheSecret(config));
+    expect(collectionCacheSecret({dataXApiKey:'dx'} as AppConfig)).toBeTruthy();
+  });
+
+  it('does not debit a cached directory while all eligible requests are paused',async()=>{
+    const {lease,state,begin,startCall,cache}=fixture(bili);
+    lease.item.providers={search:'tikhub',detail:'tikhub',media:'tikhub',fallback:null,autoSwitch:true};
+    const upstream=vi.fn<typeof fetch>(async()=>Response.json(manifest));
+    const target={storage:{} as StoragePort,bucket:'fixture'};
+    const deps={fetchImpl:upstream,target,cache:cache as unknown as RemoteDependencies['cache'],startCall};
+    const blocked={getStatus:async()=>'ABNORMAL' as const,getStatuses:async()=>({})};
+    const warm=createRemoteWorldProvider({...config,justOneApiToken:''},{...deps,
+      health:{...blocked,getStatus:async key=>key.includes('fetch_one_video')?'NORMAL':'ABNORMAL'}});
+    await expect(warm.detail(bili,lease.signal,lease)).rejects.toMatchObject({code:'WORLD_ENDPOINT_DEFERRED'});
+    expect(state.cacheValue).toBeTruthy();
+    begin.mockClear();
+    startCall.mockClear();
+    const next=createRemoteWorldProvider({...config,justOneApiToken:''},{...deps,health:blocked});
+    await expect(next.detail(bili,lease.signal,lease)).rejects.toMatchObject({code:'WORLD_ENDPOINT_DEFERRED'});
+    expect(begin).not.toHaveBeenCalled();
+    expect(startCall).not.toHaveBeenCalled();
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false,true])('uses TikHub search media before buying a detail refresh (expired URL: %s)',async stale=>{
     const {provider,lease,steps,state,read}=fixture(dy,tik(search.data),tik(detail.data));
     const policy={search:'tikhub',detail:'tikhub',fallback:null,media:null};

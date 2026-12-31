@@ -26,7 +26,8 @@ describe('shared data provider catalog',()=>{
   it('does not infer remote share or collection capabilities from import coverage',()=>{
     expect(vendorsFor('xiaohongshu','resolve')).toContain('dataxapi');
     expect(vendorsFor('xiaohongshu','share')).toEqual(['justone','tikhub']);
-    expect(vendorsFor('bilibili','media')).toEqual(['tikhub']);
+    expect(vendorsFor('bilibili','media')).toEqual(['tikhub','dataxapi']);
+    expect(vendorsFor('bilibili','detail')).toEqual(['justone','tikhub']);
     expect(vendorsFor('bilibili','share')).toEqual([]);
     expect(vendorsFor('wechat','search')).toEqual([]);
     expect(vendorsFor('wechat_channels','share')).toEqual([]);
@@ -35,7 +36,9 @@ describe('shared data provider catalog',()=>{
       const key='collectionProvider.'+platform;
       const choice=validateValues({},config('worker'))[key];
       if (!validProviders(platform,choice)) throw Error('Unsupported collection default');
-      for(const bad of [null,{},'tikhub',{...choice,search:'dataxapi'}])
+      const automatic={...choice,search:'dataxapi',autoSwitch:true};
+      expect(validateValues({[key]:automatic},config('worker'))[key]).toEqual(automatic);
+      for(const bad of [null,{},'tikhub',{...choice,search:'unsupported'},{...choice,autoSwitch:'true'}])
         expect(()=>validateValues({[key]:bad},config('worker'))).toThrow('CONFIGURATION_INVALID');
     }
   });

@@ -3,9 +3,10 @@ import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import { collectionRequest } from '../../src/integrations/collection/http.js';
 import type { CallResult, StartCall } from '../../src/integrations/collection/types.js';
-import { justOneSearch, tikHubCollection } from '../../src/integrations/data-providers/catalog.js';
+import { dataXSearch, justOneSearch, tikHubCollection } from '../../src/integrations/data-providers/catalog.js';
 import { callCleaner, chargeRule, collectionEndpoints, collectionRecorder } from '../../src/modules/data-providers/call-ledger.js';
 import { collectionPrice, comparisonRates } from '../../src/modules/data-providers/call-pricing.js';
+import { callRates } from '../../src/modules/data-providers/call-report.js';
 
 const signal=new AbortController().signal;
 const path=tikHubCollection.douyinSearch;
@@ -18,12 +19,15 @@ function receipt() {
 
 describe('collection API cost records',()=>{
   it('prices every registered collection path, with a distinct basis for the historical Bilibili search rate',()=>{
-    expect(new Set(collectionEndpoints.map(op=>op.path)).size).toBe(16);
+    expect(new Set(collectionEndpoints.map(op=>op.path)).size).toBe(23);
     for(const op of collectionEndpoints){
       const price=collectionPrice(op.path);
       if (op.provider==='tikhub') {
         const expensive=op.source==='xiaohongshu' || op.path===tikHubCollection.douyinSearch;
         expect(price).toEqual({unitPrice:expensive?'0.010':'0.001',priceBasis:'published'});
+      } else if (op.provider==='dataxapi') {
+        const expensive=op.source==='xiaohongshu' || op.path===dataXSearch.douyin;
+        expect(price).toEqual({unitPrice:expensive?'0.020':'0.002',priceBasis:'published'});
       } else {
         expect(price).toEqual({unitPrice:op.source==='xiaohongshu'?'0.15':'0.10',
           priceBasis:op.path===justOneSearch.bilibili?'reference':'observed'});
@@ -31,16 +35,36 @@ describe('collection API cost records',()=>{
     }
     expect(collectionPrice('/api/unregistered')).toEqual({unitPrice:null,priceBasis:null});
   });
-  it('shows DataXAPI comparison prices for all three platforms without enabling paid operations',()=>{
-    expect(comparisonRates).toHaveLength(8);
-    expect(new Set(comparisonRates.map(row=>row.platform))).toEqual(new Set(['douyin','xiaohongshu','bilibili']));
-    for(const quote of comparisonRates){
-      const expensive=quote.platform==='xiaohongshu' || quote.path==='/v1/douyin/videos/search';
-      expect(quote).toMatchObject({comparisonOnly:true,provider:'dataxapi',currency:'USD',priceBasis:'published',
-        unitPrice:expensive?'0.020':'0.002'});
-      expect(collectionEndpoints.some(op=>op.path===quote.path)).toBe(false);
-      expect(collectionPrice(quote.path).unitPrice).toBeNull();
+  it('lists seven editable DataXAPI rates and keeps the incomplete Bilibili directory comparison-only',async()=>{
+    const query=vi.fn().mockResolvedValue({rows:[{path:dataXSearch.bilibili,unit_price:'0.004000',revision:2}]});
+    const rates=(await callRates({query} as unknown as pg.Pool)).filter(row=>row.provider==='dataxapi');
+    expect(rates).toHaveLength(8);
+    expect(rates.filter(row=>!row.comparisonOnly && row.currency==='USD')).toHaveLength(7);
+    expect(rates.find(row=>row.path===dataXSearch.bilibili)).toMatchObject({
+      priceBasis:'manual',revision:2,unitPrice:'0.004000',comparisonOnly:false,
+    });
+    expect(rates.filter(row=>row.comparisonOnly)).toEqual(comparisonRates);
+    expect(comparisonRates).toMatchObject([{path:'/v1/bilibili/videos/get',currency:'USD',unitPrice:'0.002'}]);
+    expect(collectionPrice('/v1/bilibili/videos/get').unitPrice).toBeNull();
+  });
+  it('uses explicit DataXAPI billing metadata and records the USD estimate without logging private data',async()=>{
+    const query=vi.fn().mockResolvedValue({rows:[{id:'1'}]});
+    const startCall=collectionRecorder({query} as unknown as pg.Pool,vi.fn());
+    const billing={amount:'0.020',currency:'USD'};
+    for(const [meta,expected] of [
+      [{billing},'billable'],[{billing,replayed:true},'free'],[{billing:{...billing,amount:0}},'free'],
+      [{},'unknown'],[{billing:{...billing,currency:'CNY'}},'unknown'],
+    ] as const){
+      const request=collectionRequest(new ProviderClient('dataxapi','secret',async()=>Response.json({
+        code:'ok',data:{},meta:{result_status:'complete',...meta},
+      })));
+      await request(dataXSearch.douyin,params,{signal,startCall});
+      expect(query.mock.calls.at(-2)?.[1].slice(-4)).toEqual(['USD','0.020',7,'published']);
+      expect(query.mock.calls.at(-1)?.[1].at(-1)).toBe(expected);
     }
+    expect(JSON.stringify(query.mock.calls)).not.toMatch(/secret|sensitive/);
+    expect(chargeRule('dataxapi',{httpStatus:200,vendorCode:0,outcome:'failed',elapsedMs:4})).toBe('unknown');
+    expect(chargeRule('dataxapi',{httpStatus:200,dataXBilling:'billable',outcome:'failed',elapsedMs:4})).toBe('billable');
   });
   it('records only the approved request metadata, even for a paid unusable response',async()=>{
     const {startCall,finish}=receipt();

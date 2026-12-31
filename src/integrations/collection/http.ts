@@ -1,12 +1,36 @@
-import type { RecordCall } from '../data-providers/catalog.js';
+import { randomUUID } from 'node:crypto';
+import { digest } from '../../lib/crypto.js';
+import { dataXPrices, endpointId, type RecordCall } from '../data-providers/catalog.js';
+import type { TechnicalOutcome } from '../data-providers/health.js';
 import { type ProviderClient, ProviderRequestError } from '../data-providers/request.js';
 import { object } from '../platform-content/normalize.js';
 import { LinkError } from '../../lib/link-extraction/index.js';
-import { publicData, InvalidEnvelope } from '../platform-content/public.js';
+import { publicData, InvalidEnvelope, requirePublic } from '../platform-content/public.js';
 import { WorldProviderError, type CallResult, type Card, type CollectionContext, type Row } from './types.js';
 
 export function checkResponse(ok:unknown):asserts ok {
   if (!ok) throw new WorldProviderError('WORLD_PROVIDER_RESPONSE_INVALID');
+}
+
+export function requireDataXPublic(row:Row) {
+  for (const item of [row,object(row.ext),object(row.status),object(object(row.ext).status)]) {
+    requirePublic(item);
+    if (item.paywall || item.is_trial || item.truncated || item.private || item.deleted) {
+      throw new LinkError('LINK_ACCESS_UNKNOWN');
+    }
+  }
+}
+
+// A restricted work can arrive inside an error or partial envelope. Check this
+// before classifying an incomplete response as safe to retry elsewhere.
+function checkAccess(body:Row,dataX:boolean) {
+  const data=object(body.data);
+  for (const row of [body,data,object(data.data),object(data.item)]) {
+    if (dataX) requireDataXPublic(row);
+    else requirePublic(row);
+    const filter=row.filter_detail;
+    if (filter && (typeof filter!=='object' || Object.keys(filter).length)) throw new LinkError('LINK_ACCESS_UNKNOWN');
+  }
 }
 
 function rejected(status:number, response:Response, businessCode?:unknown):never {
@@ -26,18 +50,32 @@ function rejected(status:number, response:Response, businessCode?:unknown):never
 }
 
 // Collection owns the budget and billing checks before dispatch.
-export function collectionRequest(client:ProviderClient<'justone'|'tikhub'>,record?:RecordCall) {
+export function collectionRequest(client:ProviderClient,record?:RecordCall) {
   const vendor=client.provider;
   return async (path:string, params:Record<string,string|number>, ctx:CollectionContext,
     method:'GET'|'POST'='GET'):Promise<unknown> => {
     const {signal,beforeRequest,startCall,origin}=ctx;
-    const receipt:CallResult={outcome:'failed',elapsedMs:0};
+    const receipt:CallResult & {technical?:TechnicalOutcome}={outcome:'failed',elapsedMs:0};
     let finish:Awaited<ReturnType<NonNullable<typeof startCall>>>|undefined;
+    let release:((outcome:TechnicalOutcome,retryAfterMs?:number)=>Promise<void>)|undefined;
+    let cooldown:number|undefined;
     let started:number|undefined;
     try {
+      const price=vendor==='dataxapi'?dataXPrices.get(path):undefined;
+      if (vendor==='dataxapi' && !price) throw new WorldProviderError('WORLD_CALL_ENDPOINT_UNKNOWN',true);
+      const search='keyword' in params || 'query' in params;
       const {response,body}=await client.request(path,params,{
-        signal,method,timeoutMs:30_000,operation:'keyword' in params?'search':'extract',receipt,
+        signal,method,timeoutMs:30_000,operation:search?'search':'extract',receipt,
+        headers:price?{
+          'X-Max-Price':price,
+          'Idempotency-Key':digest(JSON.stringify([ctx.idempotencyScope??randomUUID(),path,params])),
+        }:undefined,
         async beforeSend() {
+          if (ctx.acquireEndpoint) {
+            const admission=await ctx.acquireEndpoint(endpointId({provider:vendor,path,method}));
+            if ('waitMs' in admission) throw new WorldProviderError('WORLD_ENDPOINT_DEFERRED',false,admission.waitMs);
+            release=admission.finish;
+          }
           await beforeRequest?.();
           signal.throwIfAborted();
           finish=await startCall?.({...origin,provider:vendor,path,method});
@@ -45,6 +83,22 @@ export function collectionRequest(client:ProviderClient<'justone'|'tikhub'>,reco
           if (signal.aborted) receipt.outcome='cancelled';
         },
       });
+      if (vendor==='dataxapi') {
+        const meta=object(body.meta), billing=object(meta.billing);
+        const amount=typeof billing.amount==='string' && /^\d+(\.\d+)?$/u.test(billing.amount)
+          ? Number(billing.amount) : billing.amount;
+        receipt.dataXBilling=meta.replayed===true ? 'free' :
+          billing.currency==='USD' && typeof amount==='number' && Number.isFinite(amount) && amount>=0 ?
+            (amount>0?'billable':'free'):'unknown';
+        if (response.status===404 && body.code==='not_found') throw new LinkError('LINK_DELETED');
+        if (!search) checkAccess(body,true);
+        if (!response.ok) rejected(response.status,response);
+        checkResponse(body.code==='ok' && meta.result_status==='complete');
+        requirePublic(body,object(body.data));
+        receipt.outcome='success';
+        return body;
+      }
+      if (!search) checkAccess(body,false);
       if (!response.ok) rejected(response.status,response);
       checkResponse(body.filter_detail==null);
       if (vendor==='justone') {
@@ -56,12 +110,16 @@ export function collectionRequest(client:ProviderClient<'justone'|'tikhub'>,reco
       receipt.outcome='success';
       return data;
     } catch (error) {
+      if (error instanceof WorldProviderError && ['WORLD_PROVIDER_THROTTLED','WORLD_PROVIDER_ACCOUNT'].includes(error.code)) {
+        cooldown=error.retryAfterMs;
+      }
       if (error instanceof ProviderRequestError) throw new WorldProviderError(
         error.reason==='UNKNOWN_ENDPOINT'?'WORLD_CALL_ENDPOINT_UNKNOWN':'WORLD_PROVIDER_UNAVAILABLE');
       if (error instanceof InvalidEnvelope) throw new WorldProviderError('WORLD_PROVIDER_RESPONSE_INVALID');
       if (error instanceof LinkError) receipt.outcome='restricted';
       throw error;
     } finally {
+      if (release) await release(receipt.technical??'IGNORE',cooldown).catch(()=>undefined);
       if (started!==undefined) {
         receipt.elapsedMs=performance.now()-started;
         if (receipt.outcome!=='cancelled') record?.(path,receipt.outcome,receipt.elapsedMs);

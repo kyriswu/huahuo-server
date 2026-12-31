@@ -53,11 +53,11 @@ export function Vendors({data}:{data:Snapshot}) {
         <header className="surface-heading">
           <div><h2>{name} · {endpoints.size} 个接口</h2>
             <p className="mt-1 text-xs text-console-muted">解析 Worker 凭据 · {credentials(data.configured,id)}
-              {id!=='dataxapi' && <> · 采集 Worker 凭据 · {credentials(data.collectionConfigured,id)}</>}</p></div>
+              {' · 采集 Worker 凭据 · '}{credentials(data.collectionConfigured,id)}</p></div>
           {platform && <div className="text-xs">官方平台状态 {status(platform.level,'暂无报告',true)}{time(platform.checked)}</div>}
         </header>
         {id==='dataxapi' && <p className="border-b border-console-line p-4 text-xs text-console-muted">
-          仅用于资产导入。微信视频号使用逐字稿，B 站仅支持单 P。
+          采集支持抖音、小红书和 B 站搜索。B 站取流仅在自动切换时用于已确认的单 P。资产导入支持微信视频号逐字稿，B 站仅支持单 P。
           <a className="text-console-accent" href="https://dataxapi.com/zh/status/" target="_blank" rel="noreferrer">查看官方状态</a>
         </p>}
         {[...endpoints].map(([key,group])=>{

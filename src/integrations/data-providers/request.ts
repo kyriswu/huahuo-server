@@ -13,7 +13,7 @@ interface Options {
   operation?:string;
   headers?:Record<string,string>;
   beforeSend?:()=>Promise<void>;
-  receipt?:{httpStatus?:number;vendorCode?:number};
+  receipt?:{httpStatus?:number;vendorCode?:number;technical?:TechnicalOutcome};
 }
 export class ProviderRequestError extends Error {
   constructor(readonly reason:'UNKNOWN_ENDPOINT'|'UNAVAILABLE') { super(reason); }
@@ -74,9 +74,12 @@ export class ProviderClient<P extends ProviderId=ProviderId> {
       outcome=transportOutcome(error);
       throw error;
     } finally {
+      // Return the same technical observation to the caller's probe lease.
+      // Business validation happens later and must not affect this signal.
+      if (signal.aborted) outcome='IGNORE';
+      if (receipt) receipt.technical=outcome;
       if (this.health) {
-        void this.health.reportResult({id,sample,at:Date.now(),
-          outcome:signal.aborted?'IGNORE':outcome}).catch(()=>undefined);
+        void this.health.reportResult({id,sample,at:Date.now(),outcome}).catch(()=>undefined);
       }
     }
   }

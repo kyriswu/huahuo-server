@@ -106,7 +106,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     ? {storage,bucket:config.storageAliyunOss.bucket,lockPool:worldLockPool} : undefined;
   const cleanAudio = maintenance && worldTarget ? worldAudioCleaner(pool,worldTarget) : undefined;
   const cleanCalls = callCleaner(pool);
-  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget,record:providerStatus.recordCollection,clients,
+  const world = maintenance ? worldHandler(pool,config,{cache,target:worldTarget,record:providerStatus.recordCollection,clients,health:providerStatus.health,
     startCall:collectionRecorder(pool,code=>logger?.warn({code},'Collection call receipt unavailable'))}) : undefined;
   const settings=new RuntimeSettings(pool,config);
   const lookup=createLinkProvider(config,fetch,providerStatus.recordAccess,clients);

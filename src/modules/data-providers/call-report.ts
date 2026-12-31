@@ -4,14 +4,14 @@ import type { ProviderCallQuery, ProviderCallRates, ProviderCallReport, RateChan
 import { assertSuperadmin, type AdminScope } from '../admin/service.js';
 import { DomainError, transaction } from '../identity/store.js';
 import { callCutoff, collectionEndpoints } from './call-ledger.js';
-import { collectionPrice, comparisonRates } from './call-pricing.js';
+import { collectionCurrencies, collectionPrice, comparisonRates } from './call-pricing.js';
 
 export async function callRates(pool:pg.Pool):Promise<ProviderCallRates> {
   const result=await pool.query<{path:string;unit_price:string;revision:number}>('SELECT path,unit_price,revision FROM provider_call_rates');
   const prices=new Map(result.rows.map(row=>[row.path,row]));
   const rates:ProviderCallRates=collectionEndpoints.map(({provider,source,method,path,capability,label})=>{
     const rate=prices.get(path), quote=collectionPrice(path);
-    return {provider,platform:source,method,path,capability,label,currency:provider==='tikhub'?'USD':'CNY',
+    return {provider,platform:source,method,path,capability,label,currency:collectionCurrencies[provider],
       unitPrice:rate?.unit_price??quote.unitPrice,revision:rate?.revision??0,
       priceBasis:rate?'manual':quote.priceBasis,comparisonOnly:false};
   });

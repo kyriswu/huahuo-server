@@ -109,11 +109,20 @@ export function createJustOneAdapter(client:ProviderClient<'justone'>,record?:Re
         canonicalWorkUrl(item);
         const id = item.platformItemId;
         if (item.platform === 'xiaohongshu') {
+          if (context.verifiedNote && (context.verifiedNote.videoId===id || item.candidate?.material.mediaKind==='video')) {
+            const video=selectedNote(await request('/api/'+justOnePaths.noteVideo,{noteId:id},context),id,true);
+            const result=noteCandidate(video,true);
+            requireWork(result);
+            const token=noteToken(video,video,id);
+            if (token) context.noteTokens?.set(id,token);
+            return result;
+          }
           const note = selectedNote(await request('/api/'+justOnePaths.xiaohongshu, {noteId:id}, context), id, false);
           const result = noteCandidate(note, true);
           requireWork(result);
           const token=noteToken(note,note,id);
           if (note.type === 'video' && !result.media[0]?.urls.length) {
+            if (context.verifiedNote) context.verifiedNote.videoId=id;
             const video = selectedNote(await request('/api/'+justOnePaths.noteVideo, {noteId:id}, context), id, true);
             const detail = noteCandidate(video, true);
             requireWork(detail);
@@ -127,7 +136,7 @@ export function createJustOneAdapter(client:ProviderClient<'justone'>,record?:Re
         if (item.platform === 'douyin') {
           requireWork(decimalId(id));
           const data = object(await request('/api/'+justOnePaths.douyin, {videoId:id}, context));
-          const result = douyinVideo(object(data.aweme_detail), id);
+          const result = douyinVideo(object(data.aweme_detail), id, true);
           requireWork(result);
           return result;
         }

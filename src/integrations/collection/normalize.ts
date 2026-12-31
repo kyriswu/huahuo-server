@@ -15,7 +15,7 @@ function published(value:unknown) {
 }
 
 // Keep expiring addresses out of the material, manifests and Manticore.
-function cover(value:unknown) {
+export function cover(value:unknown) {
   const url = URL.parse(string(value));
   return url && url.protocol==='https:' && !url.port && !url.username && !url.password && !url.search &&
     !url.hash && url.href.length<=2048 ? url.href : '';
@@ -26,17 +26,21 @@ function alternatives(groups: LinkMediaSource[]) {
   return [...new Set(urls)].slice(0,4);
 }
 
-function tags(values:unknown[]) {
+export function tags(values:unknown[]) {
   return [...new Set(values.map(v=>string(v).trim()).filter(v=>v && v.length<=256))].slice(0,64);
 }
 
-export function douyinVideo(work:Row, id:string):WorldCandidate | undefined {
+export function douyinVideo(work:Row, id:string, detail=false):WorldCandidate | undefined {
   const status = object(work.status);
   requirePublic(work,status);
   if (!clear(status.is_private) || !clear(status.is_delete)) return;
   const parsed = mapDouyin({aweme_detail:{...work,aweme_id:decimalId(work.aweme_id)}},id);
   const node = parsed.nodes[0];
-  if (node?.kind!=='media' || !node.sources?.length) return;
+  if (node?.kind!=='media') return;
+  if (!node.sources?.length) {
+    if (detail && clear(work.aweme_type) && !list(work.images).length) throw new WorldProviderError('WORLD_PLAYBACK_UNAVAILABLE');
+    return;
+  }
   const material:WorldMaterial = {
     title:parsed.title,description:string(work.desc),author:string(object(work.author).nickname),
     topics:tags(list(work.cha_list).map(c=>object(c).cha_name)),

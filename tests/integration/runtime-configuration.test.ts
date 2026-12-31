@@ -32,7 +32,7 @@ import {createHealthNotifier} from '../../src/integrations/data-providers/notifi
 import {ProviderStatus} from '../../src/integrations/data-providers/status.js';
 import {collectionRecorder} from '../../src/modules/data-providers/call-ledger.js';
 import {collectionRequest} from '../../src/integrations/collection/http.js';
-import {endpointId,tikHubCollection,justOneSearch} from '../../src/integrations/data-providers/catalog.js';
+import {dataXSearch,endpointId,tikHubCollection,justOneSearch} from '../../src/integrations/data-providers/catalog.js';
 import {createLinkExtractor} from '../../src/integrations/link-resolution/index.js';
 import {createLinkProvider} from '../../src/modules/external-links/provider.js';
 import {externalLinkProviderKey,lookupSources} from '../../src/modules/data-providers/access.js';
@@ -146,6 +146,10 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const args={keyword:'never-persist'};
   const jo=collectionRequest(new ProviderClient('justone','never-persist',async()=>Response.json({code:0,data:[]})));
   const tik=collectionRequest(new ProviderClient('tikhub','never-persist',async()=>Response.json({code:200,data:null})));
+  const dataX=collectionRequest(new ProviderClient('dataxapi','never-persist',async()=>Response.json({
+   code:'ok',data:{},meta:{result_status:'complete',billing:{amount:'0.020',currency:'USD'}},
+  })));
+  const dx=dataXSearch.douyin;
   const tikPath=tikHubCollection.douyinSearch;
   const joFilter='path='+encodeURIComponent(path);
   try {
@@ -156,9 +160,21 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    expect(rates.statusCode).toBe(200);
    expect(rates.json().data).toHaveLength(24);
    expect(rates.json().data).toContainEqual(expect.objectContaining({path,unitPrice:'0.10',priceBasis:'reference',revision:0}));
-   const dx='/v1/douyin/videos/search';
-   expect(rates.json().data).toContainEqual(expect.objectContaining({path:dx,unitPrice:'0.020',currency:'USD',comparisonOnly:true}));
-   expect((await app.inject({method:'PUT',url,headers:headers(),payload:{...payload,path:dx}})).statusCode).toBe(400);
+   expect(rates.json().data).toContainEqual(expect.objectContaining({path:dx,unitPrice:'0.020',currency:'USD',comparisonOnly:false}));
+   const comparison='/v1/bilibili/videos/get';
+   expect(rates.json().data).toContainEqual(expect.objectContaining({path:comparison,comparisonOnly:true}));
+   expect((await app.inject({method:'PUT',url,headers:headers(),payload:{...payload,path:comparison}})).statusCode).toBe(400);
+   await dataX(dx,args,ctx);
+   expect((await app.inject({method:'PUT',url,headers:headers(),payload:{...payload,path:dx,unitPrice:'0.018'}})).statusCode).toBe(200);
+   await dataX(dx,args,ctx);
+   const dxFilter='provider=dataxapi&path='+encodeURIComponent(dx);
+   const dxReport=await query(dxFilter);
+   expect(dxReport.totals).toMatchObject({calls:2,billable:2,unknown:0});
+   expect(Number(dxReport.totals.estimatedCny)).toBe(0.266);
+   expect((await query(dxFilter+'&view=details')).items).toMatchObject([
+    {unitPrice:'0.018000',priceBasis:'manual',currency:'USD'},
+    {unitPrice:'0.020000',priceBasis:'published',currency:'USD'},
+   ]);
    await jo(path,args,ctx);
    expect((await set()).statusCode).toBe(200);
    expect((await set()).statusCode).toBe(409);
@@ -183,10 +199,10 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    expect(failed.groups[0].priceBasis).toBe('published');
    expect(warn).not.toHaveBeenCalled();
    const audit=await root.query("SELECT reason FROM admin_audit_events WHERE action='provider.rate.update' AND admin_id=$1",[adminIds[0]]);
-   expect(audit.rows).toHaveLength(2);
+   expect(audit.rows).toHaveLength(3);
   } finally {
-   await root.query('DELETE FROM provider_calls WHERE path=ANY($1::text[])',[[path,tikPath]]);
-   await root.query('DELETE FROM provider_call_rates WHERE path=$1',[path]);
+   await root.query('DELETE FROM provider_calls WHERE path=ANY($1::text[])',[[path,tikPath,dx]]);
+   await root.query('DELETE FROM provider_call_rates WHERE path=ANY($1::text[])',[[path,dx]]);
   }
  });
  it('applies App review list edits on the next anonymous request for exactly one platform and version', async () => {
@@ -417,7 +433,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const read=async()=> (await app.inject({url,headers:headers()})).json().data;
   const {revision,sources,accessSources,collectionSources}=await read();
   const op={...headers(),cookie:operatorCookie,'x-csrf-token':operatorCsrf};
-  const choice={search:'justone',detail:'tikhub',fallback:'justone',media:'tikhub'};
+  const choice={search:'dataxapi',detail:'tikhub',fallback:'justone',media:'tikhub',autoSwitch:true};
   const write=(providers:unknown,custom=headers(),version=revision,platform='bilibili')=>app.inject({
    url:url+'/collection/'+platform,method:'PUT',headers:custom,payload:{providers,revision:version},
   });
@@ -428,7 +444,10 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   await status.publishConfigured(['justone'],'collection');
   expect((await write(choice)).statusCode).toBe(503);
   await status.publishConfigured(['justone','tikhub'],'collection');
-  for(const invalid of [{...choice,media:null},{...choice,search:'dataxapi'},{...choice,fallback:'tikhub'},
+  expect((await write(choice)).statusCode).toBe(503);
+  await status.publishConfigured(['justone','tikhub','dataxapi'],'collection');
+  for(const invalid of [{...choice,media:null},{...choice,media:'dataxapi'},{...choice,fallback:'tikhub'},
+   {...choice,autoSwitch:'true'},{...choice,autoSwitch:1},{...choice,autoSwitch:null},
    {...choice,url:'https://invalid.test'},{}])expect((await write(invalid)).statusCode).toBe(400);
   expect((await write(choice,headers(),revision,'wechat')).statusCode).toBe(400);
   expect((await save('link-providers',{'collectionProvider.bilibili':choice},revision)).statusCode).toBe(400);
@@ -442,7 +461,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const audit=(await root.query("SELECT reason FROM admin_audit_events WHERE trace_id=$1 AND action='configuration.update'",[saved.json().traceId])).rows;
   expect(JSON.parse(audit[0].reason)).toMatchObject({after:{'collectionProvider.bilibili':choice}});
   const initial=collectionSources.find((item:{platform:string})=>item.platform==='bilibili');
-  expect((await write(initial.providers,headers(),after.revision)).statusCode).toBe(200);
+  expect((await write({...initial.providers,autoSwitch:false},headers(),after.revision)).statusCode).toBe(200);
   expect((await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values).not.toHaveProperty(['collectionProvider.bilibili']);
   const metrics=new ProviderStatus(workerConfig.queuePrefix+':isolated',cache);
   const path='/api/xiaohongshu/search-note/v2';

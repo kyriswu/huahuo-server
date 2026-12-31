@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { canonical, planIssue, platforms, totals, type Settings } from '../../src/modules/collection-config/plan.js';
-import { defaultProviders, validProviders } from '../../src/modules/data-providers/collection.js';
+import { collectionCandidates, defaultProviders, providerOptions, providersConfigured, sameProviders, validProviders } from '../../src/modules/data-providers/collection.js';
 
 function fixture(): Settings {
   return {revision:'test', topics:[
@@ -13,6 +13,52 @@ function fixture(): Settings {
   }))}};
 }
 describe('collection quota and eligibility', () => {
+  it('requires an explicit boolean opt-in and retains the old four-field defaults',()=>{
+    for (const platform of platforms) {
+      const original=defaultProviders(platform);
+      expect(original).not.toHaveProperty('autoSwitch');
+      for (const autoSwitch of [true,false]) {
+        const choice={...original,autoSwitch};
+        expect(validProviders(platform,choice)).toBe(true);
+        expect(sameProviders(original,choice)).toBe(!autoSwitch);
+        expect(providersConfigured(choice,['justone','tikhub'])).toBe(true);
+        expect(providersConfigured(choice,[])).toBe(false);
+      }
+      for (const autoSwitch of [undefined,null,'false',1,0,[],{}]) {
+        expect(validProviders(platform,{...original,autoSwitch})).toBe(false);
+      }
+      expect(validProviders(platform,{...original,autoSwitch:true,other:true})).toBe(false);
+    }
+  });
+  it('tries the selected providers first and limits extra candidates to configured capabilities',()=>{
+    const all=['justone','tikhub','dataxapi'];
+    const plan={...defaultProviders('douyin'),search:'tikhub',fallback:'dataxapi'} as const;
+    expect(collectionCandidates('douyin',plan,all)).toEqual({
+      search:['tikhub'],detail:['justone','dataxapi'],media:[],
+    });
+    const auto={...plan,autoSwitch:true};
+    expect(collectionCandidates('douyin',auto,all)).toEqual({
+      search:['tikhub','justone','dataxapi'],detail:['justone','dataxapi','tikhub'],media:[],
+    });
+    expect(collectionCandidates('douyin',auto,['dataxapi'])).toEqual({
+      search:['dataxapi'],detail:['dataxapi'],media:[],
+    });
+    expect(collectionCandidates('xiaohongshu',{...defaultProviders('xiaohongshu'),autoSwitch:true},all).detail)
+      .toEqual(['tikhub','justone','dataxapi']);
+  });
+  it('keeps Bilibili single-part media out of manual choices and respects disabled independent streams',()=>{
+    const all=['justone','tikhub','dataxapi'];
+    const auto={...defaultProviders('bilibili'),autoSwitch:true};
+    expect(providerOptions('bilibili').media).toEqual(['tikhub']);
+    for(const key of ['media','detail','fallback'])expect(validProviders('bilibili',{...auto,[key]:'dataxapi'})).toBe(false);
+    expect(collectionCandidates('bilibili',auto,all)).toEqual({
+      search:['tikhub','justone','dataxapi'],detail:['justone','tikhub'],media:['tikhub','dataxapi'],
+    });
+    expect(collectionCandidates('bilibili',{...auto,fallback:null,media:null},all)).toEqual({
+      search:['tikhub','justone','dataxapi'],detail:['justone'],media:[],
+    });
+    expect(collectionCandidates('bilibili',auto,['justone']).detail).toEqual(['justone']);
+  });
   it('keeps provider choices independent of topic quotas, object key order and other platforms', () => {
     const current = fixture();
     const plan = structuredClone(current.plan);
